@@ -111,6 +111,33 @@ const SettingsPage = lazy(() =>
   }))
 );
 
+// Phase 3 Advanced Document Studio & Collaboration (Frontend Prototype)
+const DocumentStudioPage = lazy(() =>
+  import("@/pages/app/DocumentStudioPage").then((m) => ({
+    default: m.DocumentStudioPage,
+  }))
+);
+const TemplateGalleryPage = lazy(() =>
+  import("@/pages/app/TemplateGalleryPage").then((m) => ({
+    default: m.TemplateGalleryPage,
+  }))
+);
+const PdfEditorPage = lazy(() =>
+  import("@/pages/app/PdfEditorPage").then((m) => ({
+    default: m.PdfEditorPage,
+  }))
+);
+const DocumentVersionHistoryPage = lazy(() =>
+  import("@/pages/app/DocumentVersionHistoryPage").then((m) => ({
+    default: m.DocumentVersionHistoryPage,
+  }))
+);
+const TeamMembersPage = lazy(() =>
+  import("@/pages/app/TeamMembersPage").then((m) => ({
+    default: m.TeamMembersPage,
+  }))
+);
+
 const RouteFallback: React.FC = () => (
   <div className="flex min-h-screen items-center justify-center bg-cream font-display text-2xl uppercase text-ink">
     LOADING BRIEFREADY...
@@ -163,6 +190,16 @@ export const App: React.FC = () => {
             <Route path="/app/history" element={<AnalysisHistoryPage />} />
             <Route path="/app/exports" element={<ExportCentrePage />} />
             <Route path="/app/settings" element={<SettingsPage />} />
+
+            {/* Phase 3 Document Studio & Collaboration */}
+            <Route path="/app/documents/:id" element={<DocumentStudioPage />} />
+            <Route path="/app/templates" element={<TemplateGalleryPage />} />
+            <Route path="/app/pdf-editor/:id" element={<PdfEditorPage />} />
+            <Route
+              path="/app/documents/:id/versions"
+              element={<DocumentVersionHistoryPage />}
+            />
+            <Route path="/app/team" element={<TeamMembersPage />} />
 
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

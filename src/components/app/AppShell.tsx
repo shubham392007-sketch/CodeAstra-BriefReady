@@ -5,12 +5,16 @@ import {
   ChevronDown,
   ChevronRight,
   Download,
+  FileEdit,
+  FileSpreadsheet,
   FileText,
   FolderKanban,
   FolderOpen,
+  GitBranch,
   HelpCircle,
   History,
   LayoutDashboard,
+  LayoutTemplate,
   Menu,
   MessageSquareQuote,
   PanelLeftClose,
@@ -18,6 +22,7 @@ import {
   Settings,
   ShieldCheck,
   Sparkles,
+  Users,
   X,
 } from "lucide-react";
 import { Logo } from "@/components/brand/Logo";
@@ -34,7 +39,12 @@ export type AppSectionId =
   | "workspace"
   | "clarifications"
   | "brief"
+  | "documents"
+  | "templates"
+  | "pdf-editor"
   | "exports"
+  | "versions"
+  | "team"
   | "settings";
 
 interface NavGroup {
@@ -133,10 +143,45 @@ export const AppShell: React.FC<AppShellProps> = ({
       heading: "DOCUMENTS",
       items: [
         {
+          id: "documents",
+          label: "Document Studio",
+          to: `/app/documents/${project.id}`,
+          icon: FileEdit,
+        },
+        {
+          id: "templates",
+          label: "Template Gallery",
+          to: "/app/templates",
+          icon: LayoutTemplate,
+        },
+        {
+          id: "pdf-editor",
+          label: "Advanced PDF Editor",
+          to: `/app/pdf-editor/${project.id}`,
+          icon: FileSpreadsheet,
+        },
+        {
           id: "exports",
           label: "Export Centre",
           to: "/app/exports",
           icon: Download,
+        },
+        {
+          id: "versions",
+          label: "Version History",
+          to: `/app/documents/${project.id}/versions`,
+          icon: GitBranch,
+        },
+      ],
+    },
+    {
+      heading: "WORKSPACE",
+      items: [
+        {
+          id: "team",
+          label: "Collaboration & Members",
+          to: "/app/team",
+          icon: Users,
         },
       ],
     },

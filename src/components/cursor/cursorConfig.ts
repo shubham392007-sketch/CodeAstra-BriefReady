@@ -161,4 +161,11 @@ export const ROUTE_CURSOR_MAP: Record<string, CursorAssetKey> = {
   "/app/workspace": "highlighter",
   "/app/clarifications": "lightBulb",
   "/app/brief": "fountainPen",
+
+  // Phase 3 App
+  "/app/documents": "fountainPen",
+  "/app/templates": "paperClip",
+  "/app/pdf-editor": "highlighter",
+  "/app/versions": "marker",
+  "/app/team": "coffeeMug",
 };
