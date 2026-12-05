@@ -152,8 +152,12 @@ export const ROUTE_CURSOR_MAP: Record<string, CursorAssetKey> = {
   "/refund-policy": "paperClip",
   "/ai-disclaimer": "marker",
 
-  // Phase 1 App
+  // Phase 1 & 2 App
   "/app/dashboard": "mouse",
+  "/app/projects": "paperClip",
+  "/app/history": "marker",
+  "/app/exports": "usbDrive",
+  "/app/settings": "stylus",
   "/app/workspace": "highlighter",
   "/app/clarifications": "lightBulb",
   "/app/brief": "fountainPen",

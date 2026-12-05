@@ -4,13 +4,18 @@ import {
   ArrowLeft,
   ChevronDown,
   ChevronRight,
+  Download,
   FileText,
+  FolderKanban,
+  FolderOpen,
   HelpCircle,
+  History,
   LayoutDashboard,
   Menu,
   MessageSquareQuote,
   PanelLeftClose,
   PanelLeftOpen,
+  Settings,
   ShieldCheck,
   Sparkles,
   X,
@@ -21,7 +26,26 @@ import { PaperClipObj } from "@/components/brand/FreelancerObjects";
 import { BAKERY_PROJECT, type BriefProject } from "@/data/mockProjects";
 import { cn } from "@/lib/utils";
 
-export type AppSectionId = "dashboard" | "workspace" | "clarifications" | "brief";
+export type AppSectionId =
+  | "dashboard"
+  | "projects"
+  | "overview"
+  | "history"
+  | "workspace"
+  | "clarifications"
+  | "brief"
+  | "exports"
+  | "settings";
+
+interface NavGroup {
+  heading: string;
+  items: {
+    id: AppSectionId;
+    label: string;
+    to: string;
+    icon: React.ComponentType<{ size?: number; className?: string }>;
+  }[];
+}
 
 interface AppShellProps {
   activeSection: AppSectionId;
@@ -48,40 +72,89 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [helpOpen, setHelpOpen] = useState(false);
   const { pathname } = useLocation();
 
-  const navItems: {
-    id: AppSectionId;
-    label: string;
-    to: string;
-    icon: React.ComponentType<{ size?: number; className?: string }>;
-  }[] = [
+  const navGroups: NavGroup[] = [
     {
-      id: "dashboard",
-      label: "Dashboard",
-      to: "/app/dashboard",
-      icon: LayoutDashboard,
+      heading: "MAIN WORKSPACE",
+      items: [
+        {
+          id: "dashboard",
+          label: "Dashboard",
+          to: "/app/dashboard",
+          icon: LayoutDashboard,
+        },
+        {
+          id: "projects",
+          label: "All Projects",
+          to: "/app/projects",
+          icon: FolderKanban,
+        },
+        {
+          id: "history",
+          label: "Analysis History",
+          to: "/app/history",
+          icon: History,
+        },
+      ],
+    },
+    ...(project
+      ? [
+          {
+            heading: "CURRENT PROJECT",
+            items: [
+              {
+                id: "overview" as AppSectionId,
+                label: "Project Overview",
+                to: `/app/projects/${project.id}`,
+                icon: FolderOpen,
+              },
+              {
+                id: "workspace" as AppSectionId,
+                label: "Requirement Workspace",
+                to: `/app/workspace/${project.id}`,
+                icon: Sparkles,
+              },
+              {
+                id: "clarifications" as AppSectionId,
+                label: "Clarification Centre",
+                to: `/app/clarifications/${project.id}`,
+                icon: MessageSquareQuote,
+              },
+              {
+                id: "brief" as AppSectionId,
+                label: "Brief Studio",
+                to: `/app/brief/${project.id}`,
+                icon: FileText,
+              },
+            ],
+          },
+        ]
+      : []),
+    {
+      heading: "DOCUMENTS",
+      items: [
+        {
+          id: "exports",
+          label: "Export Centre",
+          to: "/app/exports",
+          icon: Download,
+        },
+      ],
     },
     {
-      id: "workspace",
-      label: "Workspace",
-      to: `/app/workspace/${project.id}`,
-      icon: Sparkles,
-    },
-    {
-      id: "clarifications",
-      label: "Clarifications",
-      to: `/app/clarifications/${project.id}`,
-      icon: MessageSquareQuote,
-    },
-    {
-      id: "brief",
-      label: "Brief Studio",
-      to: `/app/brief/${project.id}`,
-      icon: FileText,
+      heading: "PREFERENCES",
+      items: [
+        {
+          id: "settings",
+          label: "Settings",
+          to: "/app/settings",
+          icon: Settings,
+        },
+      ],
     },
   ];
 
   const renderSidebarContent = (collapsed: boolean, isMobile = false) => (
-    <div className="flex h-full flex-col justify-between p-3.5">
+    <div className="flex h-full flex-col justify-between overflow-y-auto p-3.5">
       <div>
         {/* Brand header */}
         <div className="flex items-center justify-between gap-2 pb-4 border-b-[1.5px] border-ink/15">
@@ -126,30 +199,41 @@ export const AppShell: React.FC<AppShellProps> = ({
         </div>
 
         {/* Navigation links */}
-        <nav aria-label="Application navigation" className="mt-4 space-y-1.5">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeSection === item.id;
-            return (
-              <Link
-                key={item.id}
-                to={item.to}
-                onClick={() => setMobileNavOpen(false)}
-                aria-current={isActive ? "page" : undefined}
-                title={collapsed && !isMobile ? item.label : undefined}
-                className={cn(
-                  "flex items-center gap-2.5 rounded-md px-3 py-2.5 font-ui text-[13px] font-bold uppercase tracking-wide transition-all",
-                  isActive
-                    ? "border-2 border-ink bg-haldi text-ink shadow-btn"
-                    : "border-[1.5px] border-transparent text-ink/80 hover:border-ink/25 hover:bg-cream hover:text-ink",
-                  collapsed && !isMobile && "justify-center px-2"
-                )}
-              >
-                <Icon size={17} className="shrink-0" aria-hidden="true" />
-                {(!collapsed || isMobile) && <span>{item.label}</span>}
-              </Link>
-            );
-          })}
+        <nav aria-label="Application navigation" className="mt-4 space-y-4">
+          {navGroups.map((group) => (
+            <div key={group.heading} className="space-y-1">
+              {(!collapsed || isMobile) && (
+                <p className="px-2 pb-1 font-mono text-[10px] font-bold uppercase tracking-wider text-ink/55">
+                  {group.heading}
+                </p>
+              )}
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const isActive = activeSection === item.id;
+                return (
+                  <Link
+                    key={item.id}
+                    to={item.to}
+                    onClick={() => setMobileNavOpen(false)}
+                    aria-current={isActive ? "page" : undefined}
+                    title={collapsed && !isMobile ? item.label : undefined}
+                    className={cn(
+                      "flex items-center gap-2.5 rounded-md px-3 py-2 font-ui text-[12px] font-bold uppercase tracking-wide transition-all",
+                      isActive
+                        ? "border-2 border-ink bg-haldi text-ink shadow-btn"
+                        : "border-[1.5px] border-transparent text-ink/80 hover:border-ink/25 hover:bg-cream hover:text-ink",
+                      collapsed && !isMobile && "justify-center px-2"
+                    )}
+                  >
+                    <Icon size={16} className="shrink-0" aria-hidden="true" />
+                    {(!collapsed || isMobile) && (
+                      <span className="truncate">{item.label}</span>
+                    )}
+                  </Link>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
         {/* Subtle Project Context Area */}

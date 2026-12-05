@@ -18,10 +18,11 @@ import {
   ALL_PROJECTS,
   BAKERY_PROJECT,
   getStateCounts,
+  type ProjectStatusLabel,
 } from "@/data/mockProjects";
 import { cn } from "@/lib/utils";
 
-type ProjectFilter = "all" | "Needs Clarification" | "Ready for Review" | "Draft Brief";
+type ProjectFilter = "all" | ProjectStatusLabel;
 
 export const DashboardPage: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState("");
@@ -154,8 +155,8 @@ export const DashboardPage: React.FC = () => {
             [
               "all",
               "Needs Clarification",
-              "Ready for Review",
-              "Draft Brief",
+              "In Progress",
+              "Brief Draft",
             ] as ProjectFilter[]
           ).map((status) => (
             <button

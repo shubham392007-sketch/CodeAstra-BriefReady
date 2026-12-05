@@ -31,17 +31,47 @@ export interface ProjectRequirement {
   freelancerNote: string;
 }
 
+export type ProjectStatusLabel =
+  | "Needs Clarification"
+  | "In Progress"
+  | "Brief Draft"
+  | "Brief Ready";
+
+export interface OpenDecisionItem {
+  id: string;
+  topic: string;
+  summary: string;
+  state: ReqState;
+  reqId: string;
+  target: "clarifications" | "workspace";
+}
+
+export interface ActivityRecord {
+  id: string;
+  title: string;
+  detail: string;
+  timestamp: string;
+  tag: string;
+}
+
 export interface BriefProject {
   id: string;
   name: string;
+  shortDescription: string;
   clientName: string;
   industry: string;
+  category: string;
+  createdAt: string;
   updatedAt: string;
-  statusLabel: string;
+  modifiedOrder: number;
+  statusLabel: ProjectStatusLabel;
+  briefStatus: string;
   source: ProjectSource;
   requirements: ProjectRequirement[];
   executiveSummary: string;
   recommendedNextSteps: string[];
+  openDecisions: OpenDecisionItem[];
+  activityTimeline: ActivityRecord[];
 }
 
 export const BAKERY_RAW_MESSAGE =
@@ -50,10 +80,16 @@ export const BAKERY_RAW_MESSAGE =
 export const BAKERY_PROJECT: BriefProject = {
   id: "bakery-website",
   name: "Bakery Website",
+  shortDescription:
+    "Customer login and online ordering website for an artisan bakery ahead of a festival launch.",
   clientName: "Riya's Artisan Bakehouse",
   industry: "Food & Retail",
+  category: "Website Development",
+  createdAt: "04 Dec 2026",
   updatedAt: "Today, 10:42 AM",
+  modifiedOrder: 1,
   statusLabel: "Needs Clarification",
+  briefStatus: "Draft v1 · Pending 6 Clarifications",
   source: {
     id: "SRC-001",
     label: "Initial Client WhatsApp Message",
@@ -252,32 +288,396 @@ export const BAKERY_PROJECT: BriefProject = {
     "Resolve the 3-page vs. 5-page conflict alongside payment and pickup/delivery rules.",
     "Set a content handoff deadline so deferred copy/photos do not block launch.",
   ],
+  openDecisions: [
+    {
+      id: "dec-1",
+      topic: "Page count",
+      summary: "Resolve 5 pages vs. 3 pages conflict in SRC-001.",
+      state: "conflicting",
+      reqId: "REQ-08",
+      target: "clarifications",
+    },
+    {
+      id: "dec-2",
+      topic: "Launch date",
+      summary: "Clarify which festival and exact go-live deadline.",
+      state: "unclear",
+      reqId: "REQ-04",
+      target: "clarifications",
+    },
+    {
+      id: "dec-3",
+      topic: "Content owner",
+      summary: "Assign copywriting and bakery photography delivery.",
+      state: "unclear",
+      reqId: "REQ-05",
+      target: "clarifications",
+    },
+    {
+      id: "dec-4",
+      topic: "Visual style",
+      summary: "Define what 'modern website' means with 2–3 references.",
+      state: "unclear",
+      reqId: "REQ-03",
+      target: "clarifications",
+    },
+    {
+      id: "dec-5",
+      topic: "Acceptance criteria",
+      summary: "Confirm checkout payment & delivery/pickup rules.",
+      state: "missing",
+      reqId: "REQ-06",
+      target: "workspace",
+    },
+    {
+      id: "dec-6",
+      topic: "Domain and hosting",
+      summary: "Confirm domain ownership and hosting setup before launch.",
+      state: "missing",
+      reqId: "REQ-07",
+      target: "workspace",
+    },
+  ],
+  activityTimeline: [
+    {
+      id: "act-1",
+      title: "Original request added",
+      detail: "WhatsApp message SRC-001 logged for Bakery Website.",
+      timestamp: "Today, 10:15 AM",
+      tag: "Sample Activity",
+    },
+    {
+      id: "act-2",
+      title: "Requirements reviewed",
+      detail: "8 requirement items structured (2 Confirmed, 3 Unclear, 2 Missing, 1 Conflicting).",
+      timestamp: "Today, 10:22 AM",
+      tag: "Sample Activity",
+    },
+    {
+      id: "act-3",
+      title: "Conflicting page count identified",
+      detail: "Flagged REQ-08 ('Maybe 5 pages, no wait, probably just 3 pages').",
+      timestamp: "Today, 10:28 AM",
+      tag: "Sample Activity",
+    },
+    {
+      id: "act-4",
+      title: "Clarification questions prepared",
+      detail: "6 client questions drafted in Clarification Centre.",
+      timestamp: "Today, 10:35 AM",
+      tag: "Sample Activity",
+    },
+    {
+      id: "act-5",
+      title: "Brief draft created",
+      detail: "Initial evidence-backed brief assembled in Brief Studio.",
+      timestamp: "Today, 10:42 AM",
+      tag: "Sample Activity",
+    },
+  ],
 };
 
 export const SECONDARY_PROJECTS: BriefProject[] = [
   {
     ...BAKERY_PROJECT,
-    id: "spice-d2c-store",
-    name: "Malabar Spice D2C Store",
-    clientName: "Kaveri Organics",
-    industry: "D2C Food",
-    updatedAt: "Yesterday, 4:18 PM",
-    statusLabel: "Ready for Review",
+    id: "portfolio-website",
+    name: "Portfolio Website",
+    shortDescription:
+      "Personal showcase website for an independent photographer with case studies and booking inquiry.",
+    clientName: "Kabir Verma",
+    industry: "Creative Portfolio",
+    category: "Personal Website",
+    createdAt: "02 Dec 2026",
+    updatedAt: "Yesterday, 5:10 PM",
+    modifiedOrder: 2,
+    statusLabel: "In Progress",
+    briefStatus: "In Review · 2 Open Questions",
+    source: {
+      ...BAKERY_PROJECT.source,
+      id: "SRC-002",
+      label: "Client Discovery Email",
+      channel: "Email",
+      receivedAt: "02 Dec 2026, 2:40 PM",
+      sender: "Kabir Verma",
+    },
   },
   {
     ...BAKERY_PROJECT,
-    id: "studio-booking-app",
-    name: "Pilates Studio Booking",
-    clientName: "Flow & Form Studio",
-    industry: "Health & Wellness",
-    updatedAt: "3 days ago",
-    statusLabel: "Draft Brief",
+    id: "mobile-application",
+    name: "Mobile Application",
+    shortDescription:
+      "Habit-tracking iOS and Android companion app with weekly summaries and reminder schedules.",
+    clientName: "Neha Kulkarni",
+    industry: "Consumer Productivity",
+    category: "App Development",
+    createdAt: "29 Nov 2026",
+    updatedAt: "2 days ago",
+    modifiedOrder: 3,
+    statusLabel: "Brief Draft",
+    briefStatus: "Draft Ready · Pending Sign-off",
+    source: {
+      ...BAKERY_PROJECT.source,
+      id: "SRC-003",
+      label: "Product Scope PDF",
+      channel: "PDF",
+      receivedAt: "29 Nov 2026, 11:20 AM",
+      sender: "Neha Kulkarni",
+    },
+  },
+  {
+    ...BAKERY_PROJECT,
+    id: "brand-identity-project",
+    name: "Brand Identity Project",
+    shortDescription:
+      "Logo system, packaging typography, and colour guidelines for an organic tea label.",
+    clientName: "Vana Botanicals",
+    industry: "Consumer Goods",
+    category: "Design",
+    createdAt: "26 Nov 2026",
+    updatedAt: "4 days ago",
+    modifiedOrder: 4,
+    statusLabel: "In Progress",
+    briefStatus: "In Progress · 3 Open Questions",
+    source: {
+      ...BAKERY_PROJECT.source,
+      id: "SRC-004",
+      label: "Kickoff Voice Note",
+      channel: "Voice Note",
+      receivedAt: "26 Nov 2026, 4:05 PM",
+      sender: "Ananya Rao",
+    },
   },
 ];
 
 export const ALL_PROJECTS: BriefProject[] = [
   BAKERY_PROJECT,
   ...SECONDARY_PROJECTS,
+];
+
+export interface AnalysisHistoryRecord {
+  id: string;
+  projectId: string;
+  projectName: string;
+  sourceLabel: string;
+  sourceId: string;
+  analysisDate: string;
+  dateSortValue: number;
+  dateBucket: "today" | "7days" | "30days";
+  confirmed: number;
+  unclear: number;
+  missing: number;
+  conflicting: number;
+  status: ProjectStatusLabel;
+}
+
+export const ANALYSIS_HISTORY_RECORDS: AnalysisHistoryRecord[] = [
+  {
+    id: "ANL-104",
+    projectId: "bakery-website",
+    projectName: "Bakery Website",
+    sourceLabel: "Original Request",
+    sourceId: "SRC-001",
+    analysisDate: "04 Dec 2026 · 10:22 AM",
+    dateSortValue: 202612041022,
+    dateBucket: "today",
+    confirmed: 2,
+    unclear: 3,
+    missing: 2,
+    conflicting: 1,
+    status: "Needs Clarification",
+  },
+  {
+    id: "ANL-103",
+    projectId: "portfolio-website",
+    projectName: "Portfolio Website",
+    sourceLabel: "Client Discovery Email",
+    sourceId: "SRC-002",
+    analysisDate: "03 Dec 2026 · 05:10 PM",
+    dateSortValue: 202612031710,
+    dateBucket: "7days",
+    confirmed: 4,
+    unclear: 2,
+    missing: 1,
+    conflicting: 0,
+    status: "In Progress",
+  },
+  {
+    id: "ANL-102",
+    projectId: "mobile-application",
+    projectName: "Mobile Application",
+    sourceLabel: "Product Scope PDF",
+    sourceId: "SRC-003",
+    analysisDate: "01 Dec 2026 · 11:20 AM",
+    dateSortValue: 202612011120,
+    dateBucket: "7days",
+    confirmed: 5,
+    unclear: 1,
+    missing: 2,
+    conflicting: 0,
+    status: "Brief Draft",
+  },
+  {
+    id: "ANL-101",
+    projectId: "brand-identity-project",
+    projectName: "Brand Identity Project",
+    sourceLabel: "Kickoff Voice Note",
+    sourceId: "SRC-004",
+    analysisDate: "26 Nov 2026 · 04:05 PM",
+    dateSortValue: 202611261605,
+    dateBucket: "30days",
+    confirmed: 3,
+    unclear: 2,
+    missing: 1,
+    conflicting: 1,
+    status: "In Progress",
+  },
+];
+
+export type ExportFormatId = "pdf" | "docx" | "md" | "txt";
+
+export interface ExportFormatOption {
+  id: ExportFormatId;
+  name: string;
+  extension: string;
+  description: string;
+  available: boolean;
+}
+
+export const EXPORT_FORMATS: ExportFormatOption[] = [
+  {
+    id: "pdf",
+    name: "PDF",
+    extension: ".pdf",
+    description: "Share a polished, fixed-layout document.",
+    available: true,
+  },
+  {
+    id: "docx",
+    name: "DOCX",
+    extension: ".docx",
+    description: "Continue editing your document in a word processor.",
+    available: true,
+  },
+  {
+    id: "md",
+    name: "Markdown",
+    extension: ".md",
+    description: "Export structured text and headings.",
+    available: true,
+  },
+  {
+    id: "txt",
+    name: "Plain Text",
+    extension: ".txt",
+    description: "Export a simple text version.",
+    available: true,
+  },
+];
+
+export interface ProjectDocumentRecord {
+  id: string;
+  documentName: string;
+  projectId: string;
+  projectName: string;
+  documentType: "Project Brief" | "Requirement Summary";
+  lastModified: string;
+  defaultFormat: ExportFormatId;
+  status: string;
+  outline: string[];
+}
+
+export const PROJECT_DOCUMENTS: ProjectDocumentRecord[] = [
+  {
+    id: "DOC-01",
+    documentName: "Bakery Website — Project Brief",
+    projectId: "bakery-website",
+    projectName: "Bakery Website",
+    documentType: "Project Brief",
+    lastModified: "Today, 10:42 AM",
+    defaultFormat: "pdf",
+    status: "Draft (6 Open Questions)",
+    outline: [
+      "1. Executive Summary",
+      "2. Confirmed Scope (2)",
+      "3. Open Uncertainties & Conflicts (4)",
+      "4. Missing Information — Not Invented (2)",
+      "5. Recommended Next Steps",
+      "6. Source Appendix (SRC-001)",
+    ],
+  },
+  {
+    id: "DOC-02",
+    documentName: "Portfolio Website — Project Brief",
+    projectId: "portfolio-website",
+    projectName: "Portfolio Website",
+    documentType: "Project Brief",
+    lastModified: "Yesterday, 5:10 PM",
+    defaultFormat: "docx",
+    status: "In Review",
+    outline: [
+      "1. Executive Summary",
+      "2. Gallery & Case Study Scope",
+      "3. Open Clarifications",
+      "4. Source Appendix (SRC-002)",
+    ],
+  },
+  {
+    id: "DOC-03",
+    documentName: "Mobile Application — Requirement Summary",
+    projectId: "mobile-application",
+    projectName: "Mobile Application",
+    documentType: "Requirement Summary",
+    lastModified: "2 days ago",
+    defaultFormat: "md",
+    status: "Ready for Prototype Export",
+    outline: [
+      "1. Core Mobile Flows",
+      "2. Notification & Reminder Rules",
+      "3. Missing Platform Constraints",
+      "4. Source Appendix (SRC-003)",
+    ],
+  },
+  {
+    id: "DOC-04",
+    documentName: "Brand Identity Project — Project Brief",
+    projectId: "brand-identity-project",
+    projectName: "Brand Identity Project",
+    documentType: "Project Brief",
+    lastModified: "4 days ago",
+    defaultFormat: "txt",
+    status: "In Progress",
+    outline: [
+      "1. Brand Positioning Summary",
+      "2. Deliverable Checklist",
+      "3. Open Visual Questions",
+      "4. Source Appendix (SRC-004)",
+    ],
+  },
+];
+
+export interface RecentExportRecord {
+  id: string;
+  documentName: string;
+  format: string;
+  date: string;
+  status: string;
+}
+
+export const RECENT_EXPORTS: RecentExportRecord[] = [
+  {
+    id: "EXP-201",
+    documentName: "Bakery Website — Project Brief",
+    format: ".pdf",
+    date: "Today, 10:44 AM",
+    status: "Prototype Previewed",
+  },
+  {
+    id: "EXP-200",
+    documentName: "Mobile Application — Requirement Summary",
+    format: ".md",
+    date: "2 days ago",
+    status: "Prototype Previewed",
+  },
 ];
 
 export function getProjectById(id?: string): BriefProject {

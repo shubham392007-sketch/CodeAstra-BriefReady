@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import React, { useEffect, useMemo, useState } from "react";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import {
   AlertTriangle,
   ArrowRight,
@@ -34,13 +34,39 @@ const SPAN_HIGHLIGHT_CLASS: Record<ReqState, string> = {
 
 export const WorkspacePage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
+  const [searchParams] = useSearchParams();
   const project = getProjectById(id);
   const counts = getStateCounts(project.requirements);
+
+  const initialFilter = ((): FilterState => {
+    const param = searchParams.get("state");
+    if (
+      param === "confirmed" ||
+      param === "unclear" ||
+      param === "missing" ||
+      param === "conflicting"
+    ) {
+      return param;
+    }
+    return "all";
+  })();
 
   const [selectedReqId, setSelectedReqId] = useState<string>(
     project.requirements[0]?.id ?? "REQ-01"
   );
-  const [stateFilter, setStateFilter] = useState<FilterState>("all");
+  const [stateFilter, setStateFilter] = useState<FilterState>(initialFilter);
+
+  useEffect(() => {
+    const param = searchParams.get("state");
+    if (
+      param === "confirmed" ||
+      param === "unclear" ||
+      param === "missing" ||
+      param === "conflicting"
+    ) {
+      setStateFilter(param);
+    }
+  }, [searchParams]);
   const [searchQuery, setSearchQuery] = useState("");
   const [mobilePanel, setMobilePanel] = useState<MobilePanel>("requirements");
   const [localNotes, setLocalNotes] = useState<Record<string, string>>(() =>

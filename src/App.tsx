@@ -84,6 +84,33 @@ const BriefStudioPage = lazy(() =>
   }))
 );
 
+// Phase 2 Project Management & Workspace Control Screens (Frontend Prototype)
+const AllProjectsPage = lazy(() =>
+  import("@/pages/app/AllProjectsPage").then((m) => ({
+    default: m.AllProjectsPage,
+  }))
+);
+const ProjectOverviewPage = lazy(() =>
+  import("@/pages/app/ProjectOverviewPage").then((m) => ({
+    default: m.ProjectOverviewPage,
+  }))
+);
+const AnalysisHistoryPage = lazy(() =>
+  import("@/pages/app/AnalysisHistoryPage").then((m) => ({
+    default: m.AnalysisHistoryPage,
+  }))
+);
+const ExportCentrePage = lazy(() =>
+  import("@/pages/app/ExportCentrePage").then((m) => ({
+    default: m.ExportCentrePage,
+  }))
+);
+const SettingsPage = lazy(() =>
+  import("@/pages/app/SettingsPage").then((m) => ({
+    default: m.SettingsPage,
+  }))
+);
+
 const RouteFallback: React.FC = () => (
   <div className="flex min-h-screen items-center justify-center bg-cream font-display text-2xl uppercase text-ink">
     LOADING BRIEFREADY...
@@ -129,6 +156,13 @@ export const App: React.FC = () => {
             <Route path="/app/workspace/:id" element={<WorkspacePage />} />
             <Route path="/app/clarifications/:id" element={<ClarificationsPage />} />
             <Route path="/app/brief/:id" element={<BriefStudioPage />} />
+
+            {/* Phase 2 Project Management & Workspace Control */}
+            <Route path="/app/projects" element={<AllProjectsPage />} />
+            <Route path="/app/projects/:id" element={<ProjectOverviewPage />} />
+            <Route path="/app/history" element={<AnalysisHistoryPage />} />
+            <Route path="/app/exports" element={<ExportCentrePage />} />
+            <Route path="/app/settings" element={<SettingsPage />} />
 
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

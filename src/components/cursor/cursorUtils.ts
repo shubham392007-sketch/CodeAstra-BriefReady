@@ -9,7 +9,9 @@ export function getCursorForRoute(pathname: string): CursorAssetConfig {
   const normalized = pathname !== "/" ? pathname.replace(/\/+$/, "") : "/";
   let key: CursorAssetKey | undefined = ROUTE_CURSOR_MAP[normalized];
   if (!key) {
-    if (normalized.startsWith("/app/workspace/")) {
+    if (normalized.startsWith("/app/projects/")) {
+      key = ROUTE_CURSOR_MAP["/app/projects"];
+    } else if (normalized.startsWith("/app/workspace/")) {
       key = ROUTE_CURSOR_MAP["/app/workspace"];
     } else if (normalized.startsWith("/app/clarifications/")) {
       key = ROUTE_CURSOR_MAP["/app/clarifications"];
