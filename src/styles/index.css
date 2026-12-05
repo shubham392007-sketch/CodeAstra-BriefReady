@@ -1,0 +1,192 @@
+@import "./tokens.css";
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    background-color: var(--cream);
+    color: var(--ink);
+  }
+
+  body {
+    font-family: "Montserrat Alternates", Montserrat, system-ui, sans-serif;
+    background-color: var(--cream);
+    color: var(--ink);
+    overflow-x: clip;
+  }
+
+  *:focus-visible {
+    outline: 3px solid var(--jamun);
+    outline-offset: 3px;
+  }
+}
+
+/* Display typography rules */
+.font-display-tight {
+  font-family: Anton, Teko, Impact, sans-serif;
+  text-transform: uppercase;
+  font-weight: 400;
+  text-wrap: balance;
+}
+
+/* Hard-shadow pill button interactions */
+.br-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+  font-family: Inter, system-ui, sans-serif;
+  font-weight: 600;
+  font-size: 13px;
+  line-height: 1;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  transition: transform var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-out);
+}
+
+.br-btn-haldi {
+  background-color: var(--haldi);
+  color: var(--ink);
+  box-shadow: var(--sh-btn);
+}
+
+.br-btn-haldi:hover {
+  transform: translate(1px, 1px);
+  box-shadow: 2px 2px 0 0 var(--ink);
+}
+
+.br-btn-haldi:active {
+  transform: translate(3px, 3px);
+  box-shadow: 0 0 0 0 var(--ink);
+}
+
+.br-btn-mor {
+  background-color: var(--mor);
+  color: var(--ink);
+  box-shadow: var(--sh-btn);
+}
+
+.br-btn-mor:hover {
+  transform: translate(1px, 1px);
+  box-shadow: 2px 2px 0 0 var(--ink);
+}
+
+.br-btn-mor:active {
+  transform: translate(3px, 3px);
+  box-shadow: 0 0 0 0 var(--ink);
+}
+
+.br-btn-neem {
+  background-color: var(--neem);
+  color: var(--ink);
+  box-shadow: var(--sh-btn);
+}
+
+.br-btn-neem:hover {
+  transform: translate(1px, 1px);
+  box-shadow: 2px 2px 0 0 var(--ink);
+}
+
+.br-btn-dark {
+  background-color: var(--ink);
+  color: var(--cream);
+  box-shadow: 3px 3px 0 0 #6B6768;
+}
+
+.br-btn-dark:hover {
+  transform: translate(1px, 1px);
+  box-shadow: 2px 2px 0 0 #6B6768;
+}
+
+.br-btn-ghost {
+  background-color: transparent;
+  color: var(--ink);
+  border: 1.5px solid var(--ink);
+}
+
+.br-btn-ghost:hover {
+  background-color: var(--cream-2);
+}
+
+/* Evidence marker pen */
+.ev-mark-confirmed {
+  background-color: var(--tint-confirmed);
+  border-bottom: 2px solid var(--neem);
+  padding: 0 2px;
+}
+
+.ev-mark-unclear {
+  background-color: var(--tint-unclear);
+  text-decoration: underline wavy var(--kesari) 1.5px;
+  padding: 0 2px;
+}
+
+.ev-mark-missing {
+  background-color: var(--tint-missing);
+  border-bottom: 2px dashed var(--mor);
+  padding: 0 2px;
+}
+
+.ev-mark-conflicting {
+  background-color: var(--tint-conflicting);
+  border-bottom: 2px solid var(--kesari);
+  padding: 0 2px;
+}
+
+/* Subtle kolam / jaali pattern for dark surfaces (4% opacity, flat) */
+.bg-jaali-dark {
+  background-color: var(--ink);
+  background-image: radial-gradient(rgba(244, 240, 232, 0.08) 1.25px, transparent 1.25px);
+  background-size: 20px 20px;
+}
+
+/* Truck-art zig-zag scalloped border */
+.truck-art-border {
+  border: 2px solid var(--haldi);
+  outline: 2px dashed var(--kesari);
+  outline-offset: 4px;
+}
+
+/* Marquee animation pause on hover */
+.marquee-group:hover .marquee-track {
+  animation-play-state: paused;
+}
+
+/* Rotating badge reverse/pause on hover */
+.rotating-badge-wrap:hover .rotating-badge-svg {
+  animation-direction: reverse;
+}
+
+/* Respect prefers-reduced-motion */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .marquee-track,
+  .rotating-badge-svg,
+  .animate-float,
+  .animate-spin14,
+  .animate-marq {
+    animation: none !important;
+  }
+}
+
+/* Custom 3D Object Cursor Visibility Rules */
+html[data-custom-cursor="active"],
+html[data-custom-cursor="active"] * {
+  cursor: none !important;
+}
+
+html[data-custom-cursor="active"] input,
+html[data-custom-cursor="active"] textarea,
+html[data-custom-cursor="active"] select,
+html[data-custom-cursor="active"] [contenteditable="true"] {
+  cursor: text !important;
+}
