@@ -287,6 +287,42 @@ export async function getLatestAnalysis(
   return data.result;
 }
 
+export async function getActiveAnalysisJobApi(
+  projectId: string
+): Promise<{ id: string; status: string; error_message?: string | null } | null> {
+  const data = await apiJson<{
+    job: { id: string; status: string; error_message?: string | null } | null;
+  }>(
+    `/api/projects/${encodeURIComponent(projectId)}/analysis/jobs/active`
+  );
+  return data.job;
+}
+
+export async function pollAnalysisJobApi(
+  projectId: string,
+  jobId: string,
+  onStatus?: (status: string, jobId: string) => void
+): Promise<AnalysisBundle> {
+  while (true) {
+    await new Promise((r) => setTimeout(r, 2000));
+    const poll = await apiJson<{
+      job: { id: string; status: string; error_message?: string | null };
+      result: AnalysisBundle | null;
+    }>(
+      `/api/projects/${encodeURIComponent(projectId)}/analysis/jobs/${encodeURIComponent(jobId)}`
+    );
+    onStatus?.(poll.job.status, jobId);
+    if (poll.job.status === "completed") {
+      return poll.result ?? (await getLatestAnalysis(projectId))!;
+    }
+    if (poll.job.status === "failed" || poll.job.status === "cancelled") {
+      throw new Error(
+        poll.job.error_message || `Analysis ${poll.job.status}.`
+      );
+    }
+  }
+}
+
 export async function runProjectAnalysisApi(
   projectId: string,
   confirmReplaceApproved = false,
@@ -304,25 +340,15 @@ export async function runProjectAnalysisApi(
 
   const jobId = start.job.id;
   onStatus?.(start.job.status, jobId);
-
-  while (true) {
-    await new Promise((r) => setTimeout(r, 2000));
-    const poll = await apiJson<{
-      job: { id: string; status: string; error_message?: string | null };
-      result: AnalysisBundle | null;
-    }>(
-      `/api/projects/${encodeURIComponent(projectId)}/analysis/jobs/${encodeURIComponent(jobId)}`
-    );
-    onStatus?.(poll.job.status, jobId);
-    if (poll.job.status === "completed" && poll.result) {
-      return poll.result;
-    }
-    if (poll.job.status === "failed" || poll.job.status === "cancelled") {
-      throw new Error(
-        poll.job.error_message || `Analysis ${poll.job.status}.`
-      );
-    }
+  if (start.job.status === "completed") {
+    return (await getLatestAnalysis(projectId))!;
   }
+  if (start.job.status === "failed" || start.job.status === "cancelled") {
+    throw new Error(
+      start.job.error_message || `Analysis ${start.job.status}.`
+    );
+  }
+  return pollAnalysisJobApi(projectId, jobId, onStatus);
 }
 
 export async function cancelAnalysisJobApi(

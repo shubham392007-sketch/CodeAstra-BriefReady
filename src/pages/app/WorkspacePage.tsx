@@ -17,12 +17,15 @@ import { InputCollectionPanel } from "@/components/app/real/InputCollectionPanel
 import { ProjectProviderConfigPanel } from "@/components/app/real/ProjectProviderConfigPanel";
 import { SourceListPanel } from "@/components/app/real/SourceListPanel";
 import {
+  cancelAnalysisJobApi,
+  getActiveAnalysisJobApi,
   getLatestAnalysis,
   getProject,
   getRequirementRevisionsApi,
   getSourceDetails,
   listProjectSources,
   listProjects,
+  pollAnalysisJobApi,
   runProjectAnalysisApi,
   updateRequirementApi,
 } from "@/lib/api";
@@ -85,6 +88,8 @@ export const WorkspacePage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
+  const [analysisStage, setAnalysisStage] = useState<string | null>(null);
+  const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
 
   const [mobilePanel, setMobilePanel] = useState<MobilePanel>("requirements");
@@ -133,10 +138,11 @@ export const WorkspacePage: React.FC = () => {
         setAnalysisBundle(null);
         return;
       }
-      const [proj, srcList, latest] = await Promise.all([
+      const [proj, srcList, latest, activeJob] = await Promise.all([
         getProject(targetId),
         listProjectSources(targetId),
         getLatestAnalysis(targetId),
+        getActiveAnalysisJobApi(targetId).catch(() => null),
       ]);
       setProject(proj);
       setSources(srcList);
@@ -146,6 +152,37 @@ export const WorkspacePage: React.FC = () => {
       setAnalysisBundle(latest);
       if (latest?.requirements[0]) {
         setSelectedReqId((prev) => prev || latest.requirements[0].id);
+      }
+      if (activeJob) {
+        setAnalyzing(true);
+        setActiveJobId(activeJob.id);
+        setAnalysisStage(activeJob.status);
+        void pollAnalysisJobApi(targetId, activeJob.id, (stage, jid) => {
+          setAnalysisStage(stage);
+          setActiveJobId(jid);
+        })
+          .then(async (completedBundle) => {
+            const [freshProj, freshLatest] = await Promise.all([
+              getProject(targetId),
+              getLatestAnalysis(targetId),
+            ]);
+            setProject(freshProj);
+            const finalBundle = freshLatest ?? completedBundle;
+            setAnalysisBundle(finalBundle);
+            if (finalBundle?.requirements[0]) {
+              setSelectedReqId(finalBundle.requirements[0].id);
+            }
+          })
+          .catch((err) => {
+            setAnalysisError(
+              err instanceof Error ? err.message : "Requirement analysis failed."
+            );
+          })
+          .finally(() => {
+            setAnalyzing(false);
+            setAnalysisStage(null);
+            setActiveJobId(null);
+          });
       }
     } catch (err) {
       setError(
@@ -244,18 +281,45 @@ export const WorkspacePage: React.FC = () => {
   const handleRunAnalysis = async () => {
     if (!project) return;
     setAnalyzing(true);
+    setAnalysisStage("queued");
+    setActiveJobId(null);
     setAnalysisError(null);
     try {
-      const next = await runProjectAnalysisApi(project.id);
-      setAnalysisBundle(next);
-      if (next.requirements[0]) setSelectedReqId(next.requirements[0].id);
+      const next = await runProjectAnalysisApi(
+        project.id,
+        false,
+        (stage, jobId) => {
+          setAnalysisStage(stage);
+          setActiveJobId(jobId);
+        }
+      );
+      const [freshProj, freshLatest] = await Promise.all([
+        getProject(project.id),
+        getLatestAnalysis(project.id),
+      ]);
+      setProject(freshProj);
+      const finalBundle = freshLatest ?? next;
+      setAnalysisBundle(finalBundle);
+      if (finalBundle?.requirements[0]) {
+        setSelectedReqId(finalBundle.requirements[0].id);
+      }
     } catch (err) {
       setAnalysisError(
         err instanceof Error ? err.message : "Requirement analysis failed."
       );
     } finally {
       setAnalyzing(false);
+      setAnalysisStage(null);
+      setActiveJobId(null);
     }
+  };
+
+  const handleCancelAnalysis = async () => {
+    if (!project || !activeJobId) return;
+    await cancelAnalysisJobApi(project.id, activeJobId).catch(() => undefined);
+    setAnalyzing(false);
+    setAnalysisStage(null);
+    setActiveJobId(null);
   };
 
   const applyRequirementPatch = async (
@@ -612,12 +676,40 @@ export const WorkspacePage: React.FC = () => {
             </h2>
           </div>
 
-          {requirements.length === 0 ? (
+          {analyzing ? (
+            <div className="mt-4 rounded-md border-2 border-ink bg-[#FFFBEA] p-6 text-center shadow-sticker">
+              <Sparkles size={24} className="mx-auto animate-pulse text-ink" />
+              <p className="mt-2 font-display text-xl uppercase text-ink">
+                ANALYSIS IN PROGRESS
+              </p>
+              <p className="mt-1 font-mono text-[11px] font-bold uppercase text-ink/75">
+                Stage: {(analysisStage || "processing").replace(/_/g, " ")}
+              </p>
+              <p className="mt-1 font-ui text-xs text-ink/75">
+                {project.processing_config?.processing_mode === "offline"
+                  ? "Running local Ollama (qwen3:8b) requirement intelligence & evidence validation..."
+                  : "Running Sarvam AI (sarvam-105b) requirement intelligence & evidence validation..."}
+              </p>
+              {activeJobId && (
+                <button
+                  type="button"
+                  onClick={handleCancelAnalysis}
+                  className="br-btn br-btn-ghost mt-3 px-3.5 py-1.5 text-[11px]"
+                >
+                  Cancel Analysis
+                </button>
+              )}
+            </div>
+          ) : requirements.length === 0 ? (
             <div className="mt-4 rounded-md border-2 border-dashed border-ink/40 bg-cream p-6 text-center">
               <p className="font-ui text-xs font-semibold text-ink/80">
-                {sources.length === 0
-                  ? "Add a client message or upload a document to begin extracting requirements."
-                  : "Analysis has not been run yet for this project."}
+                {analysisError
+                  ? "Analysis could not be completed. Your original sources are safe. Please retry."
+                  : sources.length === 0
+                    ? "Add a client message or upload a document to begin extracting requirements."
+                    : analysisBundle
+                      ? "Analysis completed, but no explicit requirements were identified in the current sources."
+                      : "Analysis has not been run yet for this project."}
               </p>
               {sources.length > 0 && (
                 <button
@@ -627,7 +719,9 @@ export const WorkspacePage: React.FC = () => {
                   className="br-btn br-btn-haldi mt-3 px-4 py-2 text-[11px]"
                 >
                   <Sparkles size={13} />
-                  <span>{analyzing ? "Analyzing..." : "Run AI Analysis"}</span>
+                  <span>
+                    {analysisError ? "Retry Analysis" : "Run AI Analysis"}
+                  </span>
                 </button>
               )}
             </div>

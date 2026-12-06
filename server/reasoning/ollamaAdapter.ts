@@ -73,7 +73,7 @@ export class OllamaReasoningAdapter implements AIReasoningProvider {
       keep_alive: "10m",
       options: {
         temperature: 0.1,
-        num_ctx: 4096,
+        num_ctx: 8192,
       },
       messages: [
         { role: "system", content: systemPrompt },
@@ -87,6 +87,15 @@ export class OllamaReasoningAdapter implements AIReasoningProvider {
     let evalCount: number | null = null;
     let doneReason: string | null = null;
     let sawDone = false;
+
+    console.info(
+      "[BriefReady:Ollama]",
+      JSON.stringify({
+        stage: "ollama_request_start",
+        model: this.modelIdentifier,
+        prompt_chars: userPrompt.length,
+      })
+    );
 
     const rawContent = await new Promise<string>((resolve, reject) => {
       const transport = endpoint.protocol === "https:" ? https : http;
@@ -279,12 +288,29 @@ export class OllamaReasoningAdapter implements AIReasoningProvider {
       onDiagnostics?: (d: GenerationDiagnostics) => void;
     }
   ): Promise<RawAnalysisPayload> {
-    const raw = await this.chatJson(
-      ANALYSIS_SYSTEM_PROMPT,
-      buildAnalysisUserPrompt(input),
-      options
-    );
-    return raw as unknown as RawAnalysisPayload;
+    const userPrompt = buildAnalysisUserPrompt(input);
+    try {
+      const raw = await this.chatJson(
+        ANALYSIS_SYSTEM_PROMPT,
+        userPrompt,
+        options
+      );
+      return raw as unknown as RawAnalysisPayload;
+    } catch (err) {
+      if (
+        !options?.signal?.aborted &&
+        (err instanceof SyntaxError ||
+          (err instanceof Error && /JSON/i.test(err.message)))
+      ) {
+        const rawRetry = await this.chatJson(
+          ANALYSIS_SYSTEM_PROMPT,
+          `${userPrompt}\n\nIMPORTANT: Ensure strictly valid RFC 8259 JSON with properly escaped quotes.`,
+          options
+        );
+        return rawRetry as unknown as RawAnalysisPayload;
+      }
+      throw err;
+    }
   }
 
   async classify_requirement(

@@ -70,7 +70,33 @@ function updateJobRow(
   );
 }
 
+function reconcileOrphanedJobs(projectId: string) {
+  const db = getDb();
+  const activeRows = db
+    .prepare(
+      `SELECT id FROM analysis_jobs
+       WHERE project_id = ?
+         AND status IN ('queued','initializing','retrieving_evidence','analyzing','generating_clarifications','validating')`
+    )
+    .all(projectId) as Array<{ id: string }>;
+
+  const now = new Date().toISOString();
+  for (const r of activeRows) {
+    if (!activeJobAbortControllers.has(r.id)) {
+      db.prepare(
+        `UPDATE analysis_jobs
+         SET status = 'failed',
+             error_message = 'Previous analysis worker was interrupted before completion. Please retry.',
+             completed_at = ?,
+             updated_at = ?
+         WHERE id = ?`
+      ).run(now, now, r.id);
+    }
+  }
+}
+
 export function getAnalysisJob(projectId: string, jobId: string) {
+  reconcileOrphanedJobs(projectId);
   const db = getDb();
   const row = db
     .prepare("SELECT * FROM analysis_jobs WHERE id = ? AND project_id = ?")
@@ -86,6 +112,7 @@ export function getAnalysisJob(projectId: string, jobId: string) {
 }
 
 export function getActiveAnalysisJob(projectId: string) {
+  reconcileOrphanedJobs(projectId);
   const db = getDb();
   const row = db
     .prepare(
