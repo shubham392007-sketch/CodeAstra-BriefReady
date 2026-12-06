@@ -4,6 +4,7 @@ import { Router, type Request, type Response } from "express";
 import { requireUser } from "../auth.js";
 import { decryptSecret, encryptSecret } from "../crypto.js";
 import { getDb } from "../db.js";
+import { computeProjectProgressCounts } from "../reasoning/engine.js";
 import {
   DEFAULT_OFFLINE_MODEL,
   DEFAULT_OLLAMA_BASE_URL,
@@ -109,6 +110,7 @@ projectsRouter.get("/", (req: Request, res: Response) => {
       ...p,
       source_count: countRow?.total ?? 0,
       processing_config: cfg ? sanitizeConfig(cfg) : null,
+      progress_counts: computeProjectProgressCounts(p.id),
     };
   });
 
@@ -255,6 +257,7 @@ projectsRouter.get("/:id", (req: Request, res: Response) => {
       ...project,
       source_count: countRow?.total ?? 0,
       processing_config: cfg ? sanitizeConfig(cfg) : null,
+      progress_counts: computeProjectProgressCounts(project.id),
     },
   });
 });

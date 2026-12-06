@@ -34,7 +34,7 @@ export class OllamaReasoningAdapter implements AIReasoningProvider {
     userPrompt: string
   ): Promise<Record<string, unknown>> {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 90000);
+    const timeout = setTimeout(() => controller.abort(), 150000);
 
     try {
       const res = await fetch(`${this.baseUrl}/api/chat`, {
@@ -47,7 +47,7 @@ export class OllamaReasoningAdapter implements AIReasoningProvider {
           format: "json",
           options: {
             temperature: 0.1,
-            num_predict: 2048,
+            num_predict: 1400,
           },
           messages: [
             { role: "system", content: systemPrompt },

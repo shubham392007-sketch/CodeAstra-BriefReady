@@ -1,7 +1,9 @@
+import crypto from "node:crypto";
 import { Router, type Request, type Response } from "express";
 import { requireUser } from "../auth.js";
 import { getDb } from "../db.js";
 import {
+  computeProjectProgressCounts,
   getLatestAnalysisForProject,
   runProjectAnalysis,
 } from "../reasoning/engine.js";
@@ -51,6 +53,55 @@ analysisRouter.post("/run", async (req: Request, res: Response) => {
   }
 });
 
+analysisRouter.get(
+  "/requirements/:reqId/revisions",
+  (req: Request, res: Response) => {
+    const project = assertProjectOwnership(req.params.id, req.user!.id, res);
+    if (!project) return;
+
+    const db = getDb();
+    const row = db
+      .prepare(
+        "SELECT original_llm_json FROM requirements WHERE id = ? AND project_id = ?"
+      )
+      .get(req.params.reqId, project.id) as
+      | { original_llm_json: string | null }
+      | undefined;
+
+    if (!row) {
+      res.status(404).json({ error: "Requirement not found." });
+      return;
+    }
+
+    const revisions = db
+      .prepare(
+        "SELECT * FROM requirement_revisions WHERE requirement_id = ? ORDER BY created_at DESC"
+      )
+      .all(req.params.reqId) as Array<{
+      id: string;
+      changed_fields_json: string;
+      previous_values_json: string;
+      new_values_json: string;
+      changed_by: string;
+      created_at: string;
+    }>;
+
+    res.json({
+      original_llm: row.original_llm_json
+        ? JSON.parse(row.original_llm_json)
+        : null,
+      revisions: revisions.map((rv) => ({
+        id: rv.id,
+        changed_fields: JSON.parse(rv.changed_fields_json),
+        previous_values: JSON.parse(rv.previous_values_json),
+        new_values: JSON.parse(rv.new_values_json),
+        changed_by: rv.changed_by,
+        created_at: rv.created_at,
+      })),
+    });
+  }
+);
+
 analysisRouter.patch("/requirements/:reqId", (req: Request, res: Response) => {
   const project = assertProjectOwnership(req.params.id, req.user!.id, res);
   if (!project) return;
@@ -65,35 +116,219 @@ analysisRouter.patch("/requirements/:reqId", (req: Request, res: Response) => {
     return;
   }
 
-  const { title, description, freelancer_note, user_approved } = req.body ?? {};
+  const {
+    title,
+    description,
+    status,
+    priority,
+    freelancer_note,
+    user_approved,
+    reviewed,
+    rejected,
+  } = req.body ?? {};
   const now = new Date().toISOString();
 
-  db.prepare(
-    `UPDATE requirements
-     SET title = COALESCE(?, title),
-         description = COALESCE(?, description),
-         freelancer_note = COALESCE(?, freelancer_note),
-         user_approved = COALESCE(?, user_approved),
-         manually_edited = CASE WHEN ? IS NOT NULL OR ? IS NOT NULL THEN 1 ELSE manually_edited END,
-         updated_at = ?
-     WHERE id = ?`
-  ).run(
-    typeof title === "string" && title.trim() ? title.trim() : null,
+  const validStatuses = new Set([
+    "confirmed",
+    "unclear",
+    "missing",
+    "conflicting",
+  ]);
+  const validPriorities = new Set(["high", "medium", "low"]);
+
+  const nextTitle =
+    typeof title === "string" && title.trim()
+      ? title.trim()
+      : String(existing.title);
+  const nextDesc =
     typeof description === "string" && description.trim()
       ? description.trim()
-      : null,
-    typeof freelancer_note === "string" ? freelancer_note : null,
-    typeof user_approved === "boolean" ? (user_approved ? 1 : 0) : null,
-    title ?? null,
-    description ?? null,
-    now,
-    req.params.reqId
-  );
+      : String(existing.description);
+  const nextStatus =
+    typeof status === "string" && validStatuses.has(status)
+      ? status
+      : String(existing.status);
+  const nextPriority =
+    typeof priority === "string" && validPriorities.has(priority)
+      ? priority
+      : String(existing.priority);
+  const nextNote =
+    typeof freelancer_note === "string"
+      ? freelancer_note
+      : (existing.freelancer_note as string | null);
+  const nextApproved =
+    typeof user_approved === "boolean"
+      ? user_approved
+        ? 1
+        : 0
+      : Number(existing.user_approved || 0);
+  const nextReviewed =
+    typeof reviewed === "boolean"
+      ? reviewed
+        ? 1
+        : 0
+      : Number(existing.reviewed || 0);
+  const nextRejected =
+    typeof rejected === "boolean"
+      ? rejected
+        ? 1
+        : 0
+      : Number(existing.rejected || 0);
+
+  const changedFields: string[] = [];
+  const prevVals: Record<string, unknown> = {};
+  const newVals: Record<string, unknown> = {};
+
+  const track = (field: string, oldV: unknown, newV: unknown) => {
+    if (oldV !== newV) {
+      changedFields.push(field);
+      prevVals[field] = oldV;
+      newVals[field] = newV;
+    }
+  };
+
+  track("title", existing.title, nextTitle);
+  track("description", existing.description, nextDesc);
+  track("status", existing.status, nextStatus);
+  track("priority", existing.priority, nextPriority);
+  track("freelancer_note", existing.freelancer_note, nextNote);
+  track("user_approved", Boolean(existing.user_approved), Boolean(nextApproved));
+  track("reviewed", Boolean(existing.reviewed), Boolean(nextReviewed));
+  track("rejected", Boolean(existing.rejected), Boolean(nextRejected));
+
+  const isManualContentEdit =
+    nextTitle !== existing.title ||
+    nextDesc !== existing.description ||
+    nextStatus !== existing.status;
+
+  db.exec("BEGIN");
+  try {
+    db.prepare(
+      `UPDATE requirements
+       SET title = ?, description = ?, status = ?, priority = ?,
+           freelancer_note = ?, user_approved = ?, reviewed = ?, rejected = ?,
+           manually_edited = CASE WHEN ? THEN 1 ELSE manually_edited END,
+           updated_at = ?
+       WHERE id = ?`
+    ).run(
+      nextTitle,
+      nextDesc,
+      nextStatus,
+      nextPriority,
+      nextNote,
+      nextApproved,
+      nextReviewed,
+      nextRejected,
+      isManualContentEdit ? 1 : 0,
+      now,
+      req.params.reqId
+    );
+
+    if (changedFields.length > 0) {
+      db.prepare(
+        `INSERT INTO requirement_revisions (
+          id, requirement_id, project_id, changed_fields_json,
+          previous_values_json, new_values_json, changed_by, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        `rev_${crypto.randomUUID().slice(0, 12)}`,
+        req.params.reqId,
+        project.id,
+        JSON.stringify(changedFields),
+        JSON.stringify(prevVals),
+        JSON.stringify(newVals),
+        req.user!.email,
+        now
+      );
+    }
+
+    // Sync canonical Clarification Centre row
+    const linkedClar = db
+      .prepare("SELECT * FROM clarifications WHERE requirement_id = ?")
+      .get(req.params.reqId) as Record<string, unknown> | undefined;
+
+    if (nextStatus === "confirmed" || nextRejected === 1) {
+      if (linkedClar) {
+        db.prepare(
+          "UPDATE clarifications SET status = 'resolved', req_status = ?, updated_at = ? WHERE id = ?"
+        ).run(nextStatus, now, linkedClar.id);
+      }
+    } else {
+      if (linkedClar) {
+        db.prepare(
+          "UPDATE clarifications SET title = ?, req_status = ?, priority = ?, status = 'open', updated_at = ? WHERE id = ?"
+        ).run(nextTitle, nextStatus, nextPriority, now, linkedClar.id);
+      } else {
+        db.prepare(
+          `INSERT INTO clarifications (
+            id, analysis_id, project_id, requirement_id, req_code, title,
+            req_status, priority, question, rationale, reason_for_asking,
+            source_quote, status, client_reply, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'open', NULL, ?, ?)`
+        ).run(
+          `clr_${crypto.randomUUID().slice(0, 12)}`,
+          existing.analysis_id,
+          project.id,
+          req.params.reqId,
+          existing.req_code,
+          nextTitle,
+          nextStatus,
+          nextPriority,
+          (existing.clarification_question as string | null) ||
+            `Please clarify "${nextTitle}" before finalizing scope.`,
+          "Updated manually by freelancer in Workspace.",
+          "Updated manually by freelancer in Workspace.",
+          now,
+          now
+        );
+      }
+    }
+
+    const counts = computeProjectProgressCounts(project.id);
+    const hasOpen =
+      counts.unclear + counts.missing + counts.conflicting > 0;
+    db.prepare(
+      "UPDATE projects SET status_label = ?, updated_at = ? WHERE id = ?"
+    ).run(hasOpen ? "Needs Clarification" : "Brief Ready", now, project.id);
+
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
 
   const updated = db
     .prepare("SELECT * FROM requirements WHERE id = ?")
-    .get(req.params.reqId);
-  res.json({ requirement: updated });
+    .get(req.params.reqId) as Record<string, unknown>;
+  const clarifications = db
+    .prepare(
+      "SELECT * FROM clarifications WHERE analysis_id = ? ORDER BY req_code ASC"
+    )
+    .all(String(existing.analysis_id));
+
+  res.json({
+    requirement: {
+      ...updated,
+      evidence: JSON.parse(String(updated.evidence_json || "[]")),
+      ambiguity: updated.ambiguity_json
+        ? JSON.parse(String(updated.ambiguity_json))
+        : null,
+      conflicts: JSON.parse(String(updated.conflicts_json || "[]")),
+      validation_warnings: JSON.parse(
+        String(updated.validation_warnings_json || "[]")
+      ),
+      clarification_needed: Boolean(updated.clarification_needed),
+      user_approved: Boolean(updated.user_approved),
+      manually_edited: Boolean(updated.manually_edited),
+      reviewed: Boolean(updated.reviewed),
+      rejected: Boolean(updated.rejected),
+      original_llm: updated.original_llm_json
+        ? JSON.parse(String(updated.original_llm_json))
+        : null,
+    },
+    clarifications,
+    progress_counts: computeProjectProgressCounts(project.id),
+  });
 });
 
 analysisRouter.patch(
@@ -105,26 +340,47 @@ analysisRouter.patch(
     const db = getDb();
     const existing = db
       .prepare("SELECT * FROM clarifications WHERE id = ? AND project_id = ?")
-      .get(req.params.clarId, project.id);
+      .get(req.params.clarId, project.id) as
+      | Record<string, unknown>
+      | undefined;
 
     if (!existing) {
       res.status(404).json({ error: "Clarification not found." });
       return;
     }
 
-    const { status, question, client_reply } = req.body ?? {};
+    const { status, priority, question, user_edited_question, client_reply } =
+      req.body ?? {};
     const now = new Date().toISOString();
+
+    const mappedStatus =
+      status === "addressed" || status === "resolved"
+        ? "resolved"
+        : status === "open"
+          ? "open"
+          : null;
+
+    const nextPriority =
+      priority === "high" || priority === "medium" || priority === "low"
+        ? priority
+        : null;
 
     db.prepare(
       `UPDATE clarifications
        SET status = COALESCE(?, status),
+           priority = COALESCE(?, priority),
            question = COALESCE(?, question),
+           user_edited_question = COALESCE(?, user_edited_question),
            client_reply = COALESCE(?, client_reply),
            updated_at = ?
        WHERE id = ?`
     ).run(
-      status === "open" || status === "resolved" ? status : null,
+      mappedStatus,
+      nextPriority,
       typeof question === "string" && question.trim() ? question.trim() : null,
+      typeof user_edited_question === "string"
+        ? user_edited_question.trim()
+        : null,
       typeof client_reply === "string" ? client_reply : null,
       now,
       req.params.clarId
@@ -133,7 +389,11 @@ analysisRouter.patch(
     const updated = db
       .prepare("SELECT * FROM clarifications WHERE id = ?")
       .get(req.params.clarId);
-    res.json({ clarification: updated });
+
+    res.json({
+      clarification: updated,
+      progress_counts: computeProjectProgressCounts(project.id),
+    });
   }
 );
 
@@ -189,10 +449,10 @@ globalHistoryRouter.get("/", (req: Request, res: Response) => {
     .prepare(
       `SELECT a.id, a.project_id, p.name as project_name, a.version_number,
               a.provider, a.model_identifier, a.summary, a.created_at,
-              (SELECT COUNT(*) FROM requirements r WHERE r.analysis_id = a.id AND r.status = 'confirmed') as confirmed_count,
-              (SELECT COUNT(*) FROM requirements r WHERE r.analysis_id = a.id AND r.status = 'unclear') as unclear_count,
-              (SELECT COUNT(*) FROM requirements r WHERE r.analysis_id = a.id AND r.status = 'missing') as missing_count,
-              (SELECT COUNT(*) FROM requirements r WHERE r.analysis_id = a.id AND r.status = 'conflicting') as conflicting_count
+              (SELECT COUNT(*) FROM requirements r WHERE r.analysis_id = a.id AND r.rejected = 0 AND r.status = 'confirmed') as confirmed_count,
+              (SELECT COUNT(*) FROM requirements r WHERE r.analysis_id = a.id AND r.rejected = 0 AND r.status = 'unclear') as unclear_count,
+              (SELECT COUNT(*) FROM requirements r WHERE r.analysis_id = a.id AND r.rejected = 0 AND r.status = 'missing') as missing_count,
+              (SELECT COUNT(*) FROM requirements r WHERE r.analysis_id = a.id AND r.rejected = 0 AND r.status = 'conflicting') as conflicting_count
        FROM analyses a
        JOIN projects p ON p.id = a.project_id
        WHERE p.owner_id = ?

@@ -257,6 +257,7 @@ export const DashboardPage: React.FC = () => {
               {filteredProjects.map((project) => {
                 const cfg = project.processing_config;
                 const isOnline = cfg?.processing_mode === "online";
+                const counts = project.progress_counts;
                 return (
                   <article
                     key={project.id}
@@ -296,11 +297,55 @@ export const DashboardPage: React.FC = () => {
                           {project.description}
                         </p>
                       )}
+
+                      {counts && counts.total_requirements > 0 ? (
+                        <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                          <Link
+                            to={`/app/workspace/${project.id}?state=confirmed`}
+                            className="rounded border border-ink bg-[#D7F7E3] px-2 py-0.5 font-mono text-[10px] font-bold text-ink hover:underline"
+                          >
+                            {counts.confirmed} Confirmed
+                          </Link>
+                          <Link
+                            to={`/app/workspace/${project.id}?state=unclear`}
+                            className="rounded border border-ink bg-[#FCF4A3] px-2 py-0.5 font-mono text-[10px] font-bold text-ink hover:underline"
+                          >
+                            {counts.unclear} Unclear
+                          </Link>
+                          <Link
+                            to={`/app/workspace/${project.id}?state=missing`}
+                            className="rounded border border-ink bg-[#FCD8F8] px-2 py-0.5 font-mono text-[10px] font-bold text-ink hover:underline"
+                          >
+                            {counts.missing} Missing
+                          </Link>
+                          {counts.conflicting > 0 && (
+                            <Link
+                              to={`/app/workspace/${project.id}?state=conflicting`}
+                              className="rounded border border-ink bg-[#FFD9C2] px-2 py-0.5 font-mono text-[10px] font-bold text-ink hover:underline"
+                            >
+                              {counts.conflicting} Conflicting
+                            </Link>
+                          )}
+                          <Link
+                            to={`/app/clarifications/${project.id}`}
+                            className="rounded border border-ink bg-[#DDF0FA] px-2 py-0.5 font-mono text-[10px] font-bold text-ink hover:underline"
+                          >
+                            {counts.open_clarifications} Open Clarifications
+                          </Link>
+                        </div>
+                      ) : (
+                        <p className="mt-3 font-mono text-[10px] font-semibold uppercase text-ink/55">
+                          No requirements analyzed yet
+                        </p>
+                      )}
                     </div>
 
                     <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-ink/15 pt-3.5">
                       <span className="font-mono text-[11px] font-bold text-ink/70">
                         {project.source_count} source(s)
+                        {counts && counts.total_requirements > 0
+                          ? ` · ${counts.reviewed}/${counts.total_requirements} reviewed`
+                          : ""}
                       </span>
                       <div className="flex flex-wrap items-center gap-2">
                         <Link

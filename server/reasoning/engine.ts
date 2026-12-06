@@ -255,20 +255,31 @@ export async function runProjectAnalysis(params: {
         id, analysis_id, project_id, req_code, title, description, category,
         status, priority, evidence_json, ambiguity_json, conflicts_json,
         clarification_needed, clarification_question, validation_warnings_json,
-        user_approved, manually_edited, freelancer_note, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, NULL, ?, ?)`
+        user_approved, manually_edited, reviewed, rejected, original_llm_json,
+        freelancer_note, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, NULL, ?, ?)`
     );
 
     const insertClar = db.prepare(
       `INSERT INTO clarifications (
         id, analysis_id, project_id, requirement_id, req_code, title,
-        req_status, priority, question, rationale, source_quote, status,
+        req_status, priority, question, rationale, reason_for_asking, source_quote, status,
         client_reply, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', NULL, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', NULL, ?, ?)`
     );
 
     for (const req of validated.requirements) {
       const reqId = `req_${crypto.randomUUID().slice(0, 12)}`;
+      const originalLlmSnapshot = JSON.stringify({
+        title: req.title,
+        description: req.description,
+        category: req.category,
+        status: req.status,
+        priority: req.priority,
+        rationale: req.rationale ?? null,
+        ambiguity: req.ambiguity ?? null,
+      });
+
       insertReq.run(
         reqId,
         analysisId,
@@ -285,11 +296,21 @@ export async function runProjectAnalysis(params: {
         req.clarification_needed ? 1 : 0,
         req.clarification_question ?? null,
         JSON.stringify(req.validation_warnings),
+        originalLlmSnapshot,
         now,
         now
       );
 
       if (req.status !== "confirmed") {
+        const reason =
+          req.ambiguity ||
+          req.rationale ||
+          (req.status === "missing"
+            ? "Important decision not stated in sources."
+            : req.status === "conflicting"
+              ? "Contradictory statements found across project sources."
+              : "Ambiguous wording requires client confirmation.");
+
         insertClar.run(
           `clr_${crypto.randomUUID().slice(0, 12)}`,
           analysisId,
@@ -301,7 +322,8 @@ export async function runProjectAnalysis(params: {
           req.priority,
           req.clarification_question ||
             `Please clarify "${req.title}" before finalizing scope.`,
-          req.ambiguity || req.rationale || null,
+          reason,
+          reason,
           req.evidence[0]?.exact_quote ?? null,
           now,
           now
@@ -340,6 +362,67 @@ export async function runProjectAnalysis(params: {
   }
 
   return getLatestAnalysisForProject(project.id);
+}
+
+export interface ProjectProgressCounts {
+  total_requirements: number;
+  confirmed: number;
+  unclear: number;
+  missing: number;
+  conflicting: number;
+  reviewed: number;
+  open_clarifications: number;
+  addressed_clarifications: number;
+}
+
+export function computeProjectProgressCounts(
+  projectId: string
+): ProjectProgressCounts {
+  const db = getDb();
+  const latest = db
+    .prepare(
+      "SELECT id FROM analyses WHERE project_id = ? ORDER BY version_number DESC LIMIT 1"
+    )
+    .get(projectId) as { id: string } | undefined;
+
+  if (!latest) {
+    return {
+      total_requirements: 0,
+      confirmed: 0,
+      unclear: 0,
+      missing: 0,
+      conflicting: 0,
+      reviewed: 0,
+      open_clarifications: 0,
+      addressed_clarifications: 0,
+    };
+  }
+
+  const reqs = db
+    .prepare(
+      "SELECT status, reviewed, rejected FROM requirements WHERE analysis_id = ?"
+    )
+    .all(latest.id) as Array<{
+    status: string;
+    reviewed: number;
+    rejected: number;
+  }>;
+
+  const activeReqs = reqs.filter((r) => !r.rejected);
+  const clars = db
+    .prepare("SELECT status FROM clarifications WHERE analysis_id = ?")
+    .all(latest.id) as Array<{ status: string }>;
+
+  return {
+    total_requirements: activeReqs.length,
+    confirmed: activeReqs.filter((r) => r.status === "confirmed").length,
+    unclear: activeReqs.filter((r) => r.status === "unclear").length,
+    missing: activeReqs.filter((r) => r.status === "missing").length,
+    conflicting: activeReqs.filter((r) => r.status === "conflicting").length,
+    reviewed: activeReqs.filter((r) => Boolean(r.reviewed)).length,
+    open_clarifications: clars.filter((c) => c.status === "open").length,
+    addressed_clarifications: clars.filter((c) => c.status !== "open").length,
+  };
 }
 
 export function getLatestAnalysisForProject(projectId: string) {
@@ -385,6 +468,7 @@ export function getLatestAnalysisForProject(projectId: string) {
     .get(analysis.id) as Record<string, unknown> | undefined;
 
   return {
+    progress_counts: computeProjectProgressCounts(projectId),
     analysis: {
       id: analysis.id,
       project_id: analysis.project_id,
@@ -413,6 +497,11 @@ export function getLatestAnalysisForProject(projectId: string) {
       clarification_needed: Boolean(r.clarification_needed),
       user_approved: Boolean(r.user_approved),
       manually_edited: Boolean(r.manually_edited),
+      reviewed: Boolean(r.reviewed),
+      rejected: Boolean(r.rejected),
+      original_llm: r.original_llm_json
+        ? JSON.parse(String(r.original_llm_json))
+        : null,
     })),
     clarifications,
     brief: brief

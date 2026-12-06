@@ -23,6 +23,17 @@ export interface ProjectProcessingConfig {
   updated_at: string;
 }
 
+export interface ProjectProgressCounts {
+  total_requirements: number;
+  confirmed: number;
+  unclear: number;
+  missing: number;
+  conflicting: number;
+  reviewed: number;
+  open_clarifications: number;
+  addressed_clarifications: number;
+}
+
 export interface RealProject {
   id: string;
   owner_id: string;
@@ -35,6 +46,7 @@ export interface RealProject {
   updated_at: string;
   source_count: number;
   processing_config: ProjectProcessingConfig | null;
+  progress_counts?: ProjectProgressCounts;
 }
 
 export interface SourceDocument {
@@ -146,7 +158,25 @@ export interface RealRequirement {
   validation_warnings: string[];
   user_approved: boolean;
   manually_edited: boolean;
+  reviewed: boolean;
+  rejected: boolean;
+  original_llm: {
+    title: string;
+    description: string;
+    category: string;
+    status: string;
+    priority: string;
+  } | null;
   freelancer_note: string | null;
+}
+
+export interface RequirementRevision {
+  id: string;
+  changed_fields: string[];
+  previous_values: Record<string, unknown>;
+  new_values: Record<string, unknown>;
+  changed_by: string;
+  created_at: string;
 }
 
 export interface RealClarification {
@@ -159,7 +189,9 @@ export interface RealClarification {
   req_status: "confirmed" | "unclear" | "missing" | "conflicting";
   priority: "high" | "medium" | "low";
   question: string;
+  user_edited_question: string | null;
   rationale: string | null;
+  reason_for_asking: string | null;
   source_quote: string | null;
   status: "open" | "resolved";
   client_reply: string | null;
@@ -179,6 +211,7 @@ export interface RealBriefDraft {
 }
 
 export interface AnalysisBundle {
+  progress_counts?: ProjectProgressCounts;
   analysis: {
     id: string;
     project_id: string;

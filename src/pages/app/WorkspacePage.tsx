@@ -1,13 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import {
   AlertTriangle,
   Check,
   FileText,
+  History,
   MessageSquareQuote,
   Plus,
   Search,
   Sparkles,
+  X,
 } from "lucide-react";
 import { AppShell } from "@/components/app/AppShell";
 import { RequirementBadge } from "@/components/app/RequirementBadge";
@@ -17,17 +19,19 @@ import { SourceListPanel } from "@/components/app/real/SourceListPanel";
 import {
   getLatestAnalysis,
   getProject,
+  getRequirementRevisionsApi,
+  getSourceDetails,
   listProjectSources,
   listProjects,
   runProjectAnalysisApi,
-  searchProjectEvidenceApi,
   updateRequirementApi,
 } from "@/lib/api";
 import type {
   AnalysisBundle,
-  RagSearchResult,
   RealProject,
   RealRequirement,
+  RequirementRevision,
+  SourceDetailsResponse,
   SourceDocument,
 } from "@/data/appTypes";
 import { cn } from "@/lib/utils";
@@ -39,28 +43,80 @@ const ACTIVE_STATUSES = new Set([
   "Indexing",
 ]);
 
+type MobilePanel = "sources" | "requirements" | "inspector";
+type StatusFilter = "all" | "confirmed" | "unclear" | "missing" | "conflicting";
+type SortBy = "code" | "priority" | "status";
+
+function renderHighlightedText(text: string, quotes: string[]) {
+  const valid = quotes.map((q) => q.trim()).filter((q) => q.length >= 4);
+  if (valid.length === 0) return text;
+  const target = valid[0];
+  const idx = text.toLowerCase().indexOf(target.toLowerCase());
+  if (idx === -1) return text;
+  const before = text.slice(0, idx);
+  const match = text.slice(idx, idx + target.length);
+  const after = text.slice(idx + target.length);
+  return (
+    <>
+      {before}
+      <mark className="ev-mark-confirmed rounded px-0.5 font-semibold">
+        {match}
+      </mark>
+      {after}
+    </>
+  );
+}
+
 export const WorkspacePage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
+  const [searchParams] = useSearchParams();
+
   const [project, setProject] = useState<RealProject | null>(null);
   const [sources, setSources] = useState<SourceDocument[]>([]);
+  const [activeSourceId, setActiveSourceId] = useState<string | null>(null);
+  const [activeSourceDetails, setActiveSourceDetails] =
+    useState<SourceDetailsResponse | null>(null);
+  const [showAddInput, setShowAddInput] = useState(false);
+  const [showConfigDrawer, setShowConfigDrawer] = useState(false);
+
   const [analysisBundle, setAnalysisBundle] = useState<AnalysisBundle | null>(
     null
   );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-
   const [analyzing, setAnalyzing] = useState(false);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
-  const [reqFilter, setReqFilter] = useState<
-    "all" | "confirmed" | "unclear" | "missing" | "conflicting"
-  >("all");
-  const [selectedReqId, setSelectedReqId] = useState<string | null>(null);
 
-  const [ragQuery, setRagQuery] = useState("");
-  const [ragSourceFilter, setRagSourceFilter] = useState("");
-  const [ragResults, setRagResults] = useState<RagSearchResult[] | null>(null);
-  const [ragSearching, setRagSearching] = useState(false);
-  const [openSourceId, setOpenSourceId] = useState<string | null>(null);
+  const [mobilePanel, setMobilePanel] = useState<MobilePanel>("requirements");
+  const [reqFilter, setReqFilter] = useState<StatusFilter>(() => {
+    const s = searchParams.get("state");
+    return s === "confirmed" ||
+      s === "unclear" ||
+      s === "missing" ||
+      s === "conflicting"
+      ? s
+      : "all";
+  });
+  const [categoryFilter, setCategoryFilter] = useState<string>("all");
+  const [priorityFilter, setPriorityFilter] = useState<string>("all");
+  const [sortBy, setSortBy] = useState<SortBy>("code");
+  const [reqSearch, setReqSearch] = useState("");
+  const [selectedReqId, setSelectedReqId] = useState<string | null>(
+    searchParams.get("req")
+  );
+
+  // Inspector edit state
+  const [editTitle, setEditTitle] = useState("");
+  const [editDesc, setEditDesc] = useState("");
+  const [editNote, setEditNote] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
+
+  const [revisionsModal, setRevisionsModal] = useState<{
+    open: boolean;
+    original: RealRequirement["original_llm"];
+    revisions: RequirementRevision[];
+  }>({ open: false, original: null, revisions: [] });
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -84,9 +140,12 @@ export const WorkspacePage: React.FC = () => {
       ]);
       setProject(proj);
       setSources(srcList);
+      if (srcList[0]) {
+        setActiveSourceId((prev) => prev || srcList[0].id);
+      }
       setAnalysisBundle(latest);
       if (latest?.requirements[0]) {
-        setSelectedReqId(latest.requirements[0].id);
+        setSelectedReqId((prev) => prev || latest.requirements[0].id);
       }
     } catch (err) {
       setError(
@@ -101,6 +160,16 @@ export const WorkspacePage: React.FC = () => {
     load();
   }, [load]);
 
+  useEffect(() => {
+    if (!project || !activeSourceId) {
+      setActiveSourceDetails(null);
+      return;
+    }
+    getSourceDetails(project.id, activeSourceId)
+      .then(setActiveSourceDetails)
+      .catch(() => setActiveSourceDetails(null));
+  }, [project, activeSourceId]);
+
   const hasActiveJob = sources.some((s) =>
     ACTIVE_STATUSES.has(s.processing_status)
   );
@@ -114,6 +183,64 @@ export const WorkspacePage: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [project, hasActiveJob]);
 
+  const requirements = analysisBundle?.requirements ?? [];
+  const categories = useMemo(
+    () => Array.from(new Set(requirements.map((r) => r.category))),
+    [requirements]
+  );
+
+  const filteredReqs = useMemo(() => {
+    const q = reqSearch.trim().toLowerCase();
+    const prioOrder = { high: 0, medium: 1, low: 2 };
+    const statusOrder = { conflicting: 0, unclear: 1, missing: 2, confirmed: 3 };
+
+    return requirements
+      .filter((r) => {
+        if (reqFilter !== "all" && r.status !== reqFilter) return false;
+        if (categoryFilter !== "all" && r.category !== categoryFilter)
+          return false;
+        if (priorityFilter !== "all" && r.priority !== priorityFilter)
+          return false;
+        if (
+          q &&
+          !r.title.toLowerCase().includes(q) &&
+          !r.description.toLowerCase().includes(q) &&
+          !r.req_code.toLowerCase().includes(q)
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        if (sortBy === "priority")
+          return prioOrder[a.priority] - prioOrder[b.priority];
+        if (sortBy === "status")
+          return statusOrder[a.status] - statusOrder[b.status];
+        return a.req_code.localeCompare(b.req_code);
+      });
+  }, [
+    requirements,
+    reqFilter,
+    categoryFilter,
+    priorityFilter,
+    reqSearch,
+    sortBy,
+  ]);
+
+  const selectedReq =
+    requirements.find((r) => r.id === selectedReqId) ??
+    filteredReqs[0] ??
+    requirements[0] ??
+    null;
+
+  useEffect(() => {
+    if (selectedReq) {
+      setEditTitle(selectedReq.title);
+      setEditDesc(selectedReq.description);
+      setEditNote(selectedReq.freelancer_note ?? "");
+    }
+  }, [selectedReq?.id]);
+
   const handleRunAnalysis = async () => {
     if (!project) return;
     setAnalyzing(true);
@@ -121,9 +248,7 @@ export const WorkspacePage: React.FC = () => {
     try {
       const next = await runProjectAnalysisApi(project.id);
       setAnalysisBundle(next);
-      if (next.requirements[0]) {
-        setSelectedReqId(next.requirements[0].id);
-      }
+      if (next.requirements[0]) setSelectedReqId(next.requirements[0].id);
     } catch (err) {
       setAnalysisError(
         err instanceof Error ? err.message : "Requirement analysis failed."
@@ -133,49 +258,53 @@ export const WorkspacePage: React.FC = () => {
     }
   };
 
-  const handleToggleApprove = async (req: RealRequirement) => {
-    if (!project) return;
-    const updated = await updateRequirementApi(project.id, req.id, {
-      user_approved: !req.user_approved,
-    });
-    setAnalysisBundle((prev) =>
-      prev
-        ? {
-            ...prev,
-            requirements: prev.requirements.map((r) =>
-              r.id === req.id ? { ...r, user_approved: Boolean(updated.user_approved) } : r
-            ),
-          }
-        : prev
-    );
-  };
-
-  const handleRagSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!project || !ragQuery.trim()) return;
-    setRagSearching(true);
+  const applyRequirementPatch = async (
+    patch: Parameters<typeof updateRequirementApi>[2],
+    feedbackMsg: string
+  ) => {
+    if (!project || !selectedReq) return;
+    setSavingEdit(true);
+    setSaveFeedback(null);
     try {
-      const res = await searchProjectEvidenceApi(project.id, {
-        query: ragQuery.trim(),
-        source_id: ragSourceFilter || undefined,
-      });
-      setRagResults(res.results);
+      const res = await updateRequirementApi(project.id, selectedReq.id, patch);
+      setAnalysisBundle((prev) =>
+        prev
+          ? {
+              ...prev,
+              progress_counts: res.progress_counts,
+              clarifications: res.clarifications,
+              requirements: prev.requirements.map((r) =>
+                r.id === res.requirement.id ? res.requirement : r
+              ),
+            }
+          : prev
+      );
+      setSaveFeedback(feedbackMsg);
+      window.setTimeout(() => setSaveFeedback(null), 1800);
     } finally {
-      setRagSearching(false);
+      setSavingEdit(false);
     }
   };
 
-  const requirements = analysisBundle?.requirements ?? [];
-  const filteredReqs = useMemo(
-    () =>
-      requirements.filter(
-        (r) => reqFilter === "all" || r.status === reqFilter
-      ),
-    [requirements, reqFilter]
-  );
+  const handleOpenRevisions = async () => {
+    if (!project || !selectedReq) return;
+    const data = await getRequirementRevisionsApi(project.id, selectedReq.id);
+    setRevisionsModal({
+      open: true,
+      original: data.original_llm,
+      revisions: data.revisions,
+    });
+  };
 
-  const selectedReq =
-    requirements.find((r) => r.id === selectedReqId) ?? requirements[0] ?? null;
+  const activeSource =
+    sources.find((s) => s.id === activeSourceId) ?? sources[0] ?? null;
+
+  const selectedReqQuotesForActiveSource = useMemo(() => {
+    if (!selectedReq || !activeSource) return [];
+    return selectedReq.evidence
+      .filter((e) => e.source_id === activeSource.id)
+      .map((e) => e.exact_quote);
+  }, [selectedReq, activeSource]);
 
   if (loading) {
     return (
@@ -183,10 +312,10 @@ export const WorkspacePage: React.FC = () => {
         activeSection="workspace"
         project={null}
         pageTitle="REQUIREMENT WORKSPACE"
-        pageDescription="Loading project inputs and provider configuration..."
+        pageDescription="Loading sources and requirements..."
         breadcrumbLabel="Workspace"
       >
-        <div className="h-48 animate-pulse rounded-lg border-2 border-ink/20 bg-cream-2" />
+        <div className="h-48 animate-pulse rounded-lg bg-cream-2" />
       </AppShell>
     );
   }
@@ -198,18 +327,13 @@ export const WorkspacePage: React.FC = () => {
         project={null}
         pageTitle="REQUIREMENT WORKSPACE"
         pageDescription={
-          error ||
-          "Select or create a project to begin collecting client inputs."
+          error || "Select or create a project to begin extracting requirements."
         }
         breadcrumbLabel="Workspace"
       >
         <div className="rounded-lg border-2 border-dashed border-ink/45 bg-cream-2 p-10 text-center">
           <p className="font-display text-2xl uppercase text-ink">
             {error ? "Could not open workspace" : "No project selected"}
-          </p>
-          <p className="mt-1.5 font-ui text-xs text-ink/75">
-            {error ||
-              "Create a project on the Dashboard to add client messages and documents."}
           </p>
           <Link
             to="/app/dashboard"
@@ -223,15 +347,32 @@ export const WorkspacePage: React.FC = () => {
     );
   }
 
+  const counts = analysisBundle?.progress_counts;
+
   return (
     <AppShell
       activeSection="workspace"
       project={project}
       pageTitle="REQUIREMENT WORKSPACE"
-      pageDescription="Collect client inputs, run evidence-grounded AI requirement analysis, and inspect citations."
+      pageDescription="Inspect original client sources alongside extracted requirements and canonical evidence citations."
       breadcrumbLabel="Workspace"
       primaryAction={
         <>
+          <button
+            type="button"
+            onClick={() => setShowAddInput((v) => !v)}
+            className="br-btn br-btn-ghost px-3.5 py-2.5"
+          >
+            <Plus size={14} />
+            <span>{showAddInput ? "Hide Input Form" : "Add Input"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowConfigDrawer((v) => !v)}
+            className="br-btn br-btn-ghost px-3.5 py-2.5"
+          >
+            <span>Provider Config</span>
+          </button>
           <button
             type="button"
             onClick={handleRunAnalysis}
@@ -253,12 +394,12 @@ export const WorkspacePage: React.FC = () => {
           >
             <MessageSquareQuote size={14} />
             <span>
-              Clarifications ({analysisBundle?.clarifications.length ?? 0})
+              Clarifications ({counts?.open_clarifications ?? 0})
             </span>
           </Link>
           <Link
             to={`/app/brief/${project.id}`}
-            className="br-btn br-btn-ghost px-4 py-2.5"
+            className="br-btn br-btn-ghost px-3.5 py-2.5"
           >
             <FileText size={14} />
             <span>Brief Studio</span>
@@ -269,64 +410,26 @@ export const WorkspacePage: React.FC = () => {
       {analysisError && (
         <div
           role="alert"
-          className="mb-5 rounded-lg border-2 border-ink bg-[#FFD9C2] p-4 font-ui text-xs font-bold text-ink"
+          className="mb-4 rounded-lg border-2 border-ink bg-[#FFD9C2] p-3.5 font-ui text-xs font-bold text-ink"
         >
           {analysisError}
         </div>
       )}
 
-      {analysisBundle?.analysis.diff && (
-        <div className="mb-5 rounded-lg border-2 border-ink bg-[#DDF0FA] p-4 shadow-sticker">
-          <p className="font-mono text-[10px] font-bold uppercase text-ink/75">
-            RE-ANALYSIS DIFF (v{analysisBundle.analysis.diff.previous_version} →
-            v{analysisBundle.analysis.version_number})
-          </p>
-          <p className="mt-1 font-ui text-xs font-semibold text-ink">
-            New: {analysisBundle.analysis.diff.new_items.length} · Changed:{" "}
-            {analysisBundle.analysis.diff.changed_items.length} · Resolved:{" "}
-            {analysisBundle.analysis.diff.resolved_items.length} · Still Open:{" "}
-            {analysisBundle.analysis.diff.still_open_items.length}
-          </p>
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
-        <div className="lg:col-span-6 space-y-6">
+      {showAddInput && (
+        <div className="mb-5">
           <InputCollectionPanel
             projectId={project.id}
             onSourcesAdded={(added) => {
               setSources((prev) => [...added, ...prev]);
-              setProject((prev) =>
-                prev
-                  ? { ...prev, source_count: prev.source_count + added.length }
-                  : prev
-              );
+              if (added[0]) setActiveSourceId(added[0].id);
             }}
           />
+        </div>
+      )}
 
-          <SourceListPanel
-            projectId={project.id}
-            sources={sources}
-            externalOpenSourceId={openSourceId}
-            onClearExternalOpen={() => setOpenSourceId(null)}
-            onSourceUpdated={(updated) =>
-              setSources((prev) =>
-                prev.map((s) => (s.id === updated.id ? updated : s))
-              )
-            }
-            onSourceDeleted={(sourceId) => {
-              setSources((prev) => prev.filter((s) => s.id !== sourceId));
-              setProject((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      source_count: Math.max(0, prev.source_count - 1),
-                    }
-                  : prev
-              );
-            }}
-          />
-
+      {showConfigDrawer && (
+        <div className="mb-5">
           <ProjectProviderConfigPanel
             projectId={project.id}
             config={project.processing_config}
@@ -337,307 +440,642 @@ export const WorkspacePage: React.FC = () => {
             }
           />
         </div>
+      )}
 
-        <div className="lg:col-span-6 space-y-6">
-          {/* Extracted Requirements Panel */}
-          <section
-            aria-label="Extracted Requirements"
-            className="rounded-lg border-2 border-ink bg-cream-2 p-5 shadow-card"
+      {/* Mobile 3-Panel Switcher */}
+      <div className="mb-4 grid grid-cols-3 gap-1.5 lg:hidden">
+        {(
+          [
+            { id: "sources", label: `Sources (${sources.length})` },
+            { id: "requirements", label: `Reqs (${requirements.length})` },
+            { id: "inspector", label: "Inspector" },
+          ] as { id: MobilePanel; label: string }[]
+        ).map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setMobilePanel(t.id)}
+            className={cn(
+              "rounded-md border-[1.5px] border-ink py-2 font-ui text-[11px] font-bold uppercase",
+              mobilePanel === t.id
+                ? "bg-haldi text-ink shadow-sticker"
+                : "bg-cream-2 text-ink/75"
+            )}
           >
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b-[1.5px] border-ink/15 pb-3">
-              <div>
-                <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-ink/65">
-                  {analysisBundle
-                    ? `ANALYSIS v${analysisBundle.analysis.version_number} · ${analysisBundle.analysis.provider.toUpperCase()} (${analysisBundle.analysis.model_identifier})`
-                    : "EXTRACTED REQUIREMENTS"}
-                </span>
-                <h2 className="mt-0.5 font-display text-2xl uppercase text-ink">
-                  REQUIREMENTS ({requirements.length})
-                </h2>
-              </div>
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {/* THREE-PANEL WORKSPACE */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start">
+        {/* LEFT PANEL: ORIGINAL SOURCES */}
+        <section
+          aria-label="Original Sources"
+          className={cn(
+            "lg:col-span-4 space-y-4",
+            mobilePanel !== "sources" && "hidden lg:block"
+          )}
+        >
+          <div className="rounded-lg border-2 border-ink bg-white p-4 shadow-card">
+            <div className="flex items-center justify-between gap-2 border-b-[1.5px] border-ink/15 pb-2.5">
+              <h2 className="font-display text-xl uppercase text-ink">
+                1. ORIGINAL SOURCES ({sources.length})
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowAddInput(true)}
+                className="font-mono text-[10px] font-bold uppercase underline decoration-kesari decoration-2"
+              >
+                + Add
+              </button>
             </div>
 
-            {requirements.length === 0 ? (
-              <div className="mt-4 rounded-md border-2 border-dashed border-ink/40 bg-cream p-6 text-center">
-                <p className="font-ui text-xs font-semibold text-ink/85">
+            {sources.length === 0 ? (
+              <div className="mt-4 rounded-md border-2 border-dashed border-ink/40 bg-cream p-5 text-center">
+                <p className="font-ui text-xs font-semibold text-ink/80">
                   Add a client message or upload a document to begin extracting
                   requirements.
                 </p>
-                {sources.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleRunAnalysis}
-                    disabled={analyzing}
-                    className="br-btn br-btn-haldi mt-4 px-4 py-2"
-                  >
-                    <Sparkles size={14} />
-                    <span>
-                      {analyzing ? "Analyzing..." : "Run AI Analysis Now"}
-                    </span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => setShowAddInput(true)}
+                  className="br-btn br-btn-haldi mt-3 px-3.5 py-2 text-[11px]"
+                >
+                  Add First Input
+                </button>
               </div>
             ) : (
               <>
                 <div className="mt-3 flex flex-wrap gap-1.5">
-                  {(
-                    [
-                      { k: "all", label: `All ${requirements.length}` },
-                      {
-                        k: "confirmed",
-                        label: `Confirmed ${
-                          requirements.filter((r) => r.status === "confirmed")
-                            .length
-                        }`,
-                      },
-                      {
-                        k: "unclear",
-                        label: `Unclear ${
-                          requirements.filter((r) => r.status === "unclear")
-                            .length
-                        }`,
-                      },
-                      {
-                        k: "missing",
-                        label: `Missing ${
-                          requirements.filter((r) => r.status === "missing")
-                            .length
-                        }`,
-                      },
-                      {
-                        k: "conflicting",
-                        label: `Conflicting ${
-                          requirements.filter((r) => r.status === "conflicting")
-                            .length
-                        }`,
-                      },
-                    ] as const
-                  ).map((pill) => (
+                  {sources.map((s) => (
                     <button
-                      key={pill.k}
+                      key={s.id}
                       type="button"
-                      onClick={() => setReqFilter(pill.k)}
+                      onClick={() => setActiveSourceId(s.id)}
                       className={cn(
-                        "rounded-full border-[1.5px] border-ink px-2.5 py-1 font-ui text-[10px] font-bold uppercase",
-                        reqFilter === pill.k
-                          ? "bg-ink text-cream"
-                          : "bg-cream text-ink hover:bg-haldi"
+                        "rounded-full border-[1.5px] border-ink px-2.5 py-1 font-ui text-[11px] font-bold transition-colors truncate max-w-full",
+                        activeSource?.id === s.id
+                          ? "bg-haldi text-ink"
+                          : "bg-cream text-ink/80 hover:bg-cream-2"
                       )}
                     >
-                      {pill.label}
+                      {s.source_label}
                     </button>
                   ))}
                 </div>
 
-                <div className="mt-3.5 space-y-2.5 max-h-[420px] overflow-y-auto pr-0.5">
-                  {filteredReqs.map((req) => (
-                    <button
-                      key={req.id}
-                      type="button"
-                      onClick={() => setSelectedReqId(req.id)}
-                      className={cn(
-                        "w-full rounded-md border-2 border-ink p-3 text-left transition-all",
-                        selectedReq?.id === req.id
-                          ? "bg-white shadow-btn ring-2 ring-jamun ring-offset-1"
-                          : "bg-cream hover:bg-white"
+                {activeSource && (
+                  <div className="mt-3.5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-ink/70">
+                      <span>
+                        {activeSource.id} ·{" "}
+                        {activeSource.source_type.toUpperCase()} ·{" "}
+                        {activeSource.processing_status}
+                      </span>
+                      {activeSource.has_file && (
+                        <a
+                          href={`/api/projects/${encodeURIComponent(
+                            project.id
+                          )}/sources/${encodeURIComponent(
+                            activeSource.id
+                          )}/file`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="font-bold text-ink underline decoration-kesari"
+                        >
+                          Open Original File →
+                        </a>
                       )}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-mono text-[10px] font-bold text-ink/70">
-                          {req.req_code} · {req.category}
-                        </span>
-                        <RequirementBadge state={req.status} />
-                      </div>
-                      <p className="mt-1 font-ui text-xs font-bold text-ink">
-                        {req.title}
-                      </p>
-                      <p className="mt-0.5 font-ui text-[11px] text-ink/75 line-clamp-2">
-                        {req.description}
-                      </p>
-                    </button>
-                  ))}
-                </div>
-
-                {/* Selected Requirement Inspector */}
-                {selectedReq && (
-                  <div className="mt-4 rounded-md border-2 border-ink bg-white p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="font-display text-xl uppercase text-ink">
-                        {selectedReq.req_code}: {selectedReq.title}
-                      </h3>
-                      <RequirementBadge state={selectedReq.status} />
                     </div>
-                    <p className="font-ui text-xs text-ink/85">
-                      {selectedReq.description}
-                    </p>
 
-                    {selectedReq.evidence.length > 0 ? (
-                      <div className="space-y-1.5">
-                        <p className="font-mono text-[10px] font-bold uppercase text-ink/65">
-                          SUPPORTING QUOTATIONS
-                        </p>
-                        {selectedReq.evidence.map((ev, i) => (
-                          <button
-                            key={i}
-                            type="button"
-                            onClick={() => setOpenSourceId(ev.source_id)}
-                            className="block w-full rounded border border-ink bg-cream p-2.5 text-left font-mono text-[11px] text-ink hover:bg-haldi/25"
+                    {activeSource.raw_text ? (
+                      <pre className="max-h-72 overflow-y-auto whitespace-pre-wrap rounded-md border-[1.5px] border-ink bg-cream p-3 font-ui text-xs leading-relaxed text-ink">
+                        {renderHighlightedText(
+                          activeSource.raw_text,
+                          selectedReqQuotesForActiveSource
+                        )}
+                      </pre>
+                    ) : (
+                      <div className="space-y-2 max-h-72 overflow-y-auto">
+                        {(activeSourceDetails?.blocks ?? []).map((blk) => (
+                          <div
+                            key={blk.id}
+                            className="rounded border border-ink/25 bg-cream p-2.5 font-ui text-xs text-ink"
                           >
-                            &ldquo;{ev.exact_quote}&rdquo;
-                            <span className="mt-1 block text-[10px] text-ink/65">
-                              Source: {ev.source_id} · Evidence: {ev.evidence_id}
+                            <span className="block font-mono text-[9px] font-bold text-ink/60 mb-1">
+                              {blk.page_number !== null
+                                ? `Page ${blk.page_number} · `
+                                : ""}
+                              Para {blk.paragraph_number ?? blk.sequence_number}
                             </span>
-                          </button>
+                            {renderHighlightedText(
+                              blk.content,
+                              selectedReqQuotesForActiveSource
+                            )}
+                          </div>
                         ))}
                       </div>
-                    ) : (
-                      <div className="rounded border border-dashed border-ink bg-taupe/40 p-2.5 font-ui text-xs font-semibold text-ink">
-                        No source quotation —{" "}
-                        {selectedReq.status === "missing"
-                          ? "not stated in project sources."
-                          : "requires clarification."}
-                      </div>
                     )}
-
-                    {selectedReq.validation_warnings.length > 0 && (
-                      <div className="rounded border border-ink bg-[#FBF3B5] p-2.5 font-ui text-[11px] text-ink">
-                        <span className="inline-flex items-center gap-1 font-bold">
-                          <AlertTriangle size={12} /> Validation Guard:
-                        </span>{" "}
-                        {selectedReq.validation_warnings.join(" ")}
-                      </div>
-                    )}
-
-                    <div className="flex items-center justify-between pt-1">
-                      <button
-                        type="button"
-                        onClick={() => handleToggleApprove(selectedReq)}
-                        className={cn(
-                          "br-btn px-3 py-1.5 text-[10px]",
-                          selectedReq.user_approved
-                            ? "br-btn-neem"
-                            : "br-btn-ghost"
-                        )}
-                      >
-                        <Check size={12} />
-                        <span>
-                          {selectedReq.user_approved
-                            ? "Approved (Protected)"
-                            : "Approve Requirement"}
-                        </span>
-                      </button>
-                    </div>
                   </div>
                 )}
               </>
             )}
-          </section>
+          </div>
 
-          {/* Vague Language & Ambiguity Panel */}
-          {analysisBundle && analysisBundle.analysis.vague_terms.length > 0 && (
-            <section className="rounded-lg border-2 border-ink bg-white p-4 shadow-sticker">
-              <p className="font-mono text-[10px] font-bold uppercase text-ink/65">
-                VAGUE LANGUAGE DETECTED ({analysisBundle.analysis.vague_terms.length})
-              </p>
-              <div className="mt-2.5 space-y-2">
-                {analysisBundle.analysis.vague_terms.map((vt, idx) => (
-                  <div
-                    key={idx}
-                    className="rounded border border-ink/30 bg-cream p-2.5 font-ui text-xs"
-                  >
-                    <span className="rounded bg-haldi border border-ink px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase">
-                      &ldquo;{vt.phrase}&rdquo;
-                    </span>{" "}
-                    <span className="font-semibold text-ink">
-                      {vt.why_vague}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </section>
+          <SourceListPanel
+            projectId={project.id}
+            sources={sources}
+            onSourceUpdated={(u) =>
+              setSources((prev) => prev.map((s) => (s.id === u.id ? u : s)))
+            }
+            onSourceDeleted={(sid) =>
+              setSources((prev) => prev.filter((s) => s.id !== sid))
+            }
+          />
+        </section>
+
+        {/* MIDDLE PANEL: EXTRACTED REQUIREMENTS */}
+        <section
+          aria-label="Extracted Requirements"
+          className={cn(
+            "lg:col-span-4 rounded-lg border-2 border-ink bg-cream-2 p-4 shadow-card",
+            mobilePanel !== "requirements" && "hidden lg:block"
           )}
-
-          {/* Hybrid Evidence Search (RAG) */}
-          <section
-            aria-label="Evidence Retrieval Search"
-            className="rounded-lg border-2 border-ink bg-white p-4 sm:p-5 shadow-card"
-          >
-            <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-ink/65">
-              HYBRID RAG RETRIEVAL (PROJECT-SCOPED)
+        >
+          <div className="border-b-[1.5px] border-ink/15 pb-3">
+            <span className="font-mono text-[10px] font-bold uppercase text-ink/65">
+              2. EXTRACTED REQUIREMENTS
             </span>
-            <h2 className="mt-1 font-display text-2xl uppercase text-ink">
-              SEARCH EVIDENCE
+            <h2 className="font-display text-2xl uppercase text-ink">
+              REQUIREMENTS ({requirements.length})
             </h2>
-            <form onSubmit={handleRagSearch} className="mt-3 space-y-2.5">
-              <div className="relative">
+          </div>
+
+          {requirements.length === 0 ? (
+            <div className="mt-4 rounded-md border-2 border-dashed border-ink/40 bg-cream p-6 text-center">
+              <p className="font-ui text-xs font-semibold text-ink/80">
+                {sources.length === 0
+                  ? "Add a client message or upload a document to begin extracting requirements."
+                  : "Analysis has not been run yet for this project."}
+              </p>
+              {sources.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleRunAnalysis}
+                  disabled={analyzing}
+                  className="br-btn br-btn-haldi mt-3 px-4 py-2 text-[11px]"
+                >
+                  <Sparkles size={13} />
+                  <span>{analyzing ? "Analyzing..." : "Run AI Analysis"}</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="relative mt-3">
                 <Search
-                  size={14}
+                  size={13}
                   className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink/55"
                 />
                 <input
                   type="search"
-                  value={ragQuery}
-                  onChange={(e) => setRagQuery(e.target.value)}
-                  placeholder="Search extracted evidence (semantic + keyword)..."
-                  aria-label="Search extracted evidence"
-                  className="w-full rounded-full border-[1.5px] border-ink bg-cream py-2 pl-9 pr-3 font-ui text-xs text-ink"
+                  value={reqSearch}
+                  onChange={(e) => setReqSearch(e.target.value)}
+                  placeholder="Search requirements..."
+                  aria-label="Search requirements"
+                  className="w-full rounded-full border-[1.5px] border-ink bg-white py-1.5 pl-8 pr-3 font-ui text-xs"
                 />
               </div>
-              <div className="flex flex-wrap gap-2">
+
+              <div className="mt-2.5 flex flex-wrap gap-1">
+                {(
+                  [
+                    "all",
+                    "confirmed",
+                    "unclear",
+                    "missing",
+                    "conflicting",
+                  ] as StatusFilter[]
+                ).map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => setReqFilter(s)}
+                    className={cn(
+                      "rounded-full border border-ink px-2 py-0.5 font-ui text-[10px] font-bold uppercase",
+                      reqFilter === s
+                        ? "bg-ink text-cream"
+                        : "bg-cream text-ink hover:bg-haldi"
+                    )}
+                  >
+                    {s}
+                  </button>
+                ))}
+              </div>
+
+              <div className="mt-2.5 grid grid-cols-3 gap-1.5">
                 <select
-                  aria-label="Filter evidence by source"
-                  value={ragSourceFilter}
-                  onChange={(e) => setRagSourceFilter(e.target.value)}
-                  className="flex-1 rounded-full border-[1.5px] border-ink bg-cream px-3 py-1.5 font-ui text-xs font-semibold text-ink"
+                  aria-label="Filter by category"
+                  value={categoryFilter}
+                  onChange={(e) => setCategoryFilter(e.target.value)}
+                  className="rounded border border-ink bg-white px-2 py-1 font-ui text-[10px] font-semibold"
                 >
-                  <option value="">All Project Sources</option>
-                  {sources.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.source_label}
+                  <option value="all">Category: All</option>
+                  {categories.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
                     </option>
                   ))}
                 </select>
-                <button
-                  type="submit"
-                  disabled={ragSearching || !ragQuery.trim()}
-                  className="br-btn br-btn-haldi px-4 py-1.5 text-[11px] disabled:opacity-50"
+                <select
+                  aria-label="Filter by priority"
+                  value={priorityFilter}
+                  onChange={(e) => setPriorityFilter(e.target.value)}
+                  className="rounded border border-ink bg-white px-2 py-1 font-ui text-[10px] font-semibold"
                 >
-                  {ragSearching ? "Searching..." : "Retrieve"}
-                </button>
+                  <option value="all">Priority: All</option>
+                  <option value="high">High</option>
+                  <option value="medium">Medium</option>
+                  <option value="low">Low</option>
+                </select>
+                <select
+                  aria-label="Sort requirements"
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as SortBy)}
+                  className="rounded border border-ink bg-white px-2 py-1 font-ui text-[10px] font-semibold"
+                >
+                  <option value="code">Sort: ID</option>
+                  <option value="priority">Sort: Priority</option>
+                  <option value="status">Sort: Status</option>
+                </select>
               </div>
-            </form>
 
-            {ragResults !== null && (
-              <div className="mt-3.5 space-y-2">
-                {ragResults.length === 0 ? (
-                  <p className="rounded border border-dashed border-ink/40 bg-cream p-3 font-ui text-xs text-ink/75">
-                    No matching evidence found in this project.
-                  </p>
-                ) : (
-                  ragResults.map((res) => (
-                    <button
-                      key={res.chunk_id}
-                      type="button"
-                      onClick={() => setOpenSourceId(res.source_id)}
-                      className="w-full rounded-md border-[1.5px] border-ink bg-cream p-3 text-left hover:bg-haldi/25 transition-colors"
+              <div className="mt-3 space-y-2 max-h-[560px] overflow-y-auto pr-0.5">
+                {filteredReqs.map((req) => (
+                  <button
+                    key={req.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedReqId(req.id);
+                      setMobilePanel("inspector");
+                    }}
+                    className={cn(
+                      "w-full rounded-md border-2 border-ink p-3 text-left transition-all",
+                      selectedReq?.id === req.id
+                        ? "bg-white shadow-btn ring-2 ring-jamun ring-offset-1"
+                        : "bg-cream hover:bg-white",
+                      req.rejected && "opacity-55"
+                    )}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="font-mono text-[10px] font-bold text-ink/70">
+                        {req.req_code} · {req.category} · {req.priority}
+                      </span>
+                      <RequirementBadge state={req.status} />
+                    </div>
+                    <p
+                      className={cn(
+                        "mt-1 font-ui text-xs font-bold text-ink",
+                        req.rejected && "line-through"
+                      )}
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-1 font-mono text-[10px] font-bold text-ink/70">
-                        <span>
-                          {res.source_label} · {res.match_type.toUpperCase()}
+                      {req.title}
+                    </p>
+                    <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[9px] font-bold text-ink/65">
+                      <span>
+                        {req.evidence.length > 0
+                          ? `${req.evidence.length} Evidence`
+                          : "No Evidence"}
+                      </span>
+                      {req.reviewed && (
+                        <span className="rounded bg-[#D7F7E3] border border-ink px-1">
+                          Reviewed
                         </span>
-                        <span>Score {res.score}</span>
-                      </div>
-                      <p className="mt-1 font-ui text-xs text-ink line-clamp-3">
-                        {res.chunk_text}
-                      </p>
-                    </button>
-                  ))
+                      )}
+                      {req.rejected && (
+                        <span className="rounded bg-[#FFD9C2] border border-ink px-1">
+                          Rejected
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+        </section>
+
+        {/* RIGHT PANEL: REQUIREMENT INSPECTOR */}
+        <section
+          aria-label="Requirement Inspector"
+          className={cn(
+            "lg:col-span-4 rounded-lg border-2 border-ink bg-white p-4 shadow-card",
+            mobilePanel !== "inspector" && "hidden lg:block"
+          )}
+        >
+          <div className="flex items-center justify-between gap-2 border-b-[1.5px] border-ink/15 pb-3">
+            <span className="font-mono text-[10px] font-bold uppercase text-ink/65">
+              3. REQUIREMENT INSPECTOR
+            </span>
+            {selectedReq && (
+              <button
+                type="button"
+                onClick={handleOpenRevisions}
+                className="inline-flex items-center gap-1 font-mono text-[10px] font-bold uppercase text-ink underline decoration-kesari"
+              >
+                <History size={11} />
+                <span>Revisions</span>
+              </button>
+            )}
+          </div>
+
+          {!selectedReq ? (
+            <div className="mt-4 rounded-md border-2 border-dashed border-ink/40 bg-cream p-6 text-center font-ui text-xs text-ink/75">
+              Select a requirement from the middle panel to inspect evidence and
+              edit details.
+            </div>
+          ) : (
+            <div className="mt-3.5 space-y-3.5">
+              {saveFeedback && (
+                <div className="rounded border border-ink bg-[#D7F7E3] px-3 py-1.5 font-ui text-xs font-bold text-ink">
+                  {saveFeedback}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-mono text-xs font-bold text-ink/70">
+                  {selectedReq.req_code}
+                </span>
+                <RequirementBadge state={selectedReq.status} size="md" />
+              </div>
+
+              <div>
+                <label className="block font-mono text-[10px] font-bold uppercase text-ink/65 mb-1">
+                  TITLE
+                </label>
+                <input
+                  type="text"
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  className="w-full rounded border-[1.5px] border-ink bg-cream px-2.5 py-1.5 font-ui text-xs font-bold text-ink"
+                />
+              </div>
+
+              <div>
+                <label className="block font-mono text-[10px] font-bold uppercase text-ink/65 mb-1">
+                  DESCRIPTION
+                </label>
+                <textarea
+                  rows={3}
+                  value={editDesc}
+                  onChange={(e) => setEditDesc(e.target.value)}
+                  className="w-full rounded border-[1.5px] border-ink bg-cream p-2.5 font-ui text-xs text-ink"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-mono text-[10px] font-bold uppercase text-ink/65 mb-1">
+                    CLASSIFICATION
+                  </label>
+                  <select
+                    aria-label="Manual classification"
+                    value={selectedReq.status}
+                    onChange={(e) =>
+                      applyRequirementPatch(
+                        {
+                          status: e.target.value as RealRequirement["status"],
+                        },
+                        "Classification updated & synced."
+                      )
+                    }
+                    className="w-full rounded border-[1.5px] border-ink bg-white px-2 py-1.5 font-ui text-xs font-bold"
+                  >
+                    <option value="confirmed">CONFIRMED</option>
+                    <option value="unclear">UNCLEAR</option>
+                    <option value="missing">MISSING</option>
+                    <option value="conflicting">CONFLICTING</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-mono text-[10px] font-bold uppercase text-ink/65 mb-1">
+                    PRIORITY
+                  </label>
+                  <select
+                    aria-label="Requirement priority"
+                    value={selectedReq.priority}
+                    onChange={(e) =>
+                      applyRequirementPatch(
+                        {
+                          priority: e.target
+                            .value as RealRequirement["priority"],
+                        },
+                        "Priority updated."
+                      )
+                    }
+                    className="w-full rounded border-[1.5px] border-ink bg-white px-2 py-1.5 font-ui text-xs font-bold"
+                  >
+                    <option value="high">High</option>
+                    <option value="medium">Medium</option>
+                    <option value="low">Low</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Supporting Evidence */}
+              <div>
+                <p className="font-mono text-[10px] font-bold uppercase text-ink/65 mb-1.5">
+                  SUPPORTING EVIDENCE (CLICK TO NAVIGATE SOURCE)
+                </p>
+                {selectedReq.evidence.length > 0 ? (
+                  <div className="space-y-1.5">
+                    {selectedReq.evidence.map((ev, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => {
+                          setActiveSourceId(ev.source_id);
+                          setMobilePanel("sources");
+                        }}
+                        className="w-full rounded border-[1.5px] border-ink bg-cream p-2.5 text-left hover:bg-haldi/30"
+                      >
+                        <p className="font-mono text-[11px] text-ink">
+                          &ldquo;{ev.exact_quote}&rdquo;
+                        </p>
+                        <p className="mt-1 font-mono text-[9px] font-bold text-ink/65">
+                          {ev.source_id} · {ev.evidence_id} → View in Source
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="rounded border border-dashed border-ink bg-taupe/35 p-2.5 font-ui text-xs text-ink">
+                    No source evidence available.
+                  </p>
                 )}
               </div>
-            )}
-          </section>
-        </div>
+
+              {selectedReq.validation_warnings.length > 0 && (
+                <div className="rounded border border-ink bg-[#FBF3B5] p-2.5 font-ui text-[11px] text-ink">
+                  <span className="inline-flex items-center gap-1 font-bold">
+                    <AlertTriangle size={12} /> Validation Guard:
+                  </span>{" "}
+                  {selectedReq.validation_warnings.join(" ")}
+                </div>
+              )}
+
+              <div>
+                <label className="block font-mono text-[10px] font-bold uppercase text-ink/65 mb-1">
+                  PRIVATE FREELANCER NOTE
+                </label>
+                <textarea
+                  rows={2}
+                  value={editNote}
+                  onChange={(e) => setEditNote(e.target.value)}
+                  placeholder="Add private review notes..."
+                  className="w-full rounded border-[1.5px] border-ink bg-cream p-2 font-ui text-xs text-ink"
+                />
+              </div>
+
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={savingEdit}
+                  onClick={() =>
+                    applyRequirementPatch(
+                      {
+                        title: editTitle,
+                        description: editDesc,
+                        freelancer_note: editNote,
+                      },
+                      "Saved changes to revision history."
+                    )
+                  }
+                  className="br-btn br-btn-haldi px-3 py-1.5 text-[11px]"
+                >
+                  Save Edits
+                </button>
+                <button
+                  type="button"
+                  disabled={savingEdit}
+                  onClick={() =>
+                    applyRequirementPatch(
+                      { reviewed: !selectedReq.reviewed },
+                      selectedReq.reviewed
+                        ? "Unmarked reviewed."
+                        : "Marked as reviewed."
+                    )
+                  }
+                  className={cn(
+                    "br-btn px-3 py-1.5 text-[11px]",
+                    selectedReq.reviewed ? "br-btn-neem" : "br-btn-ghost"
+                  )}
+                >
+                  <Check size={12} />
+                  <span>{selectedReq.reviewed ? "Reviewed" : "Mark Reviewed"}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={savingEdit}
+                  onClick={() =>
+                    applyRequirementPatch(
+                      { user_approved: !selectedReq.user_approved },
+                      selectedReq.user_approved
+                        ? "Approval removed."
+                        : "Requirement accepted."
+                    )
+                  }
+                  className="br-btn br-btn-mor px-3 py-1.5 text-[11px]"
+                >
+                  {selectedReq.user_approved ? "Accepted" : "Accept"}
+                </button>
+                <button
+                  type="button"
+                  disabled={savingEdit}
+                  onClick={() =>
+                    applyRequirementPatch(
+                      { rejected: !selectedReq.rejected },
+                      selectedReq.rejected
+                        ? "Restored requirement."
+                        : "Marked extraction rejected."
+                    )
+                  }
+                  className="br-btn br-btn-ghost px-3 py-1.5 text-[11px]"
+                >
+                  {selectedReq.rejected ? "Restore" : "Reject"}
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
       </div>
+
+      {/* Revision History Modal */}
+      {revisionsModal.open && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-lg max-h-[85vh] overflow-y-auto rounded-lg border-2 border-ink bg-cream p-6 shadow-card">
+            <div className="flex items-start justify-between gap-2 border-b border-ink/15 pb-3">
+              <h2 className="font-display text-2xl uppercase text-ink">
+                REQUIREMENT REVISION HISTORY
+              </h2>
+              <button
+                type="button"
+                onClick={() =>
+                  setRevisionsModal((prev) => ({ ...prev, open: false }))
+                }
+                aria-label="Close revisions"
+                className="inline-flex h-8 w-8 items-center justify-center rounded border border-ink bg-cream-2"
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            {revisionsModal.original && (
+              <div className="mt-4 rounded-md border border-ink bg-white p-3 font-ui text-xs">
+                <p className="font-mono text-[10px] font-bold uppercase text-ink/65">
+                  ORIGINAL LLM OUTPUT (PRESERVED)
+                </p>
+                <p className="mt-1 font-bold text-ink">
+                  {revisionsModal.original.title} (
+                  {revisionsModal.original.status})
+                </p>
+                <p className="mt-0.5 text-ink/80">
+                  {revisionsModal.original.description}
+                </p>
+              </div>
+            )}
+
+            <div className="mt-4 space-y-2.5">
+              {revisionsModal.revisions.length === 0 ? (
+                <p className="font-ui text-xs text-ink/75">
+                  No manual edits recorded yet.
+                </p>
+              ) : (
+                revisionsModal.revisions.map((rv) => (
+                  <div
+                    key={rv.id}
+                    className="rounded border border-ink/30 bg-white p-3 font-ui text-xs"
+                  >
+                    <p className="font-mono text-[10px] font-bold text-ink/65">
+                      {new Date(rv.created_at).toLocaleString()} ·{" "}
+                      {rv.changed_fields.join(", ")}
+                    </p>
+                    <p className="mt-1 text-ink">
+                      Updated: {JSON.stringify(rv.new_values)}
+                    </p>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </AppShell>
   );
 };

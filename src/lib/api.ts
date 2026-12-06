@@ -3,12 +3,14 @@ import type {
   GlobalAnalysisHistoryRow,
   ProcessingMode,
   ProjectProcessingConfig,
+  ProjectProgressCounts,
   ProviderTestResult,
   RagSearchResult,
   RealBriefDraft,
   RealClarification,
   RealProject,
   RealRequirement,
+  RequirementRevision,
   SourceDetailsResponse,
   SourceDocument,
   WorkspaceUser,
@@ -293,11 +295,19 @@ export async function updateRequirementApi(
   payload: {
     title?: string;
     description?: string;
+    status?: "confirmed" | "unclear" | "missing" | "conflicting";
+    priority?: "high" | "medium" | "low";
     freelancer_note?: string;
     user_approved?: boolean;
+    reviewed?: boolean;
+    rejected?: boolean;
   }
-): Promise<RealRequirement> {
-  const data = await apiJson<{ requirement: RealRequirement }>(
+): Promise<{
+  requirement: RealRequirement;
+  clarifications: RealClarification[];
+  progress_counts: ProjectProgressCounts;
+}> {
+  return apiJson(
     `/api/projects/${encodeURIComponent(
       projectId
     )}/analysis/requirements/${encodeURIComponent(reqId)}`,
@@ -306,19 +316,37 @@ export async function updateRequirementApi(
       body: JSON.stringify(payload),
     }
   );
-  return data.requirement;
+}
+
+export async function getRequirementRevisionsApi(
+  projectId: string,
+  reqId: string
+): Promise<{
+  original_llm: RealRequirement["original_llm"];
+  revisions: RequirementRevision[];
+}> {
+  return apiJson(
+    `/api/projects/${encodeURIComponent(
+      projectId
+    )}/analysis/requirements/${encodeURIComponent(reqId)}/revisions`
+  );
 }
 
 export async function updateClarificationApi(
   projectId: string,
   clarId: string,
   payload: {
-    status?: "open" | "resolved";
+    status?: "open" | "addressed" | "resolved";
+    priority?: "high" | "medium" | "low";
     question?: string;
+    user_edited_question?: string;
     client_reply?: string;
   }
-): Promise<RealClarification> {
-  const data = await apiJson<{ clarification: RealClarification }>(
+): Promise<{
+  clarification: RealClarification;
+  progress_counts: ProjectProgressCounts;
+}> {
+  return apiJson(
     `/api/projects/${encodeURIComponent(
       projectId
     )}/analysis/clarifications/${encodeURIComponent(clarId)}`,
@@ -327,7 +355,6 @@ export async function updateClarificationApi(
       body: JSON.stringify(payload),
     }
   );
-  return data.clarification;
 }
 
 export async function updateBriefApi(
