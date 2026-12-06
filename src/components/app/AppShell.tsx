@@ -1,33 +1,17 @@
 import React, { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
-  ArrowLeft,
   ChevronDown,
   ChevronRight,
-  Download,
-  FileEdit,
-  FileSpreadsheet,
-  FileText,
-  FolderKanban,
-  FolderOpen,
-  GitBranch,
   HelpCircle,
-  History,
-  LayoutDashboard,
-  LayoutTemplate,
   LogIn,
   LogOut,
   Menu,
-  MessageSquareQuote,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Settings,
   ShieldCheck,
-  Sparkles,
-  Users,
   X,
 } from "lucide-react";
-import { Logo } from "@/components/brand/Logo";
+import { AppSidebar } from "@/components/app/AppSidebar";
+import type { AppSectionId } from "@/components/app/navigationConfig";
 import { PaperClipObj } from "@/components/brand/FreelancerObjects";
 import {
   fetchSessionUser,
@@ -38,31 +22,9 @@ import {
 import type { RealProject, WorkspaceUser } from "@/data/appTypes";
 import { cn } from "@/lib/utils";
 
-export type AppSectionId =
-  | "dashboard"
-  | "projects"
-  | "overview"
-  | "history"
-  | "workspace"
-  | "clarifications"
-  | "brief"
-  | "documents"
-  | "templates"
-  | "pdf-editor"
-  | "exports"
-  | "versions"
-  | "team"
-  | "settings";
+export type { AppSectionId };
 
-interface NavGroup {
-  heading: string;
-  items: {
-    id: AppSectionId;
-    label: string;
-    to: string;
-    icon: React.ComponentType<{ size?: number; className?: string }>;
-  }[];
-}
+const ACTIVE_PROJECT_KEY = "briefready_active_project_id";
 
 interface AppShellProps {
   activeSection: AppSectionId;
@@ -110,135 +72,28 @@ export const AppShell: React.FC<AppShellProps> = ({
     };
   }, [pathname]);
 
-  const projectId = project?.id;
+  const [rememberedProjectId, setRememberedProjectId] = useState<string | null>(
+    () => {
+      try {
+        return window.sessionStorage.getItem(ACTIVE_PROJECT_KEY);
+      } catch {
+        return null;
+      }
+    }
+  );
 
-  const navGroups: NavGroup[] = [
-    {
-      heading: "MAIN WORKSPACE",
-      items: [
-        {
-          id: "dashboard",
-          label: "Dashboard",
-          to: "/app/dashboard",
-          icon: LayoutDashboard,
-        },
-        {
-          id: "projects",
-          label: "All Projects",
-          to: "/app/projects",
-          icon: FolderKanban,
-        },
-        {
-          id: "history",
-          label: "Analysis History",
-          to: "/app/history",
-          icon: History,
-        },
-      ],
-    },
-    ...(projectId
-      ? [
-          {
-            heading: "CURRENT PROJECT",
-            items: [
-              {
-                id: "overview" as AppSectionId,
-                label: "Project Overview",
-                to: `/app/projects/${projectId}`,
-                icon: FolderOpen,
-              },
-              {
-                id: "workspace" as AppSectionId,
-                label: "Requirement Workspace",
-                to: `/app/workspace/${projectId}`,
-                icon: Sparkles,
-              },
-              {
-                id: "clarifications" as AppSectionId,
-                label: "Clarification Centre",
-                to: `/app/clarifications/${projectId}`,
-                icon: MessageSquareQuote,
-              },
-              {
-                id: "brief" as AppSectionId,
-                label: "Brief Studio",
-                to: `/app/brief/${projectId}`,
-                icon: FileText,
-              },
-            ],
-          },
-        ]
-      : []),
-    {
-      heading: "DOCUMENTS",
-      items: [
-        ...(projectId
-          ? [
-              {
-                id: "documents" as AppSectionId,
-                label: "Document Studio",
-                to: `/app/documents/${projectId}`,
-                icon: FileEdit,
-              },
-            ]
-          : []),
-        {
-          id: "templates",
-          label: "Template Gallery",
-          to: "/app/templates",
-          icon: LayoutTemplate,
-        },
-        ...(projectId
-          ? [
-              {
-                id: "pdf-editor" as AppSectionId,
-                label: "Advanced PDF Editor",
-                to: `/app/pdf-editor/${projectId}`,
-                icon: FileSpreadsheet,
-              },
-            ]
-          : []),
-        {
-          id: "exports",
-          label: "Export Centre",
-          to: "/app/exports",
-          icon: Download,
-        },
-        ...(projectId
-          ? [
-              {
-                id: "versions" as AppSectionId,
-                label: "Version History",
-                to: `/app/documents/${projectId}/versions`,
-                icon: GitBranch,
-              },
-            ]
-          : []),
-      ],
-    },
-    {
-      heading: "WORKSPACE",
-      items: [
-        {
-          id: "team",
-          label: "Collaboration & Members",
-          to: "/app/team",
-          icon: Users,
-        },
-      ],
-    },
-    {
-      heading: "PREFERENCES",
-      items: [
-        {
-          id: "settings",
-          label: "Settings",
-          to: "/app/settings",
-          icon: Settings,
-        },
-      ],
-    },
-  ];
+  useEffect(() => {
+    if (project?.id) {
+      setRememberedProjectId(project.id);
+      try {
+        window.sessionStorage.setItem(ACTIVE_PROJECT_KEY, project.id);
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }, [project?.id]);
+
+  const effectiveProjectId = project?.id ?? rememberedProjectId;
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -286,144 +141,6 @@ export const AppShell: React.FC<AppShellProps> = ({
       .slice(0, 2)
       .toUpperCase() || "BR";
 
-  const renderSidebarContent = (collapsed: boolean, isMobile = false) => (
-    <div className="flex h-full flex-col justify-between overflow-y-auto p-3.5">
-      <div>
-        <div className="flex items-center justify-between gap-2 pb-4 border-b-[1.5px] border-ink/15">
-          <Link
-            to="/"
-            aria-label="BriefReady Marketing Home"
-            className="flex items-center gap-2 overflow-hidden"
-          >
-            {collapsed && !isMobile ? (
-              <span className="inline-flex h-9 w-9 items-center justify-center rounded-md border-2 border-ink bg-haldi font-display text-lg text-ink shadow-sticker">
-                BR
-              </span>
-            ) : (
-              <Logo className="scale-[0.88] origin-left" />
-            )}
-          </Link>
-
-          {!isMobile ? (
-            <button
-              type="button"
-              onClick={() => setSidebarCollapsed((v) => !v)}
-              aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-              title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-              className="hidden lg:inline-flex h-8 w-8 items-center justify-center rounded-md border-[1.5px] border-ink/25 bg-cream text-ink hover:border-ink hover:bg-haldi transition-colors"
-            >
-              {collapsed ? (
-                <PanelLeftOpen size={15} />
-              ) : (
-                <PanelLeftClose size={15} />
-              )}
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setMobileNavOpen(false)}
-              aria-label="Close navigation menu"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-md border-2 border-ink bg-haldi text-ink shadow-sticker"
-            >
-              <X size={18} />
-            </button>
-          )}
-        </div>
-
-        <nav aria-label="Application navigation" className="mt-4 space-y-4">
-          {navGroups.map((group) => (
-            <div key={group.heading} className="space-y-1">
-              {(!collapsed || isMobile) && (
-                <p className="px-2 pb-1 font-mono text-[10px] font-bold uppercase tracking-wider text-ink/55">
-                  {group.heading}
-                </p>
-              )}
-              {group.items.map((item) => {
-                const Icon = item.icon;
-                const isActive = activeSection === item.id;
-                return (
-                  <Link
-                    key={item.id}
-                    to={item.to}
-                    onClick={() => setMobileNavOpen(false)}
-                    aria-current={isActive ? "page" : undefined}
-                    title={collapsed && !isMobile ? item.label : undefined}
-                    className={cn(
-                      "flex items-center gap-2.5 rounded-md px-3 py-2 font-ui text-[12px] font-bold uppercase tracking-wide transition-all",
-                      isActive
-                        ? "border-2 border-ink bg-haldi text-ink shadow-btn"
-                        : "border-[1.5px] border-transparent text-ink/80 hover:border-ink/25 hover:bg-cream hover:text-ink",
-                      collapsed && !isMobile && "justify-center px-2"
-                    )}
-                  >
-                    <Icon size={16} className="shrink-0" aria-hidden="true" />
-                    {(!collapsed || isMobile) && (
-                      <span className="truncate">{item.label}</span>
-                    )}
-                  </Link>
-                );
-              })}
-            </div>
-          ))}
-        </nav>
-
-        {/* Active Project Context Area */}
-        {(!collapsed || isMobile) && (
-          <div className="mt-6 rounded-lg border-2 border-ink bg-cream p-3.5 shadow-sticker">
-            <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-ink/65">
-              ACTIVE PROJECT
-            </span>
-            {project ? (
-              <>
-                <p className="mt-1.5 font-display text-lg uppercase leading-tight text-ink">
-                  {project.name}
-                </p>
-                <p className="mt-0.5 font-ui text-xs font-medium text-ink/75">
-                  {project.client_name || project.category || "Active workspace"}
-                </p>
-                <div className="mt-2.5 flex items-center justify-between border-t border-ink/15 pt-2 font-mono text-[10px] font-semibold text-ink/70">
-                  <span>
-                    {project.processing_config?.processing_mode === "online"
-                      ? "Online (Sarvam)"
-                      : "Offline (Ollama)"}
-                  </span>
-                  <span>{project.source_count} Sources</span>
-                </div>
-              </>
-            ) : (
-              <p className="mt-1.5 font-ui text-xs font-medium text-ink/70">
-                No active project selected. Create or open a project to manage inputs.
-              </p>
-            )}
-          </div>
-        )}
-      </div>
-
-      <div className="space-y-2.5 pt-4 border-t-[1.5px] border-ink/15">
-        {(!collapsed || isMobile) && (
-          <div className="rounded-md border-[1.5px] border-ink/25 bg-cream px-3 py-2.5">
-            <p className="font-ui text-[11px] font-semibold leading-snug text-ink/80">
-              &ldquo;Extract what is stated. Expose what is uncertain. Never
-              invent what is missing.&rdquo;
-            </p>
-          </div>
-        )}
-        <Link
-          to="/"
-          onClick={() => setMobileNavOpen(false)}
-          className={cn(
-            "flex items-center gap-2 rounded-md border-[1.5px] border-ink/25 bg-cream px-3 py-2 font-ui text-xs font-semibold text-ink hover:border-ink hover:bg-cream-2 transition-colors",
-            collapsed && !isMobile && "justify-center px-2"
-          )}
-          title="Back to BriefReady website"
-        >
-          <ArrowLeft size={14} className="shrink-0" />
-          {(!collapsed || isMobile) && <span>Marketing Site</span>}
-        </Link>
-      </div>
-    </div>
-  );
-
   return (
     <div className="relative z-[1] flex min-h-screen w-full text-ink">
       <aside
@@ -432,7 +149,13 @@ export const AppShell: React.FC<AppShellProps> = ({
           sidebarCollapsed ? "w-[74px]" : "w-[258px]"
         )}
       >
-        {renderSidebarContent(sidebarCollapsed, false)}
+        <AppSidebar
+          activeSection={activeSection}
+          project={project}
+          effectiveProjectId={effectiveProjectId}
+          collapsed={sidebarCollapsed}
+          onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
+        />
       </aside>
 
       {mobileNavOpen && (
@@ -447,7 +170,14 @@ export const AppShell: React.FC<AppShellProps> = ({
             onClick={() => setMobileNavOpen(false)}
           />
           <aside className="relative z-10 flex h-full w-[272px] flex-col border-r-2 border-ink bg-cream-2 shadow-card">
-            {renderSidebarContent(false, true)}
+            <AppSidebar
+              activeSection={activeSection}
+              project={project}
+              effectiveProjectId={effectiveProjectId}
+              collapsed={false}
+              isMobile
+              onCloseMobile={() => setMobileNavOpen(false)}
+            />
           </aside>
         </div>
       )}
