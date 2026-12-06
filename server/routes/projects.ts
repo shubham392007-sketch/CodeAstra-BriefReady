@@ -9,6 +9,7 @@ import {
   DEFAULT_OFFLINE_MODEL,
   DEFAULT_OLLAMA_BASE_URL,
   DEFAULT_ONLINE_MODEL,
+  getCentralSarvamApiKey,
   testOllamaConnection,
   testSarvamConnection,
 } from "../providers.js";
@@ -172,6 +173,8 @@ projectsRouter.post("/", async (req: Request, res: Response) => {
     keyAuthTag = enc.authTag;
     hasApiKey = 1;
     initialStatus = "Saved (Untested)";
+  } else if (processing_mode === "online") {
+    initialStatus = getCentralSarvamApiKey() ? "Ready" : "Not Configured";
   } else if (processing_mode === "offline") {
     const check = await testOllamaConnection(cleanOllamaUrl, modelIdentifier);
     initialStatus = check.status;
@@ -361,10 +364,10 @@ projectsRouter.put("/:id/config", (req: Request, res: Response) => {
   let hasApiKey = existing?.has_api_key ?? 0;
   let nextStatus =
     processing_mode === "online"
-      ? hasApiKey
-        ? "Saved (Untested)"
+      ? hasApiKey || getCentralSarvamApiKey()
+        ? "Ready"
         : "Not Configured"
-      : "Not Tested";
+      : "Ready";
 
   if (clear_api_key === true) {
     encryptedKey = null;
@@ -457,7 +460,7 @@ projectsRouter.post("/:id/config/test", async (req: Request, res: Response) => {
   let result;
 
   if (cfg.processing_mode === "online") {
-    let plaintextKey: string | null = null;
+    let plaintextKey: string | null = getCentralSarvamApiKey() || null;
     if (
       cfg.has_api_key &&
       cfg.encrypted_api_key &&

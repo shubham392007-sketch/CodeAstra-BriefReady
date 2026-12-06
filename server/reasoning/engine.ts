@@ -20,6 +20,7 @@ import type {
   GenerationDiagnostics,
 } from "./types.js";
 import { validateAndGuardAnalysis } from "./validator.js";
+import { resolveReasoningAdapter } from "./router.js";
 
 const activeJobAbortControllers = new Map<string, AbortController>();
 
@@ -330,30 +331,7 @@ export async function runProjectAnalysis(params: {
         .all(prevAnalysis.id) as PreviousClarificationSnapshot[])
     : [];
 
-  let adapter: AIReasoningProvider;
-  if (cfg.processing_mode === "online") {
-    if (
-      !cfg.has_api_key ||
-      !cfg.encrypted_api_key ||
-      !cfg.key_iv ||
-      !cfg.key_auth_tag
-    ) {
-      throw new Error(
-        "Online Mode requires a valid Sarvam API subscription key configured for this project."
-      );
-    }
-    const apiKey = decryptSecret(
-      cfg.encrypted_api_key,
-      cfg.key_iv,
-      cfg.key_auth_tag
-    );
-    adapter = new SarvamReasoningAdapter(apiKey, cfg.model_identifier);
-  } else {
-    adapter = new OllamaReasoningAdapter(
-      cfg.ollama_base_url || DEFAULT_OLLAMA_BASE_URL,
-      cfg.model_identifier || "qwen3:8b"
-    );
-  }
+  const adapter = resolveReasoningAdapter(projectId);
 
   const input: AnalysisContextInput = {
     projectId: project.id,

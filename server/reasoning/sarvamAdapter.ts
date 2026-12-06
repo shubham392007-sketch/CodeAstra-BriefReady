@@ -22,9 +22,8 @@ import type {
 export function extractJsonObject(raw: string): Record<string, unknown> {
   const cleaned = raw
     .replace(/<think>[\s\S]*?<\/think>/gi, "")
-    .replace(/^```json\s*/i, "")
-    .replace(/^```\s*/i, "")
-    .replace(/```$/i, "")
+    .replace(/```json\s*/gi, "")
+    .replace(/```\s*/g, "")
     .trim();
 
   const start = cleaned.indexOf("{");
@@ -32,7 +31,10 @@ export function extractJsonObject(raw: string): Record<string, unknown> {
   if (start === -1 || end === -1 || end <= start) {
     throw new Error("Model did not return a JSON object.");
   }
-  return JSON.parse(cleaned.slice(start, end + 1)) as Record<string, unknown>;
+  const candidate = cleaned
+    .slice(start, end + 1)
+    .replace(/,\s*([}\]])/g, "$1");
+  return JSON.parse(candidate) as Record<string, unknown>;
 }
 
 export class SarvamReasoningAdapter implements AIReasoningProvider {
@@ -47,10 +49,13 @@ export class SarvamReasoningAdapter implements AIReasoningProvider {
 
   private async chatJson(systemPrompt: string, userPrompt: string): Promise<Record<string, unknown>> {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 45000);
+    const timeout = setTimeout(() => controller.abort(), 120000);
+    const baseUrl = (
+      process.env.SARVAM_API_BASE_URL || "https://api.sarvam.ai"
+    ).replace(/\/+$/, "");
 
     try {
-      const res = await fetch("https://api.sarvam.ai/v2/chat/completions", {
+      const res = await fetch(`${baseUrl}/v1/chat/completions`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -59,6 +64,8 @@ export class SarvamReasoningAdapter implements AIReasoningProvider {
         body: JSON.stringify({
           model: this.modelIdentifier,
           temperature: 0.1,
+          max_tokens: 8192,
+          reasoning_effort: "low",
           response_format: { type: "json_object" },
           messages: [
             { role: "system", content: systemPrompt },
@@ -97,10 +104,20 @@ export class SarvamReasoningAdapter implements AIReasoningProvider {
     }
   ): Promise<RawAnalysisPayload> {
     const startedMs = Date.now();
-    const raw = await this.chatJson(
-      ANALYSIS_SYSTEM_PROMPT,
-      buildAnalysisUserPrompt(input)
-    );
+    const userPrompt = buildAnalysisUserPrompt(input);
+    let raw: Record<string, unknown>;
+    try {
+      raw = await this.chatJson(ANALYSIS_SYSTEM_PROMPT, userPrompt);
+    } catch (err) {
+      if (err instanceof SyntaxError || (err instanceof Error && /JSON/i.test(err.message))) {
+        raw = await this.chatJson(
+          ANALYSIS_SYSTEM_PROMPT,
+          `${userPrompt}\n\nIMPORTANT: Ensure strictly valid RFC 8259 JSON with properly escaped quotes.`
+        );
+      } else {
+        throw err;
+      }
+    }
     options?.onDiagnostics?.({
       provider: "sarvam",
       model: this.modelIdentifier,

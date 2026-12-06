@@ -14,8 +14,19 @@ export interface ProviderTestResult {
 export const DEFAULT_OLLAMA_BASE_URL =
   process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434";
 
-export const DEFAULT_OFFLINE_MODEL = "qwen3:8b";
-export const DEFAULT_ONLINE_MODEL = "sarvam-105b";
+export const DEFAULT_OFFLINE_MODEL =
+  process.env.OLLAMA_MODEL || "qwen3:8b";
+export const DEFAULT_ONLINE_MODEL =
+  process.env.SARVAM_CHAT_MODEL || "sarvam-105b";
+export const DEFAULT_EMBEDDING_MODEL =
+  process.env.OLLAMA_EMBEDDING_MODEL || "nomic-embed-text";
+export const SARVAM_API_BASE_URL = (
+  process.env.SARVAM_API_BASE_URL || "https://api.sarvam.ai"
+).replace(/\/+$/, "");
+
+export function getCentralSarvamApiKey(): string {
+  return (process.env.SARVAM_API_KEY || "").trim();
+}
 
 export async function testSarvamConnection(
   apiKey: string | null | undefined

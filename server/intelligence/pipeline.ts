@@ -5,7 +5,10 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { decryptSecret } from "../crypto.js";
 import { DATA_DIR, getDb } from "../db.js";
-import { DEFAULT_OLLAMA_BASE_URL } from "../providers.js";
+import {
+  DEFAULT_OLLAMA_BASE_URL,
+  getCentralSarvamApiKey,
+} from "../providers.js";
 import { parseWithSarvamDocAi } from "./sarvamDocAi.js";
 import type {
   ExtractionOutput,
@@ -290,25 +293,30 @@ export async function runSourceIntelligencePipeline(
         extraction = parseWorkerJson<ExtractionOutput>(stdout);
       } else {
         // Online Mode: Use Sarvam Document AI exclusively (never fall back silently to Ollama)
+        let apiKey = getCentralSarvamApiKey();
         if (
-          !cfg?.has_api_key ||
-          !cfg.encrypted_api_key ||
-          !cfg.key_iv ||
-          !cfg.key_auth_tag
+          !apiKey &&
+          cfg?.has_api_key &&
+          cfg.encrypted_api_key &&
+          cfg.key_iv &&
+          cfg.key_auth_tag
         ) {
+          apiKey = decryptSecret(
+            cfg.encrypted_api_key,
+            cfg.key_iv,
+            cfg.key_auth_tag
+          );
+        }
+
+        if (!apiKey) {
           extraction = {
             status: "Failed",
             blocks: [],
             warnings: [],
             error:
-              "Online Mode requires a valid Sarvam API subscription key configured for this project.",
+              "Online Mode requires SARVAM_API_KEY configured on the backend.",
           };
         } else {
-          const apiKey = decryptSecret(
-            cfg.encrypted_api_key,
-            cfg.key_iv,
-            cfg.key_auth_tag
-          );
           extraction = await parseWithSarvamDocAi({
             filePath: src.storage_path,
             filename: src.original_filename || src.source_label,

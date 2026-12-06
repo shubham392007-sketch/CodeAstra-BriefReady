@@ -20,9 +20,7 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
   const [category, setCategory] = useState("");
   const [description, setDescription] = useState("");
   const [processingMode, setProcessingMode] =
-    useState<ProcessingMode>("offline");
-  const [sarvamKey, setSarvamKey] = useState("");
-  const [ollamaUrl, setOllamaUrl] = useState("http://127.0.0.1:11434");
+    useState<ProcessingMode>("online");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -44,20 +42,12 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
         category: category.trim() || undefined,
         description: description.trim() || undefined,
         processing_mode: processingMode,
-        sarvam_api_key:
-          processingMode === "online" && sarvamKey.trim()
-            ? sarvamKey.trim()
-            : undefined,
-        ollama_base_url:
-          processingMode === "offline" ? ollamaUrl.trim() : undefined,
       });
 
-      // Clear sensitive inputs immediately after submission
       setName("");
       setClientName("");
       setCategory("");
       setDescription("");
-      setSarvamKey("");
       onCreated(created);
       onClose();
     } catch (err) {
@@ -124,165 +114,126 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
                 htmlFor="proj-client"
                 className="block font-mono text-[10px] font-bold uppercase text-ink/75 mb-1"
               >
-                CLIENT / ORGANIZATION (OPTIONAL)
+                CLIENT / ORGANIZATION
               </label>
               <input
                 id="proj-client"
                 type="text"
                 value={clientName}
                 onChange={(e) => setClientName(e.target.value)}
-                placeholder="Optional client name"
+                placeholder="e.g. Studio North"
                 className="w-full rounded-md border-[1.5px] border-ink bg-white px-3 py-2 font-ui text-xs font-semibold text-ink"
               />
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-            <div>
-              <label
-                htmlFor="proj-category"
-                className="block font-mono text-[10px] font-bold uppercase text-ink/75 mb-1"
-              >
-                PROJECT CATEGORY (OPTIONAL)
-              </label>
-              <input
-                id="proj-category"
-                type="text"
-                value={category}
-                onChange={(e) => setCategory(e.target.value)}
-                placeholder="e.g. Website Development, Mobile App"
-                className="w-full rounded-md border-[1.5px] border-ink bg-white px-3 py-2 font-ui text-xs font-semibold text-ink"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="proj-desc"
-                className="block font-mono text-[10px] font-bold uppercase text-ink/75 mb-1"
-              >
-                DESCRIPTION (OPTIONAL)
-              </label>
-              <input
-                id="proj-desc"
-                type="text"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder="Short scope context"
-                className="w-full rounded-md border-[1.5px] border-ink bg-white px-3 py-2 font-ui text-xs font-semibold text-ink"
-              />
-            </div>
-          </div>
-
-          {/* Required Processing Mode Selection */}
           <div>
-            <p className="font-mono text-[10px] font-bold uppercase text-ink/75 mb-2">
-              PROCESSING MODE * (INDEPENDENT PER PROJECT)
+            <label
+              htmlFor="proj-category"
+              className="block font-mono text-[10px] font-bold uppercase text-ink/75 mb-1"
+            >
+              PROJECT CATEGORY
+            </label>
+            <input
+              id="proj-category"
+              type="text"
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              placeholder="e.g. Web App, Brand Identity, Mobile MVP"
+              className="w-full rounded-md border-[1.5px] border-ink bg-white px-3 py-2 font-ui text-xs font-semibold text-ink"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="proj-desc"
+              className="block font-mono text-[10px] font-bold uppercase text-ink/75 mb-1"
+            >
+              SHORT DESCRIPTION
+            </label>
+            <textarea
+              id="proj-desc"
+              rows={2}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Optional summary of the engagement..."
+              className="w-full rounded-md border-[1.5px] border-ink bg-white px-3 py-2 font-ui text-xs text-ink"
+            />
+          </div>
+
+          {/* Processing Mode Selection — Zero API Keys Required */}
+          <div className="rounded-lg border-2 border-ink bg-cream-2 p-4 space-y-3">
+            <p className="font-mono text-[10px] font-bold uppercase tracking-wider text-ink/75">
+              PROCESSING MODE (PER PROJECT)
             </p>
+
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <button
                 type="button"
                 onClick={() => setProcessingMode("online")}
-                aria-pressed={processingMode === "online"}
                 className={cn(
                   "rounded-lg border-2 border-ink p-3.5 text-left transition-all",
                   processingMode === "online"
-                    ? "bg-[#DDF0FA] shadow-btn"
-                    : "bg-white hover:bg-cream-2"
+                    ? "bg-[#DDF0FA] shadow-sticker"
+                    : "bg-white hover:bg-cream"
                 )}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-display text-xl uppercase text-ink">
+                  <div className="flex items-center gap-2 font-display text-xl uppercase text-ink">
                     <Globe size={16} />
-                    ONLINE MODE
-                  </span>
-                  <span className="rounded border border-ink bg-white px-2 py-0.5 font-mono text-[10px] font-bold uppercase">
-                    Sarvam AI
+                    <span>Online Processing</span>
+                  </div>
+                  <span className="rounded border border-ink bg-white px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase">
+                    Cloud
                   </span>
                 </div>
-                <p className="mt-1 font-ui text-xs text-ink/80">
-                  Processing uses this project&rsquo;s encrypted Sarvam API subscription key.
+                <p className="mt-1 font-mono text-[10px] font-bold uppercase text-ink/70">
+                  Powered by Sarvam AI
+                </p>
+                <p className="mt-1 font-ui text-[11px] text-ink/80">
+                  Use BriefReady&apos;s cloud AI processing powered by Sarvam AI. Suitable for understanding client messages, documents and screenshots.
                 </p>
               </button>
 
               <button
                 type="button"
                 onClick={() => setProcessingMode("offline")}
-                aria-pressed={processingMode === "offline"}
                 className={cn(
                   "rounded-lg border-2 border-ink p-3.5 text-left transition-all",
                   processingMode === "offline"
-                    ? "bg-[#D7F7E3] shadow-btn"
-                    : "bg-white hover:bg-cream-2"
+                    ? "bg-[#D7F7E3] shadow-sticker"
+                    : "bg-white hover:bg-cream"
                 )}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-display text-xl uppercase text-ink">
+                  <div className="flex items-center gap-2 font-display text-xl uppercase text-ink">
                     <Cpu size={16} />
-                    OFFLINE MODE
-                  </span>
-                  <span className="rounded border border-ink bg-white px-2 py-0.5 font-mono text-[10px] font-bold uppercase">
-                    Ollama · qwen3:8b
+                    <span>Offline Processing</span>
+                  </div>
+                  <span className="rounded border border-ink bg-white px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase">
+                    Local
                   </span>
                 </div>
-                <p className="mt-1 font-ui text-xs text-ink/80">
-                  Processing is performed locally via your Ollama service (qwen3:8b).
+                <p className="mt-1 font-mono text-[10px] font-bold uppercase text-ink/70">
+                  Powered by Local AI — Ollama
+                </p>
+                <p className="mt-1 font-ui text-[11px] text-ink/80">
+                  Process project information locally using BriefReady&apos;s local AI engine. Your configured local models handle document understanding and requirement analysis.
                 </p>
               </button>
             </div>
           </div>
 
-          {processingMode === "online" ? (
-            <div className="rounded-md border-[1.5px] border-ink bg-white p-3.5">
-              <label
-                htmlFor="sarvam-key-create"
-                className="block font-mono text-[10px] font-bold uppercase text-ink/75 mb-1"
-              >
-                SARVAM API SUBSCRIPTION KEY (ENCRYPTED AT REST ON BACKEND)
-              </label>
-              <input
-                id="sarvam-key-create"
-                type="password"
-                autoComplete="off"
-                value={sarvamKey}
-                onChange={(e) => setSarvamKey(e.target.value)}
-                placeholder="Optional now — required before Online AI processing"
-                className="w-full rounded-md border-[1.5px] border-ink bg-cream px-3 py-2 font-mono text-xs text-ink"
-              />
-              <p className="mt-1 font-ui text-[11px] text-ink/70">
-                Sent to the backend and encrypted at rest. Never stored in browser storage or returned in responses.
-              </p>
-            </div>
-          ) : (
-            <div className="rounded-md border-[1.5px] border-ink bg-white p-3.5">
-              <label
-                htmlFor="ollama-url-create"
-                className="block font-mono text-[10px] font-bold uppercase text-ink/75 mb-1"
-              >
-                LOCAL OLLAMA ENDPOINT
-              </label>
-              <input
-                id="ollama-url-create"
-                type="url"
-                value={ollamaUrl}
-                onChange={(e) => setOllamaUrl(e.target.value)}
-                className="w-full rounded-md border-[1.5px] border-ink bg-cream px-3 py-2 font-mono text-xs text-ink"
-              />
-              <p className="mt-1 font-ui text-[11px] text-ink/70">
-                Checks local Ollama availability and whether <code>qwen3:8b</code> is installed.
-              </p>
-            </div>
-          )}
-
           {error && (
             <div
               role="alert"
-              className="rounded-md border-2 border-ink bg-[#FFD9C2] p-3 font-ui text-xs font-bold text-ink"
+              className="rounded-md border-[1.5px] border-ink bg-[#FFD9C2] px-3 py-2 font-ui text-xs font-bold text-ink"
             >
               {error}
             </div>
           )}
 
-          <div className="flex justify-end gap-2.5 pt-2">
+          <div className="flex items-center justify-end gap-3 pt-2">
             <button
               type="button"
               onClick={onClose}
@@ -293,7 +244,7 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
             <button
               type="submit"
               disabled={submitting}
-              className="br-btn br-btn-haldi px-5 py-2.5 disabled:opacity-60"
+              className="br-btn br-btn-haldi px-5 py-2.5 disabled:opacity-50"
             >
               {submitting ? "Creating..." : "Create Project"}
             </button>
