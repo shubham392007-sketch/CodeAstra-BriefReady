@@ -9,6 +9,7 @@ import {
   verifyPassword,
 } from "./auth.js";
 import { getDb } from "./db.js";
+import { analysisRouter, globalHistoryRouter } from "./routes/analysis.js";
 import { projectsRouter } from "./routes/projects.js";
 import { ragRouter } from "./routes/rag.js";
 import { sourcesRouter } from "./routes/sources.js";
@@ -124,6 +125,8 @@ export function createApp() {
   app.use("/api/projects", projectsRouter);
   app.use("/api/projects/:id/sources", sourcesRouter);
   app.use("/api/projects/:id/rag", ragRouter);
+  app.use("/api/projects/:id/analysis", analysisRouter);
+  app.use("/api/analysis/history", globalHistoryRouter);
 
   return app;
 }

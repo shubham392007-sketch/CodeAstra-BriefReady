@@ -119,6 +119,123 @@ export interface RagSearchResult {
   match_type: "hybrid" | "semantic" | "keyword";
 }
 
+export interface RealRequirement {
+  id: string;
+  analysis_id: string;
+  project_id: string;
+  req_code: string;
+  title: string;
+  description: string;
+  category: string;
+  status: "confirmed" | "unclear" | "missing" | "conflicting";
+  priority: "high" | "medium" | "low";
+  evidence: Array<{
+    evidence_id: string;
+    source_id: string;
+    exact_quote: string;
+    location: Record<string, unknown>;
+  }>;
+  ambiguity: string | null;
+  conflicts: Array<{
+    statement: string;
+    evidence_id: string;
+    source_id: string;
+  }>;
+  clarification_needed: boolean;
+  clarification_question: string | null;
+  validation_warnings: string[];
+  user_approved: boolean;
+  manually_edited: boolean;
+  freelancer_note: string | null;
+}
+
+export interface RealClarification {
+  id: string;
+  analysis_id: string;
+  project_id: string;
+  requirement_id: string;
+  req_code: string;
+  title: string;
+  req_status: "confirmed" | "unclear" | "missing" | "conflicting";
+  priority: "high" | "medium" | "low";
+  question: string;
+  rationale: string | null;
+  source_quote: string | null;
+  status: "open" | "resolved";
+  client_reply: string | null;
+}
+
+export interface RealBriefDraft {
+  id: string;
+  analysis_id: string;
+  project_id: string;
+  executive_summary: string;
+  sections: Array<{
+    heading: string;
+    content: string;
+    status_tag?: string;
+  }>;
+  updated_at: string;
+}
+
+export interface AnalysisBundle {
+  analysis: {
+    id: string;
+    project_id: string;
+    version_number: number;
+    provider: "sarvam" | "ollama";
+    model_identifier: string;
+    summary: string;
+    vague_terms: Array<{
+      phrase: string;
+      source_id: string;
+      why_vague: string;
+      missing_decision: string;
+      suggested_clarification: string;
+    }>;
+    missing_information: Array<{
+      field: string;
+      category: string;
+      why_it_matters: string;
+      impact_if_unresolved: string;
+      suggested_clarification: string;
+    }>;
+    conflicts: Array<{
+      title: string;
+      explanation: string;
+      suggested_resolution: string;
+    }>;
+    warnings: string[];
+    diff: {
+      previous_version: number;
+      new_items: string[];
+      changed_items: string[];
+      resolved_items: string[];
+      still_open_items: string[];
+      protected_manual_items: string[];
+    } | null;
+    created_at: string;
+  };
+  requirements: RealRequirement[];
+  clarifications: RealClarification[];
+  brief: RealBriefDraft | null;
+}
+
+export interface GlobalAnalysisHistoryRow {
+  id: string;
+  project_id: string;
+  project_name: string;
+  version_number: number;
+  provider: string;
+  model_identifier: string;
+  summary: string;
+  created_at: string;
+  confirmed_count: number;
+  unclear_count: number;
+  missing_count: number;
+  conflicting_count: number;
+}
+
 export interface ProviderTestResult {
   status: string;
   detail: string;

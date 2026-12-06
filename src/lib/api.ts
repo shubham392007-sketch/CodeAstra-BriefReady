@@ -1,9 +1,14 @@
 import type {
+  AnalysisBundle,
+  GlobalAnalysisHistoryRow,
   ProcessingMode,
   ProjectProcessingConfig,
   ProviderTestResult,
   RagSearchResult,
+  RealBriefDraft,
+  RealClarification,
   RealProject,
+  RealRequirement,
   SourceDetailsResponse,
   SourceDocument,
   WorkspaceUser,
@@ -255,4 +260,99 @@ export async function searchProjectEvidenceApi(
       body: JSON.stringify(payload),
     }
   );
+}
+
+export async function getLatestAnalysis(
+  projectId: string
+): Promise<AnalysisBundle | null> {
+  const data = await apiJson<{ result: AnalysisBundle | null }>(
+    `/api/projects/${encodeURIComponent(projectId)}/analysis/latest`
+  );
+  return data.result;
+}
+
+export async function runProjectAnalysisApi(
+  projectId: string,
+  confirmReplaceApproved = false
+): Promise<AnalysisBundle> {
+  const data = await apiJson<{ result: AnalysisBundle }>(
+    `/api/projects/${encodeURIComponent(projectId)}/analysis/run`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        confirm_replace_approved: confirmReplaceApproved,
+      }),
+    }
+  );
+  return data.result;
+}
+
+export async function updateRequirementApi(
+  projectId: string,
+  reqId: string,
+  payload: {
+    title?: string;
+    description?: string;
+    freelancer_note?: string;
+    user_approved?: boolean;
+  }
+): Promise<RealRequirement> {
+  const data = await apiJson<{ requirement: RealRequirement }>(
+    `/api/projects/${encodeURIComponent(
+      projectId
+    )}/analysis/requirements/${encodeURIComponent(reqId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }
+  );
+  return data.requirement;
+}
+
+export async function updateClarificationApi(
+  projectId: string,
+  clarId: string,
+  payload: {
+    status?: "open" | "resolved";
+    question?: string;
+    client_reply?: string;
+  }
+): Promise<RealClarification> {
+  const data = await apiJson<{ clarification: RealClarification }>(
+    `/api/projects/${encodeURIComponent(
+      projectId
+    )}/analysis/clarifications/${encodeURIComponent(clarId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }
+  );
+  return data.clarification;
+}
+
+export async function updateBriefApi(
+  projectId: string,
+  payload: {
+    executive_summary?: string;
+    sections?: RealBriefDraft["sections"];
+  }
+): Promise<RealBriefDraft> {
+  const data = await apiJson<{ brief: RealBriefDraft }>(
+    `/api/projects/${encodeURIComponent(projectId)}/analysis/brief`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }
+  );
+  return data.brief;
+}
+
+export async function listGlobalAnalysisHistory(): Promise<
+  GlobalAnalysisHistoryRow[]
+> {
+  await fetchSessionUser();
+  const data = await apiJson<{ history: GlobalAnalysisHistoryRow[] }>(
+    "/api/analysis/history"
+  );
+  return data.history;
 }
