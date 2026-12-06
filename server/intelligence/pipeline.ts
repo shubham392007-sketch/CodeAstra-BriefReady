@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { triggerProjectCloudSync } from "../cloudSync.js";
 import { decryptSecret } from "../crypto.js";
 import { DATA_DIR, getDb } from "../db.js";
 import {
@@ -586,6 +587,8 @@ export async function runSourceIntelligencePipeline(
       job_status: "Failed",
       error_status: msg,
     });
+  } finally {
+    triggerProjectCloudSync(src.project_id);
   }
 }
 

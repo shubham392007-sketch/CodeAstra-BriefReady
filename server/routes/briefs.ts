@@ -14,6 +14,7 @@ import {
   regenerateSingleBriefSection,
   type Phase5BriefSection,
 } from "../briefs/generator.js";
+import { triggerProjectCloudSync } from "../cloudSync.js";
 import { getDb } from "../db.js";
 import {
   BUCKET_GENERATED,
@@ -26,6 +27,17 @@ import { assertProjectOwnership } from "./projects.js";
 
 export const briefsRouter = Router({ mergeParams: true });
 briefsRouter.use(requireUser);
+briefsRouter.use((req, res, next) => {
+  if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
+    const projectId = req.params.id;
+    res.on("finish", () => {
+      if (res.statusCode < 400 && projectId) {
+        triggerProjectCloudSync(projectId);
+      }
+    });
+  }
+  next();
+});
 
 briefsRouter.get("/", (req: Request, res: Response) => {
   const project = assertProjectOwnership(req.params.id, req.user!.id, res);

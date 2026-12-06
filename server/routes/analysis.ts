@@ -1,6 +1,10 @@
 import crypto from "node:crypto";
 import { Router, type Request, type Response } from "express";
 import { requireUser } from "../auth.js";
+import {
+  hydrateUserFromCloud,
+  triggerProjectCloudSync,
+} from "../cloudSync.js";
 import { getDb } from "../db.js";
 import {
   cancelAnalysisJob,
@@ -16,6 +20,17 @@ import { assertProjectOwnership } from "./projects.js";
 
 export const analysisRouter = Router({ mergeParams: true });
 analysisRouter.use(requireUser);
+analysisRouter.use((req, res, next) => {
+  if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
+    const projectId = req.params.id;
+    res.on("finish", () => {
+      if (res.statusCode < 400 && projectId) {
+        triggerProjectCloudSync(projectId);
+      }
+    });
+  }
+  next();
+});
 
 analysisRouter.get("/latest", (req: Request, res: Response) => {
   const project = assertProjectOwnership(req.params.id, req.user!.id, res);
@@ -675,6 +690,7 @@ analysisRouter.patch(
       .prepare("SELECT * FROM clarifications WHERE id = ?")
       .get(req.params.clarId) as Record<string, unknown>;
 
+    triggerProjectCloudSync(project.id);
     res.json({
       clarification: formatClarRow(updated),
       progress_counts: computeProjectProgressCounts(project.id),
@@ -923,6 +939,7 @@ analysisRouter.post(
       .prepare("SELECT * FROM clarifications WHERE id = ?")
       .get(clar.id) as Record<string, unknown>;
 
+    triggerProjectCloudSync(project.id);
     res.json({
       clarification: formatClarRow(updatedClar),
       requirement: updatedReq,
@@ -977,7 +994,8 @@ analysisRouter.put("/brief", (req: Request, res: Response) => {
 export const globalHistoryRouter = Router();
 globalHistoryRouter.use(requireUser);
 
-globalHistoryRouter.get("/", (req: Request, res: Response) => {
+globalHistoryRouter.get("/", async (req: Request, res: Response) => {
+  await hydrateUserFromCloud(req.user!.id);
   const db = getDb();
   const rows = db
     .prepare(

@@ -4,6 +4,7 @@ import path from "node:path";
 import multer from "multer";
 import { Router, type Request, type Response } from "express";
 import { requireUser } from "../auth.js";
+import { triggerProjectCloudSync } from "../cloudSync.js";
 import { getDb, STORAGE_DIR } from "../db.js";
 import {
   deleteSourceFromVectorIndex,
@@ -247,6 +248,7 @@ sourcesRouter.post("/message", (req: Request, res: Response) => {
   }
 
   enqueueSourcePipeline(sourceId, jobId);
+  triggerProjectCloudSync(project.id);
 
   const created = db
     .prepare("SELECT * FROM source_documents WHERE id = ?")
@@ -411,6 +413,7 @@ sourcesRouter.post("/upload", (req: Request, res: Response) => {
     for (const item of createdJobs) {
       enqueueSourcePipeline(item.sourceId, item.jobId);
     }
+    triggerProjectCloudSync(project.id);
 
     const createdRows = createdJobs.map(({ sourceId }) =>
       sanitizeSource(
@@ -615,5 +618,6 @@ sourcesRouter.delete("/:sourceId", async (req: Request, res: Response) => {
     fs.unlinkSync(row.storage_path);
   }
 
+  triggerProjectCloudSync(project.id);
   res.json({ deleted: true, id: row.id });
 });

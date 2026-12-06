@@ -84,13 +84,11 @@ export async function logoutUser(): Promise<void> {
 }
 
 export async function listProjects(): Promise<RealProject[]> {
-  await fetchSessionUser();
   const data = await apiJson<{ projects: RealProject[] }>("/api/projects");
   return data.projects;
 }
 
 export async function getProject(projectId: string): Promise<RealProject> {
-  await fetchSessionUser();
   const data = await apiJson<{ project: RealProject }>(
     `/api/projects/${encodeURIComponent(projectId)}`
   );
@@ -106,7 +104,6 @@ export async function createProject(payload: {
   sarvam_api_key?: string;
   ollama_base_url?: string;
 }): Promise<RealProject> {
-  await fetchSessionUser();
   const data = await apiJson<{ project: RealProject }>("/api/projects", {
     method: "POST",
     body: JSON.stringify(payload),
@@ -517,7 +514,6 @@ export async function updateBriefApi(
 export async function listGlobalAnalysisHistory(): Promise<
   GlobalAnalysisHistoryRow[]
 > {
-  await fetchSessionUser();
   const data = await apiJson<{ history: GlobalAnalysisHistoryRow[] }>(
     "/api/analysis/history"
   );
@@ -527,7 +523,6 @@ export async function listGlobalAnalysisHistory(): Promise<
 export async function getFullBriefApi(
   projectId: string
 ): Promise<FullBriefState> {
-  await fetchSessionUser();
   return apiJson<FullBriefState>(
     `/api/projects/${encodeURIComponent(projectId)}/brief`
   );

@@ -19,6 +19,10 @@ import {
   logoutUser,
   registerUser,
 } from "@/lib/api";
+import {
+  isSupabaseBrowserConfigured,
+  supabase,
+} from "@/lib/supabaseClient";
 import type { RealProject, WorkspaceUser } from "@/data/appTypes";
 import { cn } from "@/lib/utils";
 
@@ -125,6 +129,19 @@ export const AppShell: React.FC<AppShellProps> = ({
   };
 
   const handleLogout = async () => {
+    try {
+      window.sessionStorage.removeItem(ACTIVE_PROJECT_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    if (isSupabaseBrowserConfigured && supabase) {
+      await supabase.auth.signOut().catch(() => undefined);
+      await logoutUser().catch(() => undefined);
+      setUser(null);
+      setProfileOpen(false);
+      navigate("/login", { replace: true });
+      return;
+    }
     await logoutUser();
     const fresh = await fetchSessionUser();
     setUser(fresh);
@@ -301,7 +318,11 @@ export const AppShell: React.FC<AppShellProps> = ({
                         type="button"
                         onClick={() => {
                           setProfileOpen(false);
-                          setAuthModalOpen(true);
+                          if (isSupabaseBrowserConfigured) {
+                            void handleLogout();
+                          } else {
+                            setAuthModalOpen(true);
+                          }
                         }}
                         className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left font-ui text-xs font-semibold text-ink hover:bg-haldi"
                       >
@@ -314,7 +335,11 @@ export const AppShell: React.FC<AppShellProps> = ({
                         className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left font-ui text-xs font-semibold text-ink hover:bg-haldi"
                       >
                         <LogOut size={13} />
-                        <span>New Workspace Session</span>
+                        <span>
+                          {isSupabaseBrowserConfigured
+                            ? "Sign Out"
+                            : "New Workspace Session"}
+                        </span>
                       </button>
                       <Link
                         to="/"

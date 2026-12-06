@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { triggerProjectCloudSync } from "../cloudSync.js";
 import { decryptSecret } from "../crypto.js";
 import { getDb } from "../db.js";
 import { searchProjectEvidence } from "../intelligence/rag.js";
@@ -616,6 +617,7 @@ export async function runProjectAnalysis(params: {
     completed_at: new Date().toISOString(),
   });
 
+  triggerProjectCloudSync(project.id);
   return getLatestAnalysisForProject(project.id);
 }
 

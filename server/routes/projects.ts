@@ -2,6 +2,12 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import { Router, type Request, type Response } from "express";
 import { requireUser } from "../auth.js";
+import {
+  deleteProjectFromCloud,
+  hydrateUserFromCloud,
+  syncProjectToCloud,
+  triggerProjectCloudSync,
+} from "../cloudSync.js";
 import { decryptSecret, encryptSecret } from "../crypto.js";
 import { getDb } from "../db.js";
 import { computeProjectProgressCounts } from "../reasoning/engine.js";
@@ -89,7 +95,8 @@ export function assertProjectOwnership(
   return project;
 }
 
-projectsRouter.get("/", (req: Request, res: Response) => {
+projectsRouter.get("/", async (req: Request, res: Response) => {
+  await hydrateUserFromCloud(req.user!.id);
   const db = getDb();
   const projects = db
     .prepare(
@@ -234,6 +241,8 @@ projectsRouter.post("/", async (req: Request, res: Response) => {
     .prepare("SELECT * FROM project_processing_config WHERE id = ?")
     .get(configId) as unknown as ConfigRow;
 
+  await syncProjectToCloud(projectId);
+
   res.status(201).json({
     project: {
       ...created,
@@ -243,11 +252,16 @@ projectsRouter.post("/", async (req: Request, res: Response) => {
   });
 });
 
-projectsRouter.get("/:id", (req: Request, res: Response) => {
+projectsRouter.get("/:id", async (req: Request, res: Response) => {
+  const db = getDb();
+  const localCheck = db
+    .prepare("SELECT id FROM projects WHERE id = ?")
+    .get(req.params.id);
+  if (!localCheck) {
+    await hydrateUserFromCloud(req.user!.id, true);
+  }
   const project = assertProjectOwnership(req.params.id, req.user!.id, res);
   if (!project) return;
-
-  const db = getDb();
   const cfg = db
     .prepare("SELECT * FROM project_processing_config WHERE project_id = ?")
     .get(project.id) as ConfigRow | undefined;
@@ -265,7 +279,7 @@ projectsRouter.get("/:id", (req: Request, res: Response) => {
   });
 });
 
-projectsRouter.patch("/:id", (req: Request, res: Response) => {
+projectsRouter.patch("/:id", async (req: Request, res: Response) => {
   const project = assertProjectOwnership(req.params.id, req.user!.id, res);
   if (!project) return;
 
@@ -300,10 +314,11 @@ projectsRouter.patch("/:id", (req: Request, res: Response) => {
   const updated = db
     .prepare("SELECT * FROM projects WHERE id = ?")
     .get(project.id) as unknown as ProjectRow;
+  await syncProjectToCloud(project.id);
   res.json({ project: updated });
 });
 
-projectsRouter.delete("/:id", (req: Request, res: Response) => {
+projectsRouter.delete("/:id", async (req: Request, res: Response) => {
   const project = assertProjectOwnership(req.params.id, req.user!.id, res);
   if (!project) return;
 
@@ -313,6 +328,7 @@ projectsRouter.delete("/:id", (req: Request, res: Response) => {
     .all(project.id) as Array<{ storage_path: string | null }>;
 
   db.prepare("DELETE FROM projects WHERE id = ?").run(project.id);
+  await deleteProjectFromCloud(project.id);
 
   for (const s of sources) {
     if (s.storage_path && fs.existsSync(s.storage_path)) {
@@ -439,6 +455,7 @@ projectsRouter.put("/:id/config", (req: Request, res: Response) => {
   const updated = db
     .prepare("SELECT * FROM project_processing_config WHERE project_id = ?")
     .get(project.id) as unknown as ConfigRow;
+  triggerProjectCloudSync(project.id);
   res.json({ config: sanitizeConfig(updated) });
 });
 

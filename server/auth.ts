@@ -56,10 +56,14 @@ export function createSessionForUser(res: Response, userId: string): string {
     "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)"
   ).run(tokenHash, userId, expiresAt, now.toISOString());
 
+  const isSecureReq =
+    res.req?.secure === true ||
+    res.req?.headers["x-forwarded-proto"] === "https";
+
   res.cookie(SESSION_COOKIE, rawToken, {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure: isSecureReq,
     maxAge: SESSION_TTL_MS,
     path: "/",
   });
@@ -144,21 +148,61 @@ export async function resolveUserFromRequestAsync(
 
     const db = getDb();
     const now = new Date().toISOString();
+    const cleanEmail = supaUser.email.trim().toLowerCase();
     const existing = db
       .prepare("SELECT id FROM users WHERE id = ?")
       .get(supaUser.id) as { id: string } | undefined;
 
     if (!existing) {
-      db.prepare(
-        `INSERT OR IGNORE INTO users (id, email, display_name, password_hash, is_guest, created_at)
-         VALUES (?, ?, ?, ?, 0, ?)`
-      ).run(
-        supaUser.id,
-        supaUser.email,
-        supaUser.displayName,
-        hashPassword(crypto.randomBytes(16).toString("hex")),
-        now
-      );
+      const legacyByEmail = cleanEmail
+        ? (db
+            .prepare("SELECT id FROM users WHERE LOWER(email) = ?")
+            .get(cleanEmail) as { id: string } | undefined)
+        : undefined;
+
+      if (legacyByEmail && legacyByEmail.id !== supaUser.id) {
+        db.exec("BEGIN");
+        try {
+          // Temporarily free the unique email on the legacy row, insert Supabase user, and re-assign ownership
+          db.prepare("UPDATE users SET email = ? WHERE id = ?").run(
+            `migrated-${legacyByEmail.id}@local.briefready`,
+            legacyByEmail.id
+          );
+          db.prepare(
+            `INSERT OR IGNORE INTO users (id, email, display_name, password_hash, is_guest, created_at)
+             VALUES (?, ?, ?, ?, 0, ?)`
+          ).run(
+            supaUser.id,
+            cleanEmail,
+            supaUser.displayName,
+            hashPassword(crypto.randomBytes(16).toString("hex")),
+            now
+          );
+          db.prepare("UPDATE projects SET owner_id = ? WHERE owner_id = ?").run(
+            supaUser.id,
+            legacyByEmail.id
+          );
+          db.prepare(
+            "UPDATE source_documents SET owner_id = ? WHERE owner_id = ?"
+          ).run(supaUser.id, legacyByEmail.id);
+          db.prepare("DELETE FROM users WHERE id = ?").run(legacyByEmail.id);
+          db.exec("COMMIT");
+        } catch (err) {
+          db.exec("ROLLBACK");
+          throw err;
+        }
+      } else {
+        db.prepare(
+          `INSERT OR IGNORE INTO users (id, email, display_name, password_hash, is_guest, created_at)
+           VALUES (?, ?, ?, ?, 0, ?)`
+        ).run(
+          supaUser.id,
+          cleanEmail,
+          supaUser.displayName,
+          hashPassword(crypto.randomBytes(16).toString("hex")),
+          now
+        );
+      }
     }
 
     return {

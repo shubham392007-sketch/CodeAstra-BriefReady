@@ -10,6 +10,7 @@ import {
   resolveUserFromRequestAsync,
   verifyPassword,
 } from "./auth.js";
+import { deleteUserFromCloud } from "./cloudSync.js";
 import { getDb } from "./db.js";
 import { analysisRouter, globalHistoryRouter } from "./routes/analysis.js";
 import { briefsRouter } from "./routes/briefs.js";
@@ -40,7 +41,9 @@ export function createApp() {
     const origin = req.headers.origin;
     if (origin) {
       const allowed =
-        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
+        /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|[a-z0-9-]+\.local)(:\d+)?$/i.test(
+          origin
+        ) ||
         (process.env.BRIEFREADY_ALLOWED_ORIGIN &&
           origin === process.env.BRIEFREADY_ALLOWED_ORIGIN);
       if (allowed) {
@@ -120,6 +123,13 @@ export function createApp() {
 
     let user = await resolveUserFromRequestAsync(req);
     if (!user) {
+      if (isSupabaseConfigured()) {
+        res.status(401).json({
+          error:
+            "Authentication required. Please sign in to your BriefReady freelancer account.",
+        });
+        return;
+      }
       user = createGuestWorkspaceUser(res);
     }
     res.json({ user });
@@ -193,6 +203,7 @@ export function createApp() {
       }
 
       db.prepare("DELETE FROM users WHERE id = ?").run(user.id);
+      await deleteUserFromCloud(user.id);
 
       if (user.accessToken && isSupabaseConfigured()) {
         const admin = getSupabaseAdminClient();
@@ -330,8 +341,9 @@ const isMain =
 
 if (isMain) {
   const port = Number(process.env.PORT || 4000);
+  const host = process.env.HOST || "0.0.0.0";
   const app = createApp();
-  app.listen(port, "127.0.0.1", () => {
-    console.log(`BriefReady API listening on http://127.0.0.1:${port}`);
+  app.listen(port, host, () => {
+    console.log(`BriefReady API listening on http://${host}:${port}`);
   });
 }
