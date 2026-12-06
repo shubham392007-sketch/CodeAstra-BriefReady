@@ -152,20 +152,20 @@ export const ROUTE_CURSOR_MAP: Record<string, CursorAssetKey> = {
   "/refund-policy": "paperClip",
   "/ai-disclaimer": "marker",
 
-  // Phase 1 & 2 App
-  "/app/dashboard": "mouse",
-  "/app/projects": "paperClip",
-  "/app/history": "marker",
+  // Phase 1 & 2 App (entire working app uses the 3D USB Drive pointer)
+  "/app/dashboard": "usbDrive",
+  "/app/projects": "usbDrive",
+  "/app/history": "usbDrive",
   "/app/exports": "usbDrive",
-  "/app/settings": "stylus",
-  "/app/workspace": "highlighter",
-  "/app/clarifications": "lightBulb",
-  "/app/brief": "fountainPen",
+  "/app/settings": "usbDrive",
+  "/app/workspace": "usbDrive",
+  "/app/clarifications": "usbDrive",
+  "/app/brief": "usbDrive",
 
   // Phase 3 App
-  "/app/documents": "fountainPen",
-  "/app/templates": "paperClip",
-  "/app/pdf-editor": "highlighter",
-  "/app/versions": "marker",
-  "/app/team": "coffeeMug",
+  "/app/documents": "usbDrive",
+  "/app/templates": "usbDrive",
+  "/app/pdf-editor": "usbDrive",
+  "/app/versions": "usbDrive",
+  "/app/team": "usbDrive",
 };

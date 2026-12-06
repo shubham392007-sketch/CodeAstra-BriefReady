@@ -7,27 +7,10 @@ import {
 
 export function getCursorForRoute(pathname: string): CursorAssetConfig {
   const normalized = pathname !== "/" ? pathname.replace(/\/+$/, "") : "/";
-  let key: CursorAssetKey | undefined = ROUTE_CURSOR_MAP[normalized];
-  if (!key) {
-    if (
-      normalized.startsWith("/app/documents/") &&
-      normalized.endsWith("/versions")
-    ) {
-      key = ROUTE_CURSOR_MAP["/app/versions"];
-    } else if (normalized.startsWith("/app/documents/")) {
-      key = ROUTE_CURSOR_MAP["/app/documents"];
-    } else if (normalized.startsWith("/app/pdf-editor/")) {
-      key = ROUTE_CURSOR_MAP["/app/pdf-editor"];
-    } else if (normalized.startsWith("/app/projects/")) {
-      key = ROUTE_CURSOR_MAP["/app/projects"];
-    } else if (normalized.startsWith("/app/workspace/")) {
-      key = ROUTE_CURSOR_MAP["/app/workspace"];
-    } else if (normalized.startsWith("/app/clarifications/")) {
-      key = ROUTE_CURSOR_MAP["/app/clarifications"];
-    } else if (normalized.startsWith("/app/brief/")) {
-      key = ROUTE_CURSOR_MAP["/app/brief"];
-    }
+  if (normalized === "/app" || normalized.startsWith("/app/")) {
+    return CURSOR_ASSETS.usbDrive;
   }
+  const key: CursorAssetKey | undefined = ROUTE_CURSOR_MAP[normalized];
   return CURSOR_ASSETS[key ?? "pencil"];
 }
 

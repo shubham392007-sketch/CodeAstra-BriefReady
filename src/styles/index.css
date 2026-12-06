@@ -190,3 +190,76 @@ html[data-custom-cursor="active"] select,
 html[data-custom-cursor="active"] [contenteditable="true"] {
   cursor: text !important;
 }
+
+/* BriefReady Custom Scrollbars (Tactile Paper & Ink) */
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+::-webkit-scrollbar-track {
+  background-color: var(--cream-2);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--taupe);
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--haldi);
+}
+
+::-webkit-scrollbar-thumb:active {
+  background-color: var(--ink);
+}
+
+::-webkit-scrollbar-corner {
+  background-color: transparent;
+}
+
+/* Dark surface scrollbars */
+.bg-ink::-webkit-scrollbar-track,
+.bg-ink *::-webkit-scrollbar-track,
+.bg-jaali-dark::-webkit-scrollbar-track,
+.bg-jaali-dark *::-webkit-scrollbar-track,
+.bg-ink-2::-webkit-scrollbar-track,
+.bg-ink-2 *::-webkit-scrollbar-track {
+  background-color: rgba(244, 240, 232, 0.08);
+}
+
+.bg-ink::-webkit-scrollbar-thumb,
+.bg-ink *::-webkit-scrollbar-thumb,
+.bg-jaali-dark::-webkit-scrollbar-thumb,
+.bg-jaali-dark *::-webkit-scrollbar-thumb,
+.bg-ink-2::-webkit-scrollbar-thumb,
+.bg-ink-2 *::-webkit-scrollbar-thumb {
+  background-color: rgba(244, 240, 232, 0.35);
+  border: 1.5px solid var(--ink);
+}
+
+.bg-ink::-webkit-scrollbar-thumb:hover,
+.bg-ink *::-webkit-scrollbar-thumb:hover,
+.bg-jaali-dark::-webkit-scrollbar-thumb:hover,
+.bg-jaali-dark *::-webkit-scrollbar-thumb:hover,
+.bg-ink-2::-webkit-scrollbar-thumb:hover,
+.bg-ink-2 *::-webkit-scrollbar-thumb:hover {
+  background-color: var(--haldi);
+}
+
+/* Firefox fallback without overriding WebKit scrollbars in Chromium */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--taupe) var(--cream-2);
+  }
+}
