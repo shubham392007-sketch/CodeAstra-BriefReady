@@ -1,12 +1,18 @@
 import crypto from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
 import { getDb } from "./db.js";
+import {
+  isSupabaseConfigured,
+  verifySupabaseAccessToken,
+} from "./supabase.js";
 
 export interface AuthenticatedUser {
   id: string;
   email: string;
   displayName: string;
   isGuest: boolean;
+  accountType?: "freelancer";
+  accessToken?: string;
 }
 
 declare global {
@@ -125,18 +131,66 @@ export function createGuestWorkspaceUser(res: Response): AuthenticatedUser {
   return { id, email, displayName, isGuest: true };
 }
 
-export function requireUser(
+export async function resolveUserFromRequestAsync(
+  req: Request
+): Promise<AuthenticatedUser | null> {
+  const token = getTokenFromRequest(req);
+  if (!token) return null;
+
+  // Verify Supabase JWT when a JWT bearer token is supplied
+  if (token.split(".").length === 3 && isSupabaseConfigured()) {
+    const supaUser = await verifySupabaseAccessToken(token);
+    if (!supaUser) return null;
+
+    const db = getDb();
+    const now = new Date().toISOString();
+    const existing = db
+      .prepare("SELECT id FROM users WHERE id = ?")
+      .get(supaUser.id) as { id: string } | undefined;
+
+    if (!existing) {
+      db.prepare(
+        `INSERT OR IGNORE INTO users (id, email, display_name, password_hash, is_guest, created_at)
+         VALUES (?, ?, ?, ?, 0, ?)`
+      ).run(
+        supaUser.id,
+        supaUser.email,
+        supaUser.displayName,
+        hashPassword(crypto.randomBytes(16).toString("hex")),
+        now
+      );
+    }
+
+    return {
+      id: supaUser.id,
+      email: supaUser.email,
+      displayName: supaUser.displayName,
+      isGuest: false,
+      accountType: "freelancer",
+      accessToken: token,
+    };
+  }
+
+  return resolveUserFromRequest(req);
+}
+
+export async function requireUser(
   req: Request,
   res: Response,
   next: NextFunction
-): void {
-  const user = resolveUserFromRequest(req);
-  if (!user) {
-    res.status(401).json({
-      error: "Authentication required. Please initialize or sign in to a workspace session.",
-    });
-    return;
+): Promise<void> {
+  try {
+    const user = await resolveUserFromRequestAsync(req);
+    if (!user) {
+      res.status(401).json({
+        error:
+          "Authentication required. Please sign in to your BriefReady freelancer account.",
+      });
+      return;
+    }
+    req.user = user;
+    next();
+  } catch {
+    res.status(401).json({ error: "Invalid or expired authentication token." });
   }
-  req.user = user;
-  next();
 }

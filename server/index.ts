@@ -1,11 +1,13 @@
 import crypto from "node:crypto";
 import cookieParser from "cookie-parser";
 import express, { type Request, type Response } from "express";
+import fs from "node:fs";
 import {
   createGuestWorkspaceUser,
   createSessionForUser,
   hashPassword,
-  resolveUserFromRequest,
+  requireUser,
+  resolveUserFromRequestAsync,
   verifyPassword,
 } from "./auth.js";
 import { getDb } from "./db.js";
@@ -14,6 +16,13 @@ import { briefsRouter } from "./routes/briefs.js";
 import { projectsRouter } from "./routes/projects.js";
 import { ragRouter } from "./routes/rag.js";
 import { sourcesRouter } from "./routes/sources.js";
+import {
+  BUCKET_GENERATED,
+  BUCKET_ORIGINALS,
+  deletePrivateStorageObjects,
+  getSupabaseAdminClient,
+  isSupabaseConfigured,
+} from "./supabase.js";
 
 export function createApp() {
   getDb();
@@ -88,14 +97,118 @@ export function createApp() {
     res.json({ ok: true, service: "briefready-api" });
   });
 
-  // Session & lightweight ownership authentication
-  app.get("/api/auth/me", (req: Request, res: Response) => {
-    let user = resolveUserFromRequest(req);
+  // Session & Supabase JWT authentication
+  app.get("/api/auth/me", async (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization;
+    if (authHeader?.startsWith("Bearer ")) {
+      const verified = await resolveUserFromRequestAsync(req);
+      if (!verified) {
+        res.status(401).json({ error: "Invalid or expired access token." });
+        return;
+      }
+      res.json({
+        user: {
+          id: verified.id,
+          email: verified.email,
+          displayName: verified.displayName,
+          isGuest: verified.isGuest,
+          accountType: "freelancer",
+        },
+      });
+      return;
+    }
+
+    let user = await resolveUserFromRequestAsync(req);
     if (!user) {
       user = createGuestWorkspaceUser(res);
     }
     res.json({ user });
   });
+
+  app.delete(
+    "/api/auth/account",
+    requireUser,
+    async (req: Request, res: Response) => {
+      if (req.body?.confirmation !== "DELETE") {
+        res.status(400).json({
+          error: 'Explicit confirmation ("DELETE") is required.',
+        });
+        return;
+      }
+
+      const user = req.user!;
+      const db = getDb();
+
+      // Collect all private storage objects & local files owned by this user
+      const origObjects = db
+        .prepare(
+          "SELECT storage_path, storage_object_path FROM source_documents WHERE owner_id = ?"
+        )
+        .all(user.id) as Array<{
+        storage_path: string | null;
+        storage_object_path: string | null;
+      }>;
+      const genObjects = db
+        .prepare(
+          `SELECT e.file_path, e.storage_object_path
+           FROM brief_exports e
+           JOIN projects p ON p.id = e.project_id
+           WHERE p.owner_id = ?`
+        )
+        .all(user.id) as Array<{
+        file_path: string | null;
+        storage_object_path: string | null;
+      }>;
+
+      if (isSupabaseConfigured()) {
+        const origPaths = origObjects
+          .map((o) => o.storage_object_path)
+          .filter((p): p is string => Boolean(p));
+        const genPaths = genObjects
+          .map((o) => o.storage_object_path)
+          .filter((p): p is string => Boolean(p));
+        if (origPaths.length > 0) {
+          await deletePrivateStorageObjects({
+            bucket: BUCKET_ORIGINALS,
+            paths: origPaths,
+          }).catch(() => undefined);
+        }
+        if (genPaths.length > 0) {
+          await deletePrivateStorageObjects({
+            bucket: BUCKET_GENERATED,
+            paths: genPaths,
+          }).catch(() => undefined);
+        }
+      }
+
+      for (const o of origObjects) {
+        if (o.storage_path && fs.existsSync(o.storage_path)) {
+          fs.unlinkSync(o.storage_path);
+        }
+      }
+      for (const g of genObjects) {
+        if (g.file_path && fs.existsSync(g.file_path)) {
+          fs.unlinkSync(g.file_path);
+        }
+      }
+
+      db.prepare("DELETE FROM users WHERE id = ?").run(user.id);
+
+      if (user.accessToken && isSupabaseConfigured()) {
+        const admin = getSupabaseAdminClient();
+        const { error } = await admin.auth.admin.deleteUser(user.id);
+        if (error) {
+          res.status(500).json({
+            error: `Local data removed, but Supabase Auth deletion failed: ${error.message}`,
+          });
+          return;
+        }
+      }
+
+      res.clearCookie("br_session", { path: "/" });
+      res.json({ deleted: true });
+    }
+  );
 
   app.post("/api/auth/register", (req: Request, res: Response) => {
     const { email, password, display_name } = req.body ?? {};

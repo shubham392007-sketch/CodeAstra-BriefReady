@@ -19,7 +19,17 @@ import type {
   WorkspaceUser,
 } from "@/data/appTypes";
 
+import { supabase } from "@/lib/supabaseClient";
+
 async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const authHeaders: Record<string, string> = {};
+  if (supabase) {
+    const { data } = await supabase.auth.getSession();
+    if (data.session?.access_token) {
+      authHeaders.Authorization = `Bearer ${data.session.access_token}`;
+    }
+  }
+
   const res = await fetch(url, {
     credentials: "include",
     ...init,
@@ -27,6 +37,7 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
       ...(init?.body instanceof FormData
         ? {}
         : { "Content-Type": "application/json" }),
+      ...authHeaders,
       ...(init?.headers ?? {}),
     },
   });
@@ -562,4 +573,23 @@ export function getBriefExportDownloadUrl(
   exportId: string
 ): string {
   return `/api/projects/${encodeURIComponent(projectId)}/brief/exports/${encodeURIComponent(exportId)}/download`;
+}
+
+export async function getSourceSignedUrlApi(
+  projectId: string,
+  sourceId: string
+): Promise<{ signed_url: string; expires_in: number }> {
+  return apiJson(
+    `/api/projects/${encodeURIComponent(projectId)}/sources/${encodeURIComponent(sourceId)}/signed-url`
+  );
+}
+
+export async function deleteFreelancerAccountApi(): Promise<void> {
+  await apiJson("/api/auth/account", {
+    method: "DELETE",
+    body: JSON.stringify({ confirmation: "DELETE" }),
+  });
+  if (supabase) {
+    await supabase.auth.signOut();
+  }
 }

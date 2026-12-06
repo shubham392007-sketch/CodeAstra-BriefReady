@@ -1,0 +1,11 @@
+project_id = "pepwlefcuawgxoxdmlyo"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "storage"]
+max_rows = 1000
+
+[auth]
+enabled = true
+enable_signup = true

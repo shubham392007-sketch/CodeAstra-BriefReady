@@ -15,6 +15,13 @@ import {
   type Phase5BriefSection,
 } from "../briefs/generator.js";
 import { getDb } from "../db.js";
+import {
+  BUCKET_GENERATED,
+  buildGeneratedObjectPath,
+  createPrivateSignedUrl,
+  isSupabaseConfigured,
+  uploadPrivateStorageObject,
+} from "../supabase.js";
 import { assertProjectOwnership } from "./projects.js";
 
 export const briefsRouter = Router({ mergeParams: true });
@@ -446,6 +453,39 @@ briefsRouter.post("/exports", async (req: Request, res: Response) => {
       projectId: project.id,
       format,
     });
+
+    if (req.user?.accessToken && isSupabaseConfigured()) {
+      const db = getDb();
+      const row = db
+        .prepare("SELECT file_path FROM brief_exports WHERE id = ?")
+        .get(exportRecord.id) as { file_path: string } | undefined;
+      if (row && fs.existsSync(row.file_path)) {
+        const mimeMap: Record<ExportFormat, string> = {
+          pdf: "application/pdf",
+          docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          md: "text/markdown",
+          txt: "text/plain",
+        };
+        const objectPath = buildGeneratedObjectPath(
+          req.user.id,
+          project.id,
+          exportRecord.brief_id,
+          `v${exportRecord.version_number}`,
+          exportRecord.filename
+        );
+        await uploadPrivateStorageObject({
+          accessToken: req.user.accessToken,
+          bucket: BUCKET_GENERATED,
+          objectPath,
+          buffer: fs.readFileSync(row.file_path),
+          contentType: mimeMap[format],
+        });
+        db.prepare(
+          "UPDATE brief_exports SET storage_bucket = ?, storage_object_path = ? WHERE id = ?"
+        ).run(BUCKET_GENERATED, objectPath, exportRecord.id);
+      }
+    }
+
     res.status(201).json({ exportRecord });
   } catch (err) {
     res.status(400).json({
@@ -453,6 +493,41 @@ briefsRouter.post("/exports", async (req: Request, res: Response) => {
     });
   }
 });
+
+briefsRouter.get(
+  "/exports/:exportId/signed-url",
+  async (req: Request, res: Response) => {
+    const project = assertProjectOwnership(req.params.id, req.user!.id, res);
+    if (!project) return;
+    const db = getDb();
+    const record = db
+      .prepare(
+        "SELECT storage_bucket, storage_object_path FROM brief_exports WHERE id = ? AND project_id = ?"
+      )
+      .get(req.params.exportId, project.id) as
+      | { storage_bucket?: string | null; storage_object_path?: string | null }
+      | undefined;
+
+    if (!record?.storage_bucket || !record?.storage_object_path) {
+      res.status(404).json({ error: "Private export object not found." });
+      return;
+    }
+
+    try {
+      const signedUrl = await createPrivateSignedUrl({
+        accessToken: req.user?.accessToken,
+        bucket: record.storage_bucket,
+        objectPath: record.storage_object_path,
+        expiresInSeconds: 120,
+      });
+      res.json({ signed_url: signedUrl, expires_in: 120 });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Failed to sign export URL.",
+      });
+    }
+  }
+);
 
 briefsRouter.get(
   "/exports/:exportId/download",

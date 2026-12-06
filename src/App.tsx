@@ -4,6 +4,29 @@ import { MotionConfig } from "framer-motion";
 import { LandingPage } from "@/pages/LandingPage";
 import { CustomCursorProvider } from "@/components/cursor/CustomCursorProvider";
 import { GlobalDotGrid } from "@/components/effects/GlobalDotGrid";
+import { AuthProvider, useAuth } from "@/context/AuthContext";
+
+const AuthPage = lazy(() =>
+  import("@/pages/auth/AuthPage").then((m) => ({ default: m.AuthPage }))
+);
+
+const RequireAuth: React.FC<{ children: React.ReactElement }> = ({
+  children,
+}) => {
+  const { user, loading, configured } = useAuth();
+  if (!configured) return children;
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-cream flex items-center justify-center font-mono text-xs font-bold uppercase text-ink">
+        Restoring BriefReady session...
+      </div>
+    );
+  }
+  if (!user) {
+    return <Navigate to="/login" replace />;
+  }
+  return children;
+};
 
 const AboutPage = lazy(() =>
   import("@/pages/company/AboutPage").then((m) => ({ default: m.AboutPage }))
@@ -147,6 +170,7 @@ const RouteFallback: React.FC = () => (
 export const App: React.FC = () => {
   return (
     <MotionConfig reducedMotion="user">
+      <AuthProvider>
       <BrowserRouter>
         <GlobalDotGrid />
         <CustomCursorProvider>
@@ -177,35 +201,43 @@ export const App: React.FC = () => {
             <Route path="/refund-policy" element={<RefundPolicyPage />} />
             <Route path="/ai-disclaimer" element={<AiDisclaimerPage />} />
 
+            {/* Freelancer Authentication */}
+            <Route path="/login" element={<AuthPage mode="login" />} />
+            <Route path="/signup" element={<AuthPage mode="signup" />} />
+            <Route path="/forgot-password" element={<AuthPage mode="forgot" />} />
+            <Route path="/reset-password" element={<AuthPage mode="reset" />} />
+            <Route path="/verify-email" element={<AuthPage mode="verify" />} />
+
             {/* Phase 1 Core Application */}
             <Route path="/app" element={<Navigate to="/app/dashboard" replace />} />
-            <Route path="/app/dashboard" element={<DashboardPage />} />
-            <Route path="/app/workspace/:id" element={<WorkspacePage />} />
-            <Route path="/app/clarifications/:id" element={<ClarificationsPage />} />
-            <Route path="/app/brief/:id" element={<BriefStudioPage />} />
+            <Route path="/app/dashboard" element={<RequireAuth><DashboardPage /></RequireAuth>} />
+            <Route path="/app/workspace/:id" element={<RequireAuth><WorkspacePage /></RequireAuth>} />
+            <Route path="/app/clarifications/:id" element={<RequireAuth><ClarificationsPage /></RequireAuth>} />
+            <Route path="/app/brief/:id" element={<RequireAuth><BriefStudioPage /></RequireAuth>} />
 
             {/* Phase 2 Project Management & Workspace Control */}
-            <Route path="/app/projects" element={<AllProjectsPage />} />
-            <Route path="/app/projects/:id" element={<ProjectOverviewPage />} />
-            <Route path="/app/history" element={<AnalysisHistoryPage />} />
-            <Route path="/app/exports" element={<ExportCentrePage />} />
-            <Route path="/app/settings" element={<SettingsPage />} />
+            <Route path="/app/projects" element={<RequireAuth><AllProjectsPage /></RequireAuth>} />
+            <Route path="/app/projects/:id" element={<RequireAuth><ProjectOverviewPage /></RequireAuth>} />
+            <Route path="/app/history" element={<RequireAuth><AnalysisHistoryPage /></RequireAuth>} />
+            <Route path="/app/exports" element={<RequireAuth><ExportCentrePage /></RequireAuth>} />
+            <Route path="/app/settings" element={<RequireAuth><SettingsPage /></RequireAuth>} />
 
             {/* Phase 3 Document Studio & Collaboration */}
-            <Route path="/app/documents/:id" element={<DocumentStudioPage />} />
-            <Route path="/app/templates" element={<TemplateGalleryPage />} />
-            <Route path="/app/pdf-editor/:id" element={<PdfEditorPage />} />
+            <Route path="/app/documents/:id" element={<RequireAuth><DocumentStudioPage /></RequireAuth>} />
+            <Route path="/app/templates" element={<RequireAuth><TemplateGalleryPage /></RequireAuth>} />
+            <Route path="/app/pdf-editor/:id" element={<RequireAuth><PdfEditorPage /></RequireAuth>} />
             <Route
               path="/app/documents/:id/versions"
-              element={<DocumentVersionHistoryPage />}
+              element={<RequireAuth><DocumentVersionHistoryPage /></RequireAuth>}
             />
-            <Route path="/app/team" element={<TeamMembersPage />} />
+            <Route path="/app/team" element={<RequireAuth><TeamMembersPage /></RequireAuth>} />
 
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </Suspense>
         </CustomCursorProvider>
       </BrowserRouter>
+      </AuthProvider>
     </MotionConfig>
   );
 };

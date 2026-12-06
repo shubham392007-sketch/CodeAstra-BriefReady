@@ -9,6 +9,14 @@ import {
   deleteSourceFromVectorIndex,
   enqueueSourcePipeline,
 } from "../intelligence/pipeline.js";
+import {
+  BUCKET_ORIGINALS,
+  buildOriginalObjectPath,
+  createPrivateSignedUrl,
+  deletePrivateStorageObjects,
+  isSupabaseConfigured,
+  uploadPrivateStorageObject,
+} from "../supabase.js";
 import { assertProjectOwnership } from "./projects.js";
 
 export const sourcesRouter = Router({ mergeParams: true });
@@ -251,7 +259,7 @@ sourcesRouter.post("/upload", (req: Request, res: Response) => {
   const project = assertProjectOwnership(req.params.id, req.user!.id, res);
   if (!project) return;
 
-  upload.array("files", 10)(req, res, (err) => {
+  upload.array("files", 10)(req, res, async (err) => {
     if (err) {
       res.status(400).json({ error: err.message || "File upload failed." });
       return;
@@ -267,83 +275,137 @@ sourcesRouter.post("/upload", (req: Request, res: Response) => {
     const now = new Date().toISOString();
     const cfg = getProjectMode(project.id);
     const createdJobs: Array<{ sourceId: string; jobId: string }> = [];
+    const uploadedStoragePaths: string[] = [];
+    const useSupabaseStorage =
+      Boolean(req.user?.accessToken) && isSupabaseConfigured();
 
-    db.exec("BEGIN");
     try {
-      for (const file of files) {
-        const ext = path.extname(file.originalname).toLowerCase();
-        const sourceType = classifyFileType(ext) ?? "txt";
-        const sourceId = `src_${crypto.randomUUID().slice(0, 12)}`;
-        const jobId = `job_${crypto.randomUUID().slice(0, 12)}`;
+      const prepared = await Promise.all(
+        files.map(async (file) => {
+          const ext = path.extname(file.originalname).toLowerCase();
+          const sourceType = classifyFileType(ext) ?? "txt";
+          const sourceId = `src_${crypto.randomUUID().slice(0, 12)}`;
+          const jobId = `job_${crypto.randomUUID().slice(0, 12)}`;
+          let storageBucket: string | null = null;
+          let storageObjectPath: string | null = null;
 
-        // Preserve original file intact; for .txt also keep UTF-8 preview snippet without altering original file
-        let rawText: string | null = null;
-        if (sourceType === "txt") {
-          rawText = fs.readFileSync(file.path, "utf8");
-        }
+          if (useSupabaseStorage) {
+            storageBucket = BUCKET_ORIGINALS;
+            storageObjectPath = buildOriginalObjectPath(
+              req.user!.id,
+              project.id,
+              sourceId,
+              file.originalname
+            );
+            await uploadPrivateStorageObject({
+              accessToken: req.user!.accessToken,
+              bucket: BUCKET_ORIGINALS,
+              objectPath: storageObjectPath,
+              buffer: fs.readFileSync(file.path),
+              contentType: file.mimetype || "application/octet-stream",
+            });
+            uploadedStoragePaths.push(storageObjectPath);
+          }
 
-        db.prepare(
-          `INSERT INTO source_documents (
-            id, project_id, owner_id, source_label, original_filename, sender_name,
-            source_type, mime_type, storage_path, raw_text, file_size,
-            processing_status, extraction_status, error_status, processing_mode_used,
-            uploaded_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, 'Queued', 'Queued', NULL, ?, ?, ?)`
-        ).run(
-          sourceId,
-          project.id,
-          req.user!.id,
-          file.originalname,
-          file.originalname,
-          sourceType,
-          file.mimetype || "application/octet-stream",
-          file.path,
-          rawText,
-          file.size,
-          cfg.mode,
-          now,
-          now
-        );
-
-        db.prepare(
-          `INSERT INTO source_extractions (id, source_id, project_id, extracted_text, extraction_method, status, error_message, created_at, updated_at)
-           VALUES (?, ?, ?, NULL, 'queued', 'Queued', NULL, ?, ?)`
-        ).run(
-          `ext_${crypto.randomUUID().slice(0, 12)}`,
-          sourceId,
-          project.id,
-          now,
-          now
-        );
-
-        db.prepare(
-          `INSERT INTO processing_jobs (id, project_id, source_id, processing_mode, provider, model_identifier, status, error_message, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'Queued', NULL, ?, ?)`
-        ).run(
-          jobId,
-          project.id,
-          sourceId,
-          cfg.mode,
-          cfg.provider,
-          cfg.model,
-          now,
-          now
-        );
-
-        createdJobs.push({ sourceId, jobId });
-      }
-
-      db.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").run(
-        now,
-        project.id
+          return {
+            file,
+            sourceType,
+            sourceId,
+            jobId,
+            storageBucket,
+            storageObjectPath,
+          };
+        })
       );
-      db.exec("COMMIT");
-    } catch (dbErr) {
-      db.exec("ROLLBACK");
-      for (const file of files) {
-        if (fs.existsSync(file.path)) fs.unlinkSync(file.path);
+
+      db.exec("BEGIN");
+      try {
+        for (const item of prepared) {
+          const { file, sourceType, sourceId, jobId, storageBucket, storageObjectPath } = item;
+          let rawText: string | null = null;
+          if (sourceType === "txt") {
+            rawText = fs.readFileSync(file.path, "utf8");
+          }
+
+          db.prepare(
+            `INSERT INTO source_documents (
+              id, project_id, owner_id, source_label, original_filename, sender_name,
+              source_type, mime_type, storage_path, storage_bucket, storage_object_path, raw_text, file_size,
+              processing_status, extraction_status, error_status, processing_mode_used,
+              uploaded_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 'Queued', 'Queued', NULL, ?, ?, ?)`
+          ).run(
+            sourceId,
+            project.id,
+            req.user!.id,
+            file.originalname,
+            file.originalname,
+            sourceType,
+            file.mimetype || "application/octet-stream",
+            file.path,
+            storageBucket,
+            storageObjectPath,
+            rawText,
+            file.size,
+            cfg.mode,
+            now,
+            now
+          );
+
+          db.prepare(
+            `INSERT INTO source_extractions (id, source_id, project_id, extracted_text, extraction_method, status, error_message, created_at, updated_at)
+             VALUES (?, ?, ?, NULL, 'queued', 'Queued', NULL, ?, ?)`
+          ).run(
+            `ext_${crypto.randomUUID().slice(0, 12)}`,
+            sourceId,
+            project.id,
+            now,
+            now
+          );
+
+          db.prepare(
+            `INSERT INTO processing_jobs (id, project_id, source_id, processing_mode, provider, model_identifier, status, error_message, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'Queued', NULL, ?, ?)`
+          ).run(
+            jobId,
+            project.id,
+            sourceId,
+            cfg.mode,
+            cfg.provider,
+            cfg.model,
+            now,
+            now
+          );
+
+          createdJobs.push({ sourceId, jobId });
+        }
+        db.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").run(
+          now,
+          project.id
+        );
+        db.exec("COMMIT");
+      } catch (dbErr) {
+        db.exec("ROLLBACK");
+        if (uploadedStoragePaths.length > 0 && req.user?.accessToken) {
+          await deletePrivateStorageObjects({
+            accessToken: req.user.accessToken,
+            bucket: BUCKET_ORIGINALS,
+            paths: uploadedStoragePaths,
+          }).catch(() => undefined);
+        }
+        for (const file of files) {
+          if (fs.existsSync(file.path)) fs.unlinkSync(file.path);
+        }
+        throw dbErr;
       }
-      throw dbErr;
+    } catch (uploadErr) {
+      res.status(400).json({
+        error:
+          uploadErr instanceof Error
+            ? uploadErr.message
+            : "Failed to store uploaded file.",
+      });
+      return;
     }
 
     for (const item of createdJobs) {
@@ -482,6 +544,41 @@ sourcesRouter.get("/:sourceId/details", (req: Request, res: Response) => {
   });
 });
 
+sourcesRouter.get(
+  "/:sourceId/signed-url",
+  async (req: Request, res: Response) => {
+    const project = assertProjectOwnership(req.params.id, req.user!.id, res);
+    if (!project) return;
+    const db = getDb();
+    const row = db
+      .prepare(
+        "SELECT storage_bucket, storage_object_path FROM source_documents WHERE id = ? AND project_id = ?"
+      )
+      .get(req.params.sourceId, project.id) as
+      | { storage_bucket?: string | null; storage_object_path?: string | null }
+      | undefined;
+
+    if (!row || !row.storage_bucket || !row.storage_object_path) {
+      res.status(404).json({ error: "Private storage object not found." });
+      return;
+    }
+
+    try {
+      const signedUrl = await createPrivateSignedUrl({
+        accessToken: req.user?.accessToken,
+        bucket: row.storage_bucket,
+        objectPath: row.storage_object_path,
+        expiresInSeconds: 120,
+      });
+      res.json({ signed_url: signedUrl, expires_in: 120 });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Failed to sign URL.",
+      });
+    }
+  }
+);
+
 sourcesRouter.delete("/:sourceId", async (req: Request, res: Response) => {
   const project = assertProjectOwnership(req.params.id, req.user!.id, res);
   if (!project) return;
@@ -491,7 +588,12 @@ sourcesRouter.delete("/:sourceId", async (req: Request, res: Response) => {
     .prepare(
       "SELECT * FROM source_documents WHERE id = ? AND project_id = ?"
     )
-    .get(req.params.sourceId, project.id) as SourceRow | undefined;
+    .get(req.params.sourceId, project.id) as
+    | (SourceRow & {
+        storage_bucket?: string | null;
+        storage_object_path?: string | null;
+      })
+    | undefined;
 
   if (!row) {
     res.status(404).json({ error: "Source not found." });
@@ -500,6 +602,14 @@ sourcesRouter.delete("/:sourceId", async (req: Request, res: Response) => {
 
   db.prepare("DELETE FROM source_documents WHERE id = ?").run(row.id);
   await deleteSourceFromVectorIndex(project.id, row.id);
+
+  if (row.storage_bucket && row.storage_object_path && req.user?.accessToken) {
+    await deletePrivateStorageObjects({
+      accessToken: req.user.accessToken,
+      bucket: row.storage_bucket,
+      paths: [row.storage_object_path],
+    }).catch(() => undefined);
+  }
 
   if (row.storage_path && fs.existsSync(row.storage_path)) {
     fs.unlinkSync(row.storage_path);
