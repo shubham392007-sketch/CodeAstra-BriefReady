@@ -1,5 +1,8 @@
 import type {
   AnalysisBundle,
+  BriefExportRecord,
+  BriefSection,
+  FullBriefState,
   GlobalAnalysisHistoryRow,
   ProcessingMode,
   ProjectProcessingConfig,
@@ -275,18 +278,50 @@ export async function getLatestAnalysis(
 
 export async function runProjectAnalysisApi(
   projectId: string,
-  confirmReplaceApproved = false
+  confirmReplaceApproved = false,
+  onStatus?: (status: string, jobId: string) => void
 ): Promise<AnalysisBundle> {
-  const data = await apiJson<{ result: AnalysisBundle }>(
-    `/api/projects/${encodeURIComponent(projectId)}/analysis/run`,
-    {
-      method: "POST",
-      body: JSON.stringify({
-        confirm_replace_approved: confirmReplaceApproved,
-      }),
+  const start = await apiJson<{
+    job: { id: string; status: string; error_message?: string | null };
+  }>(`/api/projects/${encodeURIComponent(projectId)}/analysis/run`, {
+    method: "POST",
+    body: JSON.stringify({
+      confirm_replace_approved: confirmReplaceApproved,
+      async: true,
+    }),
+  });
+
+  const jobId = start.job.id;
+  onStatus?.(start.job.status, jobId);
+
+  while (true) {
+    await new Promise((r) => setTimeout(r, 2000));
+    const poll = await apiJson<{
+      job: { id: string; status: string; error_message?: string | null };
+      result: AnalysisBundle | null;
+    }>(
+      `/api/projects/${encodeURIComponent(projectId)}/analysis/jobs/${encodeURIComponent(jobId)}`
+    );
+    onStatus?.(poll.job.status, jobId);
+    if (poll.job.status === "completed" && poll.result) {
+      return poll.result;
     }
+    if (poll.job.status === "failed" || poll.job.status === "cancelled") {
+      throw new Error(
+        poll.job.error_message || `Analysis ${poll.job.status}.`
+      );
+    }
+  }
+}
+
+export async function cancelAnalysisJobApi(
+  projectId: string,
+  jobId: string
+): Promise<void> {
+  await apiJson(
+    `/api/projects/${encodeURIComponent(projectId)}/analysis/jobs/${encodeURIComponent(jobId)}/cancel`,
+    { method: "POST" }
   );
-  return data.result;
 }
 
 export async function updateRequirementApi(
@@ -382,4 +417,149 @@ export async function listGlobalAnalysisHistory(): Promise<
     "/api/analysis/history"
   );
   return data.history;
+}
+
+export async function getFullBriefApi(
+  projectId: string
+): Promise<FullBriefState> {
+  await fetchSessionUser();
+  return apiJson<FullBriefState>(
+    `/api/projects/${encodeURIComponent(projectId)}/brief`
+  );
+}
+
+export async function generateFullBriefApi(
+  projectId: string,
+  preserveManualEdits = true,
+  changeSummary?: string
+): Promise<FullBriefState> {
+  return apiJson<FullBriefState>(
+    `/api/projects/${encodeURIComponent(projectId)}/brief/generate`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        preserve_manual_edits: preserveManualEdits,
+        change_summary: changeSummary,
+      }),
+    }
+  );
+}
+
+export async function regenerateBriefSectionApi(
+  projectId: string,
+  sectionId: string
+): Promise<FullBriefState> {
+  return apiJson<FullBriefState>(
+    `/api/projects/${encodeURIComponent(projectId)}/brief/sections/${encodeURIComponent(sectionId)}/regenerate`,
+    { method: "POST" }
+  );
+}
+
+export async function saveBriefStateApi(
+  projectId: string,
+  payload: {
+    executive_summary?: string;
+    sections?: BriefSection[];
+    autosave?: boolean;
+    create_version?: boolean;
+    change_summary?: string;
+  }
+): Promise<FullBriefState> {
+  return apiJson<FullBriefState>(
+    `/api/projects/${encodeURIComponent(projectId)}/brief`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function saveBriefVersionApi(
+  projectId: string,
+  changeSummary: string
+): Promise<FullBriefState> {
+  return apiJson<FullBriefState>(
+    `/api/projects/${encodeURIComponent(projectId)}/brief/versions`,
+    {
+      method: "POST",
+      body: JSON.stringify({ change_summary: changeSummary }),
+    }
+  );
+}
+
+export async function restoreBriefVersionApi(
+  projectId: string,
+  versionId: string
+): Promise<FullBriefState> {
+  return apiJson<FullBriefState>(
+    `/api/projects/${encodeURIComponent(projectId)}/brief/versions/${encodeURIComponent(versionId)}/restore`,
+    { method: "POST" }
+  );
+}
+
+export async function addChecklistItemApi(
+  projectId: string,
+  payload: {
+    description: string;
+    category?: string;
+    priority?: "high" | "medium" | "low";
+  }
+): Promise<FullBriefState> {
+  return apiJson<FullBriefState>(
+    `/api/projects/${encodeURIComponent(projectId)}/brief/checklist`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function updateChecklistItemApi(
+  projectId: string,
+  itemId: string,
+  payload: {
+    completed?: boolean;
+    description?: string;
+    priority?: "high" | "medium" | "low";
+    category?: string;
+  }
+): Promise<FullBriefState> {
+  return apiJson<FullBriefState>(
+    `/api/projects/${encodeURIComponent(projectId)}/brief/checklist/${encodeURIComponent(itemId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function deleteChecklistItemApi(
+  projectId: string,
+  itemId: string
+): Promise<FullBriefState> {
+  return apiJson<FullBriefState>(
+    `/api/projects/${encodeURIComponent(projectId)}/brief/checklist/${encodeURIComponent(itemId)}`,
+    { method: "DELETE" }
+  );
+}
+
+export async function createBriefExportApi(
+  projectId: string,
+  format: "pdf" | "docx" | "md" | "txt"
+): Promise<BriefExportRecord> {
+  const data = await apiJson<{ exportRecord: BriefExportRecord }>(
+    `/api/projects/${encodeURIComponent(projectId)}/brief/exports`,
+    {
+      method: "POST",
+      body: JSON.stringify({ format }),
+    }
+  );
+  return data.exportRecord;
+}
+
+export function getBriefExportDownloadUrl(
+  projectId: string,
+  exportId: string
+): string {
+  return `/api/projects/${encodeURIComponent(projectId)}/brief/exports/${encodeURIComponent(exportId)}/download`;
 }

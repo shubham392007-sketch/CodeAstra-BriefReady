@@ -242,6 +242,20 @@ export function validateAndGuardAnalysis(
       );
     }
 
+    // Vague-phrase guard: Confirmed requirements whose primary quote contains vague/hedging terms
+    // must be reviewed as unclear unless no hedging exists in the supporting quote.
+    if (status === "confirmed" && verifiedEvidence.length > 0) {
+      const matchedLex = VAGUE_TERMS_LEXICON.find((lex) =>
+        verifiedEvidence.some((ev) => norm(ev.exact_quote).includes(lex.phrase))
+      );
+      if (matchedLex) {
+        status = "unclear";
+        warnings.push(
+          `Supporting quote contains ambiguous phrase "${matchedLex.phrase}"; downgraded from confirmed to unclear.`
+        );
+      }
+    }
+
     validatedReqs.push({
       req_code: `REQ-${String(validatedReqs.length + 1).padStart(2, "0")}`,
       requirement_id: r.requirement_id,
@@ -300,6 +314,110 @@ export function validateAndGuardAnalysis(
     }
   }
 
+  const missingInfo = Array.isArray(raw.missing_information)
+    ? raw.missing_information
+    : [];
+  const conflicts = Array.isArray(raw.conflicts) ? raw.conflicts : [];
+
+  // Ensure detected conflicts & missing_information also appear as actionable requirements/clarifications
+  for (const c of conflicts) {
+    if (!c?.title) continue;
+    const exists = validatedReqs.some(
+      (r) =>
+        r.status === "conflicting" &&
+        (norm(r.title).includes(norm(c.title)) ||
+          norm(c.title).includes(norm(r.title)))
+    );
+    if (!exists && !seenTitles.has(norm(c.title))) {
+      seenTitles.add(norm(c.title));
+      validatedReqs.push({
+        req_code: `REQ-${String(validatedReqs.length + 1).padStart(2, "0")}`,
+        title: c.title.trim(),
+        description: c.explanation || c.title.trim(),
+        category: "Scope Conflict",
+        status: "conflicting",
+        priority: "high",
+        evidence: (c.statements ?? [])
+          .filter((s) => s.statement && combinedSourceNorm.includes(norm(s.statement)))
+          .map((s) => ({
+            evidence_id: s.evidence_id || input.evidenceUnits[0]?.id || "",
+            source_id: s.source_id || input.sources[0]?.id || "",
+            exact_quote: s.statement,
+            location: {},
+          })),
+        ambiguity: c.explanation || null,
+        conflicts: c.statements ?? [],
+        clarification_needed: true,
+        clarification_question:
+          c.suggested_resolution ||
+          `Please resolve the conflict around "${c.title.trim()}".`,
+        rationale: c.explanation || null,
+        validation_warnings: [],
+      });
+    }
+  }
+
+  for (const m of missingInfo) {
+    if (!m?.field) continue;
+    const exists = validatedReqs.some(
+      (r) =>
+        r.status === "missing" &&
+        (norm(r.title).includes(norm(m.field)) ||
+          norm(m.field).includes(norm(r.title)))
+    );
+    if (!exists && !seenTitles.has(norm(m.field))) {
+      seenTitles.add(norm(m.field));
+      validatedReqs.push({
+        req_code: `REQ-${String(validatedReqs.length + 1).padStart(2, "0")}`,
+        title: m.field.trim(),
+        description: m.why_it_matters || `Missing decision: ${m.field.trim()}`,
+        category: m.category || "Missing Information",
+        status: "missing",
+        priority: "medium",
+        evidence: [],
+        ambiguity: m.impact_if_unresolved || null,
+        conflicts: [],
+        clarification_needed: true,
+        clarification_question:
+          m.suggested_clarification ||
+          `Please confirm details for "${m.field.trim()}".`,
+        rationale: m.why_it_matters || null,
+        validation_warnings: [],
+      });
+    }
+  }
+
+  if (
+    validatedReqs.every((r) => r.status === "confirmed") &&
+    vagueTerms.length > 0
+  ) {
+    const firstVague = vagueTerms[0];
+    validatedReqs.push({
+      req_code: `REQ-${String(validatedReqs.length + 1).padStart(2, "0")}`,
+      title: `Clarify "${firstVague.phrase}"`,
+      description: firstVague.why_vague,
+      category: "Ambiguity",
+      status: "unclear",
+      priority: "medium",
+      evidence: firstVague.evidence_id
+        ? [
+            {
+              evidence_id: firstVague.evidence_id,
+              source_id: firstVague.source_id,
+              exact_quote: firstVague.phrase,
+              location: {},
+            },
+          ]
+        : [],
+      ambiguity: firstVague.missing_decision,
+      conflicts: [],
+      clarification_needed: true,
+      clarification_question: firstVague.suggested_clarification,
+      rationale: firstVague.why_vague,
+      validation_warnings: [],
+    });
+  }
+
   return {
     summary:
       typeof raw.summary === "string" && raw.summary.trim()
@@ -307,10 +425,8 @@ export function validateAndGuardAnalysis(
         : "Requirement analysis completed from project sources.",
     requirements: validatedReqs,
     vague_terms: vagueTerms,
-    missing_information: Array.isArray(raw.missing_information)
-      ? raw.missing_information
-      : [],
-    conflicts: Array.isArray(raw.conflicts) ? raw.conflicts : [],
+    missing_information: missingInfo,
+    conflicts,
     open_decisions: Array.isArray(raw.open_decisions) ? raw.open_decisions : [],
     analysis_warnings: analysisWarnings,
   };

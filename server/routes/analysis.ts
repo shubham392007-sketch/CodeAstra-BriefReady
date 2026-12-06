@@ -3,9 +3,13 @@ import { Router, type Request, type Response } from "express";
 import { requireUser } from "../auth.js";
 import { getDb } from "../db.js";
 import {
+  cancelAnalysisJob,
   computeProjectProgressCounts,
+  getActiveAnalysisJob,
+  getAnalysisJob,
   getLatestAnalysisForProject,
   runProjectAnalysis,
+  startProjectAnalysisJob,
 } from "../reasoning/engine.js";
 import { assertProjectOwnership } from "./projects.js";
 
@@ -39,8 +43,24 @@ analysisRouter.post("/run", async (req: Request, res: Response) => {
   const project = assertProjectOwnership(req.params.id, req.user!.id, res);
   if (!project) return;
 
+  const confirmReplace = Boolean(req.body?.confirm_replace_approved);
+  const runAsync =
+    req.body?.async === true || String(req.query.async || "") === "true";
+
+  if (runAsync) {
+    const { job, duplicate } = startProjectAnalysisJob({
+      projectId: project.id,
+      confirmReplaceApproved: confirmReplace,
+    });
+    res.status(duplicate ? 200 : 202).json({ job, duplicate });
+    return;
+  }
+
+  // Disable HTTP socket timeout for long-running local Ollama inference
+  req.setTimeout(0);
+  res.setTimeout(0);
+
   try {
-    const confirmReplace = Boolean(req.body?.confirm_replace_approved);
     const result = await runProjectAnalysis({
       projectId: project.id,
       confirmReplaceApproved: confirmReplace,
@@ -51,6 +71,38 @@ analysisRouter.post("/run", async (req: Request, res: Response) => {
       err instanceof Error ? err.message : "Requirement analysis failed.";
     res.status(400).json({ error: message });
   }
+});
+
+analysisRouter.get("/jobs/active", (req: Request, res: Response) => {
+  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
+  if (!project) return;
+  res.json({ job: getActiveAnalysisJob(project.id) });
+});
+
+analysisRouter.get("/jobs/:jobId", (req: Request, res: Response) => {
+  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
+  if (!project) return;
+  const job = getAnalysisJob(project.id, req.params.jobId) as
+    | { status?: string }
+    | null;
+  if (!job) {
+    res.status(404).json({ error: "Analysis job not found." });
+    return;
+  }
+  const result =
+    job.status === "completed" ? getLatestAnalysisForProject(project.id) : null;
+  res.json({ job, result });
+});
+
+analysisRouter.post("/jobs/:jobId/cancel", (req: Request, res: Response) => {
+  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
+  if (!project) return;
+  const job = cancelAnalysisJob(project.id, req.params.jobId);
+  if (!job) {
+    res.status(404).json({ error: "Analysis job not found." });
+    return;
+  }
+  res.json({ job });
 });
 
 analysisRouter.get(

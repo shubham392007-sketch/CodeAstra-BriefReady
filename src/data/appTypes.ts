@@ -197,17 +197,88 @@ export interface RealClarification {
   client_reply: string | null;
 }
 
+export interface BriefEvidenceItem {
+  evidence_id: string;
+  source_id: string;
+  source_label?: string;
+  exact_quote: string;
+  location: Record<string, unknown>;
+}
+
+export interface BriefSection {
+  section_id: string;
+  key: string;
+  heading: string;
+  content: string;
+  generated_content: string;
+  requirement_refs: string[];
+  evidence_refs: BriefEvidenceItem[];
+  editable: boolean;
+  visible: boolean;
+  is_custom: boolean;
+  manually_edited: boolean;
+  evidence_warning: string | null;
+  status_tag?: string;
+  last_modified: string;
+}
+
 export interface RealBriefDraft {
   id: string;
   analysis_id: string;
   project_id: string;
   executive_summary: string;
-  sections: Array<{
-    heading: string;
-    content: string;
-    status_tag?: string;
-  }>;
+  sections: BriefSection[];
+  current_version_number?: number;
+  last_autosaved_at?: string | null;
+  created_at?: string;
   updated_at: string;
+}
+
+export interface BriefChecklistItem {
+  id: string;
+  brief_id: string;
+  project_id: string;
+  description: string;
+  category: string;
+  priority: "high" | "medium" | "low";
+  related_requirement_id: string | null;
+  related_req_code: string | null;
+  evidence_refs: BriefEvidenceItem[];
+  completed: boolean;
+  is_custom: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BriefVersionRecord {
+  id: string;
+  brief_id: string;
+  project_id: string;
+  version_number: number;
+  executive_summary: string;
+  sections: BriefSection[];
+  checklist: BriefChecklistItem[];
+  created_by: string;
+  change_summary: string;
+  created_at: string;
+}
+
+export interface BriefExportRecord {
+  id: string;
+  brief_id: string;
+  project_id: string;
+  version_number: number;
+  format: "pdf" | "docx" | "md" | "txt";
+  filename: string;
+  byte_size: number;
+  created_at: string;
+}
+
+export interface FullBriefState {
+  brief: RealBriefDraft | null;
+  checklist: BriefChecklistItem[];
+  versions: BriefVersionRecord[];
+  exports: BriefExportRecord[];
 }
 
 export interface AnalysisBundle {

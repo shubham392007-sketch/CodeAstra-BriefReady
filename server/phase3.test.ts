@@ -196,8 +196,9 @@ test("Phase 3 Controlled Test Request with Offline Ollama (qwen3:8b) & Re-Analys
     },
     body: JSON.stringify({}),
   });
-  assert.equal(runRes.status, 201);
-  const runData = (await runRes.json()) as {
+  const runBodyText = await runRes.text();
+  assert.equal(runRes.status, 201, `runRes failed: ${runBodyText}`);
+  const runData = JSON.parse(runBodyText) as {
     result: {
       analysis: {
         version_number: number;
@@ -266,8 +267,9 @@ test("Phase 3 Controlled Test Request with Offline Ollama (qwen3:8b) & Re-Analys
       body: JSON.stringify({}),
     }
   );
-  assert.equal(rerunRes.status, 201);
-  const rerunData = (await rerunRes.json()) as {
+  const rerunBodyText = await rerunRes.text();
+  assert.equal(rerunRes.status, 201, `rerunRes failed: ${rerunBodyText}`);
+  const rerunData = JSON.parse(rerunBodyText) as {
     result: { analysis: { version_number: number; diff: { previous_version: number } | null } };
   };
   assert.equal(rerunData.result.analysis.version_number, 2);
@@ -346,6 +348,245 @@ test("Phase 3 Sarvam Adapter Error Handling & Schema Contract", async () => {
     );
   });
   mockServer.close();
+});
+
+test("Phase 3 Regression: Streaming Ollama, Slow Chunks, Incomplete Stream, Empty/Malformed JSON, Cancellation & Unavailable", async () => {
+  const { OllamaReasoningAdapter } = await import(
+    "./reasoning/ollamaAdapter.js"
+  );
+
+  // 1. Slow multi-chunk NDJSON stream waits until done=true
+  const slowChunksServer = http.createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+    const fullJson = JSON.stringify({
+      summary: "Slow streamed summary",
+      requirements: [],
+      vague_terms: [],
+      missing_information: [],
+      conflicts: [],
+      open_decisions: [],
+    });
+    const part1 = fullJson.slice(0, 20);
+    const part2 = fullJson.slice(20);
+    res.write(
+      JSON.stringify({ message: { content: part1 }, done: false }) + "\n"
+    );
+    setTimeout(() => {
+      res.write(
+        JSON.stringify({ message: { content: part2 }, done: false }) + "\n"
+      );
+      setTimeout(() => {
+        res.end(
+          JSON.stringify({
+            message: { content: "" },
+            done: true,
+            done_reason: "stop",
+            eval_count: 42,
+          }) + "\n"
+        );
+      }, 60);
+    }, 60);
+  });
+  await new Promise<void>((r) => slowChunksServer.listen(0, "127.0.0.1", r));
+  const slowPort = (slowChunksServer.address() as { port: number }).port;
+  const slowAdapter = new OllamaReasoningAdapter(
+    `http://127.0.0.1:${slowPort}`,
+    "qwen3:8b"
+  );
+  let diagDone = false;
+  const slowOut = await slowAdapter.analyze_requirements(
+    {
+      projectId: "p",
+      projectName: "SlowTest",
+      sources: [],
+      evidenceUnits: [],
+      ragPassages: [],
+    },
+    {
+      onDiagnostics: (d) => {
+        diagDone = Boolean(d.done && d.json_parse_ok && d.eval_count === 42);
+      },
+    }
+  );
+  assert.equal(slowOut.summary, "Slow streamed summary");
+  assert.equal(diagDone, true);
+  slowChunksServer.closeAllConnections?.();
+  await new Promise<void>((r) => slowChunksServer.close(() => r()));
+
+  // 2. Partial stream without done=true must fail
+  const partialServer = http.createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+    res.end(
+      JSON.stringify({ message: { content: "{\"summary\":\"hi\"}" }, done: false }) +
+        "\n"
+    );
+  });
+  await new Promise<void>((r) => partialServer.listen(0, "127.0.0.1", r));
+  const partialPort = (partialServer.address() as { port: number }).port;
+  const partialAdapter = new OllamaReasoningAdapter(
+    `http://127.0.0.1:${partialPort}`,
+    "qwen3:8b"
+  );
+  await assert.rejects(
+    () =>
+      partialAdapter.analyze_requirements({
+        projectId: "p",
+        projectName: "Partial",
+        sources: [],
+        evidenceUnits: [],
+        ragPassages: [],
+      }),
+    /done=true|partial/i
+  );
+  partialServer.closeAllConnections?.();
+  await new Promise<void>((r) => partialServer.close(() => r()));
+
+  // 3. Empty / Malformed JSON fails explicitly
+  const badJsonServer = http.createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+    res.end(
+      JSON.stringify({ message: { content: "{bad json" }, done: true }) + "\n"
+    );
+  });
+  await new Promise<void>((r) => badJsonServer.listen(0, "127.0.0.1", r));
+  const badPort = (badJsonServer.address() as { port: number }).port;
+  const badAdapter = new OllamaReasoningAdapter(
+    `http://127.0.0.1:${badPort}`,
+    "qwen3:8b"
+  );
+  await assert.rejects(() =>
+    badAdapter.analyze_requirements({
+      projectId: "p",
+      projectName: "BadJson",
+      sources: [],
+      evidenceUnits: [],
+      ragPassages: [],
+    })
+  );
+  badJsonServer.closeAllConnections?.();
+  await new Promise<void>((r) => badJsonServer.close(() => r()));
+
+  // 4. Explicit cancellation via AbortSignal
+  const hangServer = http.createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+    res.write(JSON.stringify({ message: { content: "{" }, done: false }) + "\n");
+  });
+  await new Promise<void>((r) => hangServer.listen(0, "127.0.0.1", r));
+  const hangPort = (hangServer.address() as { port: number }).port;
+  const hangAdapter = new OllamaReasoningAdapter(
+    `http://127.0.0.1:${hangPort}`,
+    "qwen3:8b"
+  );
+  const ctrl = new AbortController();
+  setTimeout(() => ctrl.abort(), 60);
+  await assert.rejects(
+    () =>
+      hangAdapter.analyze_requirements(
+        {
+          projectId: "p",
+          projectName: "Cancel",
+          sources: [],
+          evidenceUnits: [],
+          ragPassages: [],
+        },
+        { signal: ctrl.signal }
+      ),
+    /cancelled/i
+  );
+  hangServer.closeAllConnections?.();
+  await new Promise<void>((r) => hangServer.close(() => r()));
+
+  // 5. Ollama unavailable (closed port)
+  const deadAdapter = new OllamaReasoningAdapter("http://127.0.0.1:19999", "qwen3:8b");
+  await assert.rejects(() =>
+    deadAdapter.analyze_requirements({
+      projectId: "p",
+      projectName: "Dead",
+      sources: [],
+      evidenceUnits: [],
+      ragPassages: [],
+    })
+  );
+});
+
+test("Phase 3 Regression: Two-Stage Clarification Recovery & No-Unresolved-Items Case", async () => {
+  const { generateValidatedClarifications } = await import(
+    "./reasoning/clarifications.js"
+  );
+  const dummyAdapter = new SarvamReasoningAdapter("dummy");
+
+  // Unresolved requirements with null clarification_question & failing focused pass -> deterministic fallback
+  const stageWithUnresolved = await generateValidatedClarifications({
+    adapter: dummyAdapter,
+    requirements: [
+      {
+        req_code: "REQ-01",
+        title: "Page Count",
+        description: "Conflicting page counts",
+        category: "Scope",
+        status: "conflicting",
+        priority: "high",
+        evidence: [],
+        ambiguity: "5 pages vs 3 pages",
+        conflicts: [
+          { statement: "Maybe 5 pages", evidence_id: "e1", source_id: "s1" },
+          { statement: "probably just 3 pages", evidence_id: "e1", source_id: "s1" },
+        ],
+        clarification_needed: true,
+        clarification_question: null,
+        rationale: null,
+        validation_warnings: [],
+      },
+      {
+        req_code: "REQ-02",
+        title: "Exact Launch Date",
+        description: "Deadline missing",
+        category: "Timeline",
+        status: "missing",
+        priority: "high",
+        evidence: [],
+        ambiguity: null,
+        conflicts: [],
+        clarification_needed: true,
+        clarification_question: null,
+        rationale: null,
+        validation_warnings: [],
+      },
+    ],
+  });
+  assert.equal(stageWithUnresolved.clarifications.length, 2);
+  assert.ok(stageWithUnresolved.clarifications[0].question.includes("Maybe 5 pages"));
+  assert.ok(stageWithUnresolved.clarifications[1].question.includes("Exact Launch Date"));
+
+  // All confirmed -> empty clarification array is valid
+  const stageAllConfirmed = await generateValidatedClarifications({
+    adapter: dummyAdapter,
+    requirements: [
+      {
+        req_code: "REQ-01",
+        title: "Customer Login",
+        description: "Login page",
+        category: "Auth",
+        status: "confirmed",
+        priority: "high",
+        evidence: [
+          {
+            evidence_id: "e1",
+            source_id: "s1",
+            exact_quote: "login page for customers",
+            location: {},
+          },
+        ],
+        ambiguity: null,
+        conflicts: [],
+        clarification_needed: false,
+        clarification_question: null,
+        rationale: null,
+        validation_warnings: [],
+      },
+    ],
+  });
+  assert.equal(stageAllConfirmed.clarifications.length, 0);
 });
 
 test.after(() => {

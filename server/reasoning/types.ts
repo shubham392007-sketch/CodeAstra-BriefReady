@@ -114,10 +114,52 @@ export interface AnalysisContextInput {
   }>;
 }
 
+export type AnalysisJobStatus =
+  | "queued"
+  | "initializing"
+  | "retrieving_evidence"
+  | "analyzing"
+  | "generating_clarifications"
+  | "validating"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface FocusedClarificationInputItem {
+  req_code: string;
+  title: string;
+  status: RequirementStatus;
+  priority: RequirementPriority;
+  ambiguity: string | null;
+  quotes: string[];
+}
+
+export interface FocusedClarificationOutputItem {
+  req_code: string;
+  question: string;
+  reason: string;
+  priority?: RequirementPriority;
+}
+
+export interface GenerationDiagnostics {
+  provider: "sarvam" | "ollama";
+  model: string;
+  request_started_at?: string;
+  first_token_ms?: number | null;
+  total_duration_ms?: number;
+  eval_count?: number | null;
+  done?: boolean;
+  done_reason?: string | null;
+  json_parse_ok?: boolean;
+}
+
 export interface AIReasoningProvider {
   readonly providerName: "sarvam" | "ollama";
   readonly modelIdentifier: string;
-  analyze_requirements(input: AnalysisContextInput): Promise<RawAnalysisPayload>;
+  analyze_requirements(
+    input: AnalysisContextInput,
+    options?: { signal?: AbortSignal; onDiagnostics?: (d: GenerationDiagnostics) => void }
+  ): Promise<RawAnalysisPayload>;
   classify_requirement(
     requirement: RawRequirementItem,
     evidence: AnalysisContextInput["evidenceUnits"]
@@ -130,6 +172,10 @@ export interface AIReasoningProvider {
   generate_clarification_questions(
     requirements: RawRequirementItem[]
   ): Promise<string[]>;
+  generate_clarification_questions_focused?(
+    items: FocusedClarificationInputItem[],
+    options?: { signal?: AbortSignal }
+  ): Promise<FocusedClarificationOutputItem[]>;
   generate_brief_sections(
     summary: string,
     requirements: RawRequirementItem[]

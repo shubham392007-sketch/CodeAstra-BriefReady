@@ -1,5 +1,12 @@
+import http from "node:http";
+import https from "node:https";
 import { DEFAULT_OLLAMA_BASE_URL } from "../providers.js";
-import { ANALYSIS_SYSTEM_PROMPT, buildAnalysisUserPrompt } from "./prompts.js";
+import {
+  ANALYSIS_SYSTEM_PROMPT,
+  FOCUSED_CLARIFICATION_SYSTEM_PROMPT,
+  buildAnalysisUserPrompt,
+  buildFocusedClarificationPrompt,
+} from "./prompts.js";
 import {
   buildStandardBriefSections,
   extractJsonObject,
@@ -9,12 +16,23 @@ import type {
   AnalysisContextInput,
   BriefSectionOutput,
   ConflictItem,
+  FocusedClarificationInputItem,
+  FocusedClarificationOutputItem,
+  GenerationDiagnostics,
   MissingInfoItem,
   RawAnalysisPayload,
   RawRequirementItem,
   RequirementStatus,
   VagueTermItem,
 } from "./types.js";
+
+interface OllamaStreamChunk {
+  message?: { content?: string };
+  done?: boolean;
+  done_reason?: string;
+  eval_count?: number;
+  error?: string;
+}
 
 export class OllamaReasoningAdapter implements AIReasoningProvider {
   readonly providerName = "ollama" as const;
@@ -29,57 +47,242 @@ export class OllamaReasoningAdapter implements AIReasoningProvider {
     this.modelIdentifier = modelIdentifier;
   }
 
+  /**
+   * Streams /api/chat NDJSON until Ollama reports done=true.
+   * Never imposes an arbitrary generation timeout; only TCP connect failure
+   * or an explicit AbortSignal (user cancellation / shutdown) aborts the request.
+   */
   private async chatJson(
     systemPrompt: string,
-    userPrompt: string
+    userPrompt: string,
+    options?: {
+      signal?: AbortSignal;
+      onDiagnostics?: (d: GenerationDiagnostics) => void;
+    }
   ): Promise<Record<string, unknown>> {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 150000);
+    if (options?.signal?.aborted) {
+      throw new Error("Analysis was cancelled.");
+    }
 
-    try {
-      const res = await fetch(`${this.baseUrl}/api/chat`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: this.modelIdentifier,
-          stream: false,
-          think: false,
-          format: "json",
-          options: {
-            temperature: 0.1,
-            num_predict: 1400,
+    const endpoint = new URL(`${this.baseUrl}/api/chat`);
+    const payload = JSON.stringify({
+      model: this.modelIdentifier,
+      stream: true,
+      think: false,
+      format: "json",
+      keep_alive: "10m",
+      options: {
+        temperature: 0.1,
+        num_ctx: 4096,
+      },
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userPrompt },
+      ],
+    });
+
+    const startedMs = Date.now();
+    const requestStartedAt = new Date(startedMs).toISOString();
+    let firstTokenMs: number | null = null;
+    let evalCount: number | null = null;
+    let doneReason: string | null = null;
+    let sawDone = false;
+
+    const rawContent = await new Promise<string>((resolve, reject) => {
+      const transport = endpoint.protocol === "https:" ? https : http;
+      let settled = false;
+
+      const finishErr = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        options?.signal?.removeEventListener("abort", onAbort);
+        reject(err);
+      };
+
+      const finishOk = (text: string) => {
+        if (settled) return;
+        settled = true;
+        options?.signal?.removeEventListener("abort", onAbort);
+        resolve(text);
+      };
+
+      const req = transport.request(
+        {
+          hostname: endpoint.hostname,
+          port: endpoint.port
+            ? Number(endpoint.port)
+            : endpoint.protocol === "https:"
+              ? 443
+              : 80,
+          path: endpoint.pathname + endpoint.search,
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Length": Buffer.byteLength(payload),
           },
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: userPrompt },
-          ],
-        }),
-        signal: controller.signal,
+        },
+        (res) => {
+          // Disable any socket inactivity timeout during long generation
+          res.setTimeout(0);
+
+          if ((res.statusCode ?? 500) >= 400) {
+            const errChunks: Buffer[] = [];
+            res.on("data", (c: Buffer) => errChunks.push(c));
+            res.on("end", () => {
+              const body = Buffer.concat(errChunks).toString("utf8");
+              finishErr(
+                new Error(
+                  `Ollama error HTTP ${res.statusCode} at ${this.baseUrl}: ${body}`
+                )
+              );
+            });
+            return;
+          }
+
+          let lineBuffer = "";
+          const contentParts: string[] = [];
+
+          const processLine = (line: string) => {
+            const trimmed = line.trim();
+            if (!trimmed) return;
+            let chunk: OllamaStreamChunk;
+            try {
+              chunk = JSON.parse(trimmed) as OllamaStreamChunk;
+            } catch {
+              return;
+            }
+            if (chunk.error) {
+              finishErr(new Error(`Ollama stream error: ${chunk.error}`));
+              return;
+            }
+            const piece = chunk.message?.content;
+            if (typeof piece === "string" && piece.length > 0) {
+              if (firstTokenMs === null) {
+                firstTokenMs = Date.now() - startedMs;
+              }
+              contentParts.push(piece);
+            }
+            if (chunk.done) {
+              sawDone = true;
+              evalCount =
+                typeof chunk.eval_count === "number" ? chunk.eval_count : null;
+              doneReason =
+                typeof chunk.done_reason === "string"
+                  ? chunk.done_reason
+                  : null;
+            }
+          };
+
+          res.on("data", (buf: Buffer) => {
+            lineBuffer += buf.toString("utf8");
+            let nlIdx = lineBuffer.indexOf("\n");
+            while (nlIdx !== -1) {
+              const line = lineBuffer.slice(0, nlIdx);
+              lineBuffer = lineBuffer.slice(nlIdx + 1);
+              processLine(line);
+              nlIdx = lineBuffer.indexOf("\n");
+            }
+          });
+
+          res.on("end", () => {
+            if (lineBuffer.trim()) {
+              processLine(lineBuffer);
+            }
+            if (!sawDone) {
+              finishErr(
+                new Error(
+                  "Ollama stream ended before reporting done=true; refusing partial output."
+                )
+              );
+              return;
+            }
+            finishOk(contentParts.join(""));
+          });
+
+          res.on("error", (err) => finishErr(err));
+        }
+      );
+
+      // No generation timeout on the request/socket
+      req.setTimeout(0);
+
+      // Only guard initial TCP connection establishment (15s) if host is unreachable
+      let connected = false;
+      const connectTimer = setTimeout(() => {
+        if (!connected) {
+          req.destroy(
+            new Error(`Timed out connecting to Ollama at ${this.baseUrl}`)
+          );
+        }
+      }, 15000);
+
+      req.on("socket", (socket) => {
+        socket.setTimeout(0);
+        if (socket.connecting) {
+          socket.once("connect", () => {
+            connected = true;
+            clearTimeout(connectTimer);
+          });
+        } else {
+          connected = true;
+          clearTimeout(connectTimer);
+        }
       });
 
-      if (!res.ok) {
-        const txt = await res.text().catch(() => "");
-        throw new Error(
-          `Ollama error HTTP ${res.status} at ${this.baseUrl}: ${txt}`
-        );
-      }
-
-      const data = (await res.json()) as {
-        message?: { content?: string };
+      const onAbort = () => {
+        clearTimeout(connectTimer);
+        req.destroy(new Error("Analysis was cancelled."));
+        finishErr(new Error("Analysis was cancelled."));
       };
-      const content = data.message?.content || "";
-      return extractJsonObject(content);
+      options?.signal?.addEventListener("abort", onAbort, { once: true });
+
+      req.on("error", (err) => {
+        clearTimeout(connectTimer);
+        finishErr(
+          err instanceof Error
+            ? err
+            : new Error(`Ollama connection failed: ${String(err)}`)
+        );
+      });
+
+      req.write(payload);
+      req.end();
+    });
+
+    const totalDurationMs = Date.now() - startedMs;
+    let parsed: Record<string, unknown>;
+    let jsonParseOk = false;
+    try {
+      parsed = extractJsonObject(rawContent);
+      jsonParseOk = true;
     } finally {
-      clearTimeout(timeout);
+      options?.onDiagnostics?.({
+        provider: "ollama",
+        model: this.modelIdentifier,
+        request_started_at: requestStartedAt,
+        first_token_ms: firstTokenMs,
+        total_duration_ms: totalDurationMs,
+        eval_count: evalCount,
+        done: sawDone,
+        done_reason: doneReason,
+        json_parse_ok: jsonParseOk,
+      });
     }
+
+    return parsed;
   }
 
   async analyze_requirements(
-    input: AnalysisContextInput
+    input: AnalysisContextInput,
+    options?: {
+      signal?: AbortSignal;
+      onDiagnostics?: (d: GenerationDiagnostics) => void;
+    }
   ): Promise<RawAnalysisPayload> {
     const raw = await this.chatJson(
       ANALYSIS_SYSTEM_PROMPT,
-      buildAnalysisUserPrompt(input)
+      buildAnalysisUserPrompt(input),
+      options
     );
     return raw as unknown as RawAnalysisPayload;
   }
@@ -113,6 +316,36 @@ export class OllamaReasoningAdapter implements AIReasoningProvider {
     return requirements
       .filter((r) => r.status !== "confirmed" && r.clarification_question)
       .map((r) => r.clarification_question as string);
+  }
+
+  async generate_clarification_questions_focused(
+    items: FocusedClarificationInputItem[],
+    options?: { signal?: AbortSignal }
+  ): Promise<FocusedClarificationOutputItem[]> {
+    if (items.length === 0) return [];
+    const raw = await this.chatJson(
+      FOCUSED_CLARIFICATION_SYSTEM_PROMPT,
+      buildFocusedClarificationPrompt(items),
+      { signal: options?.signal }
+    );
+    const arr = Array.isArray(raw.clarifications) ? raw.clarifications : [];
+    return arr
+      .filter(
+        (c): c is FocusedClarificationOutputItem =>
+          Boolean(c) &&
+          typeof (c as FocusedClarificationOutputItem).req_code === "string" &&
+          typeof (c as FocusedClarificationOutputItem).question === "string" &&
+          (c as FocusedClarificationOutputItem).question.trim().length > 0
+      )
+      .map((c) => ({
+        req_code: c.req_code.trim(),
+        question: c.question.trim(),
+        reason:
+          typeof c.reason === "string" && c.reason.trim()
+            ? c.reason.trim()
+            : "Clarification needed to finalize scope.",
+        priority: c.priority,
+      }));
   }
 
   async generate_brief_sections(

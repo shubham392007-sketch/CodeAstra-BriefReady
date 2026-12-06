@@ -3,13 +3,194 @@ import { decryptSecret } from "../crypto.js";
 import { getDb } from "../db.js";
 import { searchProjectEvidence } from "../intelligence/rag.js";
 import { DEFAULT_OLLAMA_BASE_URL } from "../providers.js";
+import { generateOrUpdateProjectBrief } from "../briefs/generator.js";
+import {
+  generateValidatedClarifications,
+  type PreviousClarificationSnapshot,
+} from "./clarifications.js";
 import { OllamaReasoningAdapter } from "./ollamaAdapter.js";
 import {
   SarvamReasoningAdapter,
   buildStandardBriefSections,
 } from "./sarvamAdapter.js";
-import type { AIReasoningProvider, AnalysisContextInput } from "./types.js";
+import type {
+  AIReasoningProvider,
+  AnalysisContextInput,
+  AnalysisJobStatus,
+  GenerationDiagnostics,
+} from "./types.js";
 import { validateAndGuardAnalysis } from "./validator.js";
+
+const activeJobAbortControllers = new Map<string, AbortController>();
+
+function updateJobRow(
+  jobId: string | undefined,
+  fields: {
+    status?: AnalysisJobStatus;
+    analysis_id?: string | null;
+    error_message?: string | null;
+    diagnostics?: Record<string, unknown>;
+    started_at?: string;
+    completed_at?: string;
+  }
+) {
+  if (!jobId) return;
+  const db = getDb();
+  const now = new Date().toISOString();
+  const sets: string[] = ["updated_at = ?"];
+  const vals: Array<string | null> = [now];
+  if (fields.status !== undefined) {
+    sets.push("status = ?");
+    vals.push(fields.status);
+  }
+  if (fields.analysis_id !== undefined) {
+    sets.push("analysis_id = ?");
+    vals.push(fields.analysis_id);
+  }
+  if (fields.error_message !== undefined) {
+    sets.push("error_message = ?");
+    vals.push(fields.error_message);
+  }
+  if (fields.diagnostics !== undefined) {
+    sets.push("diagnostics_json = ?");
+    vals.push(JSON.stringify(fields.diagnostics));
+  }
+  if (fields.started_at !== undefined) {
+    sets.push("started_at = ?");
+    vals.push(fields.started_at);
+  }
+  if (fields.completed_at !== undefined) {
+    sets.push("completed_at = ?");
+    vals.push(fields.completed_at);
+  }
+  vals.push(jobId);
+  db.prepare(`UPDATE analysis_jobs SET ${sets.join(", ")} WHERE id = ?`).run(
+    ...vals
+  );
+}
+
+export function getAnalysisJob(projectId: string, jobId: string) {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT * FROM analysis_jobs WHERE id = ? AND project_id = ?")
+    .get(jobId, projectId) as Record<string, unknown> | undefined;
+  if (!row) return null;
+  return {
+    ...row,
+    confirm_replace_approved: Boolean(row.confirm_replace_approved),
+    diagnostics: row.diagnostics_json
+      ? JSON.parse(String(row.diagnostics_json))
+      : null,
+  };
+}
+
+export function getActiveAnalysisJob(projectId: string) {
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT * FROM analysis_jobs
+       WHERE project_id = ?
+         AND status IN ('queued','initializing','retrieving_evidence','analyzing','generating_clarifications','validating')
+       ORDER BY created_at DESC LIMIT 1`
+    )
+    .get(projectId) as Record<string, unknown> | undefined;
+  if (!row) return null;
+  return {
+    ...row,
+    confirm_replace_approved: Boolean(row.confirm_replace_approved),
+    diagnostics: row.diagnostics_json
+      ? JSON.parse(String(row.diagnostics_json))
+      : null,
+  };
+}
+
+export function cancelAnalysisJob(projectId: string, jobId: string) {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT * FROM analysis_jobs WHERE id = ? AND project_id = ?")
+    .get(jobId, projectId) as { id: string; status: string } | undefined;
+  if (!row) return null;
+
+  const ctrl = activeJobAbortControllers.get(jobId);
+  if (ctrl) {
+    ctrl.abort();
+    activeJobAbortControllers.delete(jobId);
+  }
+
+  if (
+    !["completed", "failed", "cancelled"].includes(row.status)
+  ) {
+    updateJobRow(jobId, {
+      status: "cancelled",
+      error_message: "Cancelled by user.",
+      completed_at: new Date().toISOString(),
+    });
+  }
+  return getAnalysisJob(projectId, jobId);
+}
+
+export function startProjectAnalysisJob(params: {
+  projectId: string;
+  confirmReplaceApproved?: boolean;
+}) {
+  const { projectId, confirmReplaceApproved = false } = params;
+  const db = getDb();
+
+  const existingActive = getActiveAnalysisJob(projectId);
+  if (existingActive) {
+    return { job: existingActive, duplicate: true };
+  }
+
+  const cfg = db
+    .prepare("SELECT * FROM project_processing_config WHERE project_id = ?")
+    .get(projectId) as
+    | { processing_mode: string; model_identifier: string }
+    | undefined;
+
+  const jobId = `job_${crypto.randomUUID().slice(0, 12)}`;
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO analysis_jobs (
+      id, project_id, analysis_id, provider, model_identifier, status,
+      confirm_replace_approved, error_message, diagnostics_json,
+      started_at, completed_at, created_at, updated_at
+    ) VALUES (?, ?, NULL, ?, ?, 'queued', ?, NULL, NULL, NULL, NULL, ?, ?)`
+  ).run(
+    jobId,
+    projectId,
+    cfg?.processing_mode === "online" ? "sarvam" : "ollama",
+    cfg?.model_identifier || "qwen3:8b",
+    confirmReplaceApproved ? 1 : 0,
+    now,
+    now
+  );
+
+  const ctrl = new AbortController();
+  activeJobAbortControllers.set(jobId, ctrl);
+
+  void (async () => {
+    try {
+      await runProjectAnalysis({
+        projectId,
+        confirmReplaceApproved,
+        jobId,
+        signal: ctrl.signal,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Analysis failed.";
+      const isCancelled = ctrl.signal.aborted || msg.toLowerCase().includes("cancelled");
+      updateJobRow(jobId, {
+        status: isCancelled ? "cancelled" : "failed",
+        error_message: msg,
+        completed_at: new Date().toISOString(),
+      });
+    } finally {
+      activeJobAbortControllers.delete(jobId);
+    }
+  })();
+
+  return { job: getAnalysisJob(projectId, jobId), duplicate: false };
+}
 
 export interface AnalysisDiff {
   previous_version: number;
@@ -23,9 +204,13 @@ export interface AnalysisDiff {
 export async function runProjectAnalysis(params: {
   projectId: string;
   confirmReplaceApproved?: boolean;
+  jobId?: string;
+  signal?: AbortSignal;
 }) {
-  const { projectId, confirmReplaceApproved = false } = params;
+  const { projectId, confirmReplaceApproved = false, jobId, signal } = params;
   const db = getDb();
+  const startedAt = new Date().toISOString();
+  updateJobRow(jobId, { status: "initializing", started_at: startedAt });
 
   const project = db
     .prepare("SELECT * FROM projects WHERE id = ?")
@@ -100,11 +285,16 @@ export async function runProjectAnalysis(params: {
     >,
   }));
 
+  updateJobRow(jobId, { status: "retrieving_evidence" });
   const ragOut = await searchProjectEvidence({
     projectId,
     query: `${project.name} requirements timeline budget features`,
     topK: 8,
   });
+
+  if (signal?.aborted) {
+    throw new Error("Analysis was cancelled.");
+  }
 
   const prevAnalysis = db
     .prepare(
@@ -121,10 +311,23 @@ export async function runProjectAnalysis(params: {
         id: string;
         req_code: string;
         title: string;
+        description: string;
         status: "confirmed" | "unclear" | "missing" | "conflicting";
+        priority: "high" | "medium" | "low";
+        freelancer_note: string | null;
         user_approved: number;
         manually_edited: number;
+        reviewed: number;
+        rejected: number;
       }>)
+    : [];
+
+  const prevClarifications: PreviousClarificationSnapshot[] = prevAnalysis
+    ? (db
+        .prepare(
+          "SELECT title, question, status, client_reply FROM clarifications WHERE analysis_id = ?"
+        )
+        .all(prevAnalysis.id) as PreviousClarificationSnapshot[])
     : [];
 
   let adapter: AIReasoningProvider;
@@ -174,8 +377,30 @@ export async function runProjectAnalysis(params: {
       })),
   };
 
-  const rawPayload = await adapter.analyze_requirements(input);
+  let genDiagnostics: GenerationDiagnostics | null = null;
+  updateJobRow(jobId, { status: "analyzing" });
+  const rawPayload = await adapter.analyze_requirements(input, {
+    signal,
+    onDiagnostics: (d) => {
+      genDiagnostics = d;
+    },
+  });
+
+  if (signal?.aborted) {
+    throw new Error("Analysis was cancelled.");
+  }
+
+  updateJobRow(jobId, { status: "validating" });
   const validated = validateAndGuardAnalysis(rawPayload, input);
+
+  updateJobRow(jobId, { status: "generating_clarifications" });
+  const clarStage = await generateValidatedClarifications({
+    requirements: validated.requirements,
+    adapter,
+    previousClarifications: prevClarifications,
+    signal,
+  });
+
   const briefSections = await adapter.generate_brief_sections(
     validated.summary,
     validated.requirements
@@ -257,7 +482,7 @@ export async function runProjectAnalysis(params: {
         clarification_needed, clarification_question, validation_warnings_json,
         user_approved, manually_edited, reviewed, rejected, original_llm_json,
         freelancer_note, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, NULL, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
 
     const insertClar = db.prepare(
@@ -265,11 +490,17 @@ export async function runProjectAnalysis(params: {
         id, analysis_id, project_id, requirement_id, req_code, title,
         req_status, priority, question, rationale, reason_for_asking, source_quote, status,
         client_reply, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', NULL, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
+
+    const prevByTitleMap = new Map(
+      prevReqs.map((r) => [r.title.toLowerCase(), r] as const)
+    );
+    const reqIdByCode = new Map<string, string>();
 
     for (const req of validated.requirements) {
       const reqId = `req_${crypto.randomUUID().slice(0, 12)}`;
+      reqIdByCode.set(req.req_code, reqId);
       const originalLlmSnapshot = JSON.stringify({
         title: req.title,
         description: req.description,
@@ -280,73 +511,60 @@ export async function runProjectAnalysis(params: {
         ambiguity: req.ambiguity ?? null,
       });
 
+      const prevMatch = prevByTitleMap.get(req.title.toLowerCase());
+      const preservePrev =
+        Boolean(prevMatch) &&
+        Boolean(prevMatch!.manually_edited || prevMatch!.user_approved) &&
+        !confirmReplaceApproved;
+
       insertReq.run(
         reqId,
         analysisId,
         project.id,
         req.req_code,
-        req.title,
-        req.description,
+        preservePrev ? prevMatch!.title : req.title,
+        preservePrev ? prevMatch!.description : req.description,
         req.category,
-        req.status,
-        req.priority,
+        preservePrev ? prevMatch!.status : req.status,
+        preservePrev ? prevMatch!.priority : req.priority,
         JSON.stringify(req.evidence),
         req.ambiguity ? JSON.stringify(req.ambiguity) : null,
         JSON.stringify(req.conflicts),
         req.clarification_needed ? 1 : 0,
         req.clarification_question ?? null,
         JSON.stringify(req.validation_warnings),
+        preservePrev ? prevMatch!.user_approved : 0,
+        preservePrev ? prevMatch!.manually_edited : 0,
+        preservePrev ? prevMatch!.reviewed : 0,
+        preservePrev ? prevMatch!.rejected : 0,
         originalLlmSnapshot,
+        preservePrev ? prevMatch!.freelancer_note : null,
         now,
         now
       );
-
-      if (req.status !== "confirmed") {
-        const reason =
-          req.ambiguity ||
-          req.rationale ||
-          (req.status === "missing"
-            ? "Important decision not stated in sources."
-            : req.status === "conflicting"
-              ? "Contradictory statements found across project sources."
-              : "Ambiguous wording requires client confirmation.");
-
-        insertClar.run(
-          `clr_${crypto.randomUUID().slice(0, 12)}`,
-          analysisId,
-          project.id,
-          reqId,
-          req.req_code,
-          req.title,
-          req.status,
-          req.priority,
-          req.clarification_question ||
-            `Please clarify "${req.title}" before finalizing scope.`,
-          reason,
-          reason,
-          req.evidence[0]?.exact_quote ?? null,
-          now,
-          now
-        );
-      }
     }
 
-    db.prepare(
-      `INSERT INTO brief_drafts (id, analysis_id, project_id, executive_summary, sections_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      `brf_${crypto.randomUUID().slice(0, 12)}`,
-      analysisId,
-      project.id,
-      validated.summary,
-      JSON.stringify(
-        briefSections.length > 0
-          ? briefSections
-          : buildStandardBriefSections(validated.summary, validated.requirements)
-      ),
-      now,
-      now
-    );
+    for (const clar of clarStage.clarifications) {
+      const linkedReqId = reqIdByCode.get(clar.req_code) ?? null;
+      insertClar.run(
+        `clr_${crypto.randomUUID().slice(0, 12)}`,
+        analysisId,
+        project.id,
+        linkedReqId,
+        clar.req_code,
+        clar.title,
+        clar.req_status,
+        clar.priority,
+        clar.question,
+        clar.reason,
+        clar.reason,
+        clar.source_quote,
+        clar.status,
+        clar.client_reply,
+        now,
+        now
+      );
+    }
 
     const hasUnclear = validated.requirements.some(
       (r) => r.status !== "confirmed"
@@ -360,6 +578,38 @@ export async function runProjectAnalysis(params: {
     db.exec("ROLLBACK");
     throw err;
   }
+
+  generateOrUpdateProjectBrief({
+    projectId: project.id,
+    createdBy: "BriefReady Analysis",
+    changeSummary: `Generated evidence-backed brief from Analysis v${versionNumber}.`,
+    preserveManualEdits: true,
+  });
+
+  const diagnosticsSummary = {
+    analysis_id: analysisId,
+    job_id: jobId ?? null,
+    project_id: project.id,
+    provider: adapter.providerName,
+    model: adapter.modelIdentifier,
+    ...(genDiagnostics ?? {}),
+    requirement_count: validated.requirements.length,
+    unresolved_count: validated.requirements.filter(
+      (r) => r.status !== "confirmed"
+    ).length,
+    clarification_count_before: clarStage.countBeforeValidation,
+    clarification_count_after: clarStage.countAfterValidation,
+    recovery_attempts: clarStage.recoveryAttempts,
+    final_status: "completed",
+  };
+  console.info("[BriefReady:Analysis]", JSON.stringify(diagnosticsSummary));
+
+  updateJobRow(jobId, {
+    status: "completed",
+    analysis_id: analysisId,
+    diagnostics: diagnosticsSummary,
+    completed_at: new Date().toISOString(),
+  });
 
   return getLatestAnalysisForProject(project.id);
 }

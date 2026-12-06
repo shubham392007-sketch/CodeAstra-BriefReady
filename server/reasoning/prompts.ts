@@ -11,7 +11,7 @@ STRICT RULES:
 3. Mark ambiguous, subjective, or underspecified statements (e.g., "modern", "quickly", "soon", "launch before the festival", "content will be sorted later", "user-friendly", "simple") as "unclear", never "confirmed".
 4. When two or more statements contradict each other (e.g., "5 pages" vs "3 pages", or conflicting dates/features across sources), mark them as "conflicting" (do NOT collapse conflicts into "unclear") and include BOTH statements with their evidence_id and source_id.
 5. For "missing" requirements (important decisions not stated in the sources, such as exact launch date, content ownership/assets, budget, hosting), keep "evidence" as an empty array [] — NEVER fabricate a quotation.
-6. Return ONLY valid JSON matching the exact schema below.
+6. Return ONLY valid minified single-line JSON (no pretty-printing, no indentation, no newlines) matching the exact schema below. Keep descriptions, rationales, and explanations concise (1 sentence each).
 
 JSON SCHEMA:
 {
@@ -140,4 +140,39 @@ RETRIEVED RAG PASSAGES:
 ${ragText}
 
 Analyze all sources together now and output the strict JSON object.`;
+}
+
+
+export const FOCUSED_CLARIFICATION_SYSTEM_PROMPT = `You are BriefReady's Clarification Question Generator.
+
+Given a list of unresolved requirements (unclear, missing, or conflicting) and their exact source quotations, generate ONE short, neutral, specific question for each unresolved item that asks the client for the exact missing decision.
+
+RULES:
+1. Do NOT invent answers, dates, budgets, or features.
+2. Do NOT generate generic filler questions.
+3. For conflicts, present both conflicting options neutrally and ask which one to follow.
+4. For missing items, ask specifically for the missing decision.
+5. For unclear items, reference the exact ambiguous phrase and ask for concrete criteria.
+6. Return ONLY minified JSON:
+{"clarifications":[{"req_code":"REQ-01","question":"string","reason":"string","priority":"high|medium|low"}]}`;
+
+export function buildFocusedClarificationPrompt(
+  items: Array<{
+    req_code: string;
+    title: string;
+    status: string;
+    priority: string;
+    ambiguity: string | null;
+    quotes: string[];
+  }>
+): string {
+  const lines = items.map(
+    (item) =>
+      `- ${item.req_code} [${item.status.toUpperCase()} | ${item.priority}] ${item.title}` +
+      (item.ambiguity ? `\n  Issue: ${item.ambiguity}` : "") +
+      (item.quotes.length > 0
+        ? `\n  Quotes: ${item.quotes.map((q) => `"${q}"`).join(" ; ")}`
+        : "\n  Quotes: None (not stated in sources)")
+  );
+  return `Generate focused client clarification questions for these unresolved items:\n\n${lines.join("\n\n")}`;
 }

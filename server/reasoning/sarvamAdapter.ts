@@ -1,9 +1,17 @@
-import { ANALYSIS_SYSTEM_PROMPT, buildAnalysisUserPrompt } from "./prompts.js";
+import {
+  ANALYSIS_SYSTEM_PROMPT,
+  FOCUSED_CLARIFICATION_SYSTEM_PROMPT,
+  buildAnalysisUserPrompt,
+  buildFocusedClarificationPrompt,
+} from "./prompts.js";
 import type {
   AIReasoningProvider,
   AnalysisContextInput,
   BriefSectionOutput,
   ConflictItem,
+  FocusedClarificationInputItem,
+  FocusedClarificationOutputItem,
+  GenerationDiagnostics,
   MissingInfoItem,
   RawAnalysisPayload,
   RawRequirementItem,
@@ -82,12 +90,25 @@ export class SarvamReasoningAdapter implements AIReasoningProvider {
   }
 
   async analyze_requirements(
-    input: AnalysisContextInput
+    input: AnalysisContextInput,
+    options?: {
+      signal?: AbortSignal;
+      onDiagnostics?: (d: GenerationDiagnostics) => void;
+    }
   ): Promise<RawAnalysisPayload> {
+    const startedMs = Date.now();
     const raw = await this.chatJson(
       ANALYSIS_SYSTEM_PROMPT,
       buildAnalysisUserPrompt(input)
     );
+    options?.onDiagnostics?.({
+      provider: "sarvam",
+      model: this.modelIdentifier,
+      request_started_at: new Date(startedMs).toISOString(),
+      total_duration_ms: Date.now() - startedMs,
+      done: true,
+      json_parse_ok: true,
+    });
     return raw as unknown as RawAnalysisPayload;
   }
 
@@ -120,6 +141,34 @@ export class SarvamReasoningAdapter implements AIReasoningProvider {
     return requirements
       .filter((r) => r.status !== "confirmed" && r.clarification_question)
       .map((r) => r.clarification_question as string);
+  }
+
+  async generate_clarification_questions_focused(
+    items: FocusedClarificationInputItem[]
+  ): Promise<FocusedClarificationOutputItem[]> {
+    if (items.length === 0) return [];
+    const raw = await this.chatJson(
+      FOCUSED_CLARIFICATION_SYSTEM_PROMPT,
+      buildFocusedClarificationPrompt(items)
+    );
+    const arr = Array.isArray(raw.clarifications) ? raw.clarifications : [];
+    return arr
+      .filter(
+        (c): c is FocusedClarificationOutputItem =>
+          Boolean(c) &&
+          typeof (c as FocusedClarificationOutputItem).req_code === "string" &&
+          typeof (c as FocusedClarificationOutputItem).question === "string" &&
+          (c as FocusedClarificationOutputItem).question.trim().length > 0
+      )
+      .map((c) => ({
+        req_code: c.req_code.trim(),
+        question: c.question.trim(),
+        reason:
+          typeof c.reason === "string" && c.reason.trim()
+            ? c.reason.trim()
+            : "Clarification needed to finalize scope.",
+        priority: c.priority,
+      }));
   }
 
   async generate_brief_sections(

@@ -48,11 +48,11 @@ test(
   { timeout: 180000 },
   async () => {
     // 1. Sign up and create an Offline project
-    const signupRes = await fetch(`${baseUrl}/api/auth/signup`, {
+    const signupRes = await fetch(`${baseUrl}/api/auth/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        name: "Phase 4 Tester",
+        display_name: "Phase 4 Tester",
         email: "phase4@briefready.local",
         password: "Password123!",
       }),
@@ -82,7 +82,7 @@ test(
 
     // 2. Add a pasted client message source
     const pasteRes = await fetch(
-      `${baseUrl}/api/projects/${project.id}/sources/paste`,
+      `${baseUrl}/api/projects/${project.id}/sources/message`,
       {
         method: "POST",
         headers: {
@@ -91,7 +91,7 @@ test(
         },
         body: JSON.stringify({
           source_label: "Client WhatsApp Brief",
-          raw_text:
+          content:
             "Patients need an online booking calendar with email reminders. Payment method and exact launch deadline are TBD. The admin portal should also export monthly CSV invoices.",
         }),
       }
@@ -108,40 +108,43 @@ test(
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
+        body: JSON.stringify({}),
       }
     );
-    assert.equal(runRes.status, 200);
-    const runData = (await runRes.json()) as {
-      analysis: { id: string; status: string };
-      requirements: Array<{
-        id: string;
-        req_code: string;
-        title: string;
-        description: string;
-        status: string;
-        priority: string;
-        evidence: Array<{ source_id: string; exact_quote: string }>;
-        original_llm: { title: string; status: string } | null;
-      }>;
-      clarifications: Array<{
-        id: string;
-        requirement_id: string | null;
-        status: string;
-        question: string;
-      }>;
-      progress_counts: {
-        total_requirements: number;
-        confirmed: number;
-        unclear: number;
-        missing: number;
-        conflicting: number;
-        reviewed: number;
-        open_clarifications: number;
-        addressed_clarifications: number;
+    assert.equal(runRes.status, 201);
+    const { result: runData } = (await runRes.json()) as {
+      result: {
+        analysis: { id: string; version_number: number };
+        requirements: Array<{
+          id: string;
+          req_code: string;
+          title: string;
+          description: string;
+          status: string;
+          priority: string;
+          evidence: Array<{ source_id: string; exact_quote: string }>;
+          original_llm: { title: string; status: string } | null;
+        }>;
+        clarifications: Array<{
+          id: string;
+          requirement_id: string | null;
+          status: string;
+          question: string;
+        }>;
+        progress_counts: {
+          total_requirements: number;
+          confirmed: number;
+          unclear: number;
+          missing: number;
+          conflicting: number;
+          reviewed: number;
+          open_clarifications: number;
+          addressed_clarifications: number;
+        };
       };
     };
 
-    assert.equal(runData.analysis.status, "completed");
+    assert.equal(runData.analysis.version_number, 1);
     assert.ok(runData.requirements.length >= 1, "Expected >= 1 requirement");
     assert.equal(
       runData.progress_counts.total_requirements,
@@ -359,13 +362,15 @@ test(
       projects: Array<{ name: string; progress_counts: { total_requirements: number } }>;
     };
     const latestJson = (await latestRes.json()) as {
-      requirements: Array<{ id: string; title: string; rejected: boolean }>;
-      progress_counts: { total_requirements: number };
+      result: {
+        requirements: Array<{ id: string; title: string; rejected: boolean }>;
+        progress_counts: { total_requirements: number };
+      };
     };
 
     assert.equal(
       projJson.project.progress_counts.total_requirements,
-      latestJson.progress_counts.total_requirements
+      latestJson.result.progress_counts.total_requirements
     );
     assert.equal(listJson.projects.length, 1);
     assert.equal(listJson.projects[0].name, "Clinic Booking Portal");
@@ -373,7 +378,7 @@ test(
     assert.ok(!serializedAll.includes("Bakery Website"));
     assert.ok(!serializedAll.includes("Riya's Artisan Bakehouse"));
     assert.ok(!serializedAll.includes("Aarav Mehta"));
-    const persistedTarget = latestJson.requirements.find(
+    const persistedTarget = latestJson.result.requirements.find(
       (r) => r.id === targetReq.id
     );
     assert.equal(persistedTarget?.title, editedTitle);

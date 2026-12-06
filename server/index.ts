@@ -10,6 +10,7 @@ import {
 } from "./auth.js";
 import { getDb } from "./db.js";
 import { analysisRouter, globalHistoryRouter } from "./routes/analysis.js";
+import { briefsRouter } from "./routes/briefs.js";
 import { projectsRouter } from "./routes/projects.js";
 import { ragRouter } from "./routes/rag.js";
 import { sourcesRouter } from "./routes/sources.js";
@@ -18,6 +19,68 @@ export function createApp() {
   getDb();
 
   const app = express();
+  app.disable("x-powered-by");
+
+  // Security headers & CORS / Origin verification
+  app.use((req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+
+    const origin = req.headers.origin;
+    if (origin) {
+      const allowed =
+        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
+        (process.env.BRIEFREADY_ALLOWED_ORIGIN &&
+          origin === process.env.BRIEFREADY_ALLOWED_ORIGIN);
+      if (allowed) {
+        res.setHeader("Access-Control-Allow-Origin", origin);
+        res.setHeader("Access-Control-Allow-Credentials", "true");
+        res.setHeader(
+          "Access-Control-Allow-Methods",
+          "GET,POST,PUT,PATCH,DELETE,OPTIONS"
+        );
+        res.setHeader(
+          "Access-Control-Allow-Headers",
+          "Content-Type,Authorization"
+        );
+      } else if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
+        res.status(403).json({ error: "Cross-origin request blocked." });
+        return;
+      }
+    }
+
+    if (req.method === "OPTIONS") {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  // Sliding-window rate limiter (auth + general API)
+  const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+  app.use("/api", (req, res, next) => {
+    const isAuth = req.path.startsWith("/auth/");
+    const limit = isAuth ? 40 : 600;
+    const windowMs = 60_000;
+    const key = `${req.ip || "local"}:${isAuth ? "auth" : "api"}`;
+    const now = Date.now();
+    const bucket = rateBuckets.get(key);
+    if (!bucket || now >= bucket.resetAt) {
+      rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+    } else {
+      bucket.count += 1;
+      if (bucket.count > limit) {
+        res.status(429).json({
+          error: "Too many requests. Please wait a moment and try again.",
+        });
+        return;
+      }
+    }
+    next();
+  });
+
   app.use(express.json({ limit: "2mb" }));
   app.use(cookieParser());
 
@@ -126,7 +189,24 @@ export function createApp() {
   app.use("/api/projects/:id/sources", sourcesRouter);
   app.use("/api/projects/:id/rag", ragRouter);
   app.use("/api/projects/:id/analysis", analysisRouter);
+  app.use("/api/projects/:id/brief", briefsRouter);
   app.use("/api/analysis/history", globalHistoryRouter);
+
+  // Global safe error handler (never leaks stack traces or secrets)
+  app.use(
+    (
+      err: unknown,
+      _req: Request,
+      res: Response,
+      _next: express.NextFunction
+    ) => {
+      const msg =
+        err instanceof Error ? err.message : "Unexpected internal server error.";
+      console.error("[BriefReady:Error]", msg);
+      if (res.headersSent) return;
+      res.status(500).json({ error: "Internal server error." });
+    }
+  );
 
   return app;
 }
