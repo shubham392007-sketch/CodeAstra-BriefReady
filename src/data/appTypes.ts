@@ -179,22 +179,68 @@ export interface RequirementRevision {
   created_at: string;
 }
 
+export type ClarificationWorkflowStatus =
+  | "open"
+  | "ready_to_send"
+  | "sent"
+  | "response_received"
+  | "resolved"
+  | "closed_without_answer";
+
+export type FreelancerReviewStatus =
+  | "not_reviewed"
+  | "reviewed"
+  | "addressed"
+  | "deferred";
+
+export interface ClientResponseProposal {
+  summary: string;
+  confirms: string[];
+  changes: string[];
+  still_unresolved: string[];
+  contradictions: string[];
+  suggested_status: "confirmed" | "unclear" | "missing" | "conflicting";
+  suggested_title: string;
+  suggested_description: string;
+  resolves_clarification: boolean;
+}
+
+export interface ClarificationRevision {
+  id: string;
+  action: string;
+  changed_fields: string[];
+  previous_values: Record<string, unknown>;
+  new_values: Record<string, unknown>;
+  changed_by: string;
+  created_at: string;
+}
+
 export interface RealClarification {
   id: string;
   analysis_id: string;
   project_id: string;
-  requirement_id: string;
+  requirement_id: string | null;
   req_code: string;
   title: string;
   req_status: "confirmed" | "unclear" | "missing" | "conflicting";
   priority: "high" | "medium" | "low";
   question: string;
   user_edited_question: string | null;
+  sent_question_snapshot?: string | null;
   rationale: string | null;
   reason_for_asking: string | null;
   source_quote: string | null;
   status: "open" | "resolved";
+  workflow_status?: ClarificationWorkflowStatus;
+  freelancer_review_status?: FreelancerReviewStatus;
   client_reply: string | null;
+  response_recorded_at?: string | null;
+  response_recorded_by?: string | null;
+  resolved_at?: string | null;
+  resolved_by?: string | null;
+  proposed_update?: ClientResponseProposal | null;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface BriefEvidenceItem {

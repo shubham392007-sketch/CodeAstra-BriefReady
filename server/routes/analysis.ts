@@ -11,6 +11,7 @@ import {
   runProjectAnalysis,
   startProjectAnalysisJob,
 } from "../reasoning/engine.js";
+import { resolveReasoningAdapter } from "../reasoning/router.js";
 import { assertProjectOwnership } from "./projects.js";
 
 export const analysisRouter = Router({ mergeParams: true });
@@ -383,6 +384,70 @@ analysisRouter.patch("/requirements/:reqId", (req: Request, res: Response) => {
   });
 });
 
+function formatClarRow(row: Record<string, unknown>) {
+  return {
+    ...row,
+    workflow_status:
+      row.workflow_status ||
+      (row.status === "resolved" ? "resolved" : "open"),
+    freelancer_review_status:
+      row.freelancer_review_status ||
+      (row.status === "resolved" ? "addressed" : "not_reviewed"),
+    proposed_update: row.proposed_update_json
+      ? JSON.parse(String(row.proposed_update_json))
+      : null,
+  };
+}
+
+analysisRouter.get(
+  "/clarifications/:clarId/revisions",
+  (req: Request, res: Response) => {
+    const project = assertProjectOwnership(req.params.id, req.user!.id, res);
+    if (!project) return;
+    const db = getDb();
+    const clar = db
+      .prepare(
+        "SELECT question, sent_question_snapshot FROM clarifications WHERE id = ? AND project_id = ?"
+      )
+      .get(req.params.clarId, project.id) as
+      | { question: string; sent_question_snapshot: string | null }
+      | undefined;
+
+    if (!clar) {
+      res.status(404).json({ error: "Clarification not found." });
+      return;
+    }
+
+    const revisions = db
+      .prepare(
+        "SELECT * FROM clarification_revisions WHERE clarification_id = ? ORDER BY created_at DESC"
+      )
+      .all(req.params.clarId) as Array<{
+      id: string;
+      action: string;
+      changed_fields_json: string;
+      previous_values_json: string;
+      new_values_json: string;
+      changed_by: string;
+      created_at: string;
+    }>;
+
+    res.json({
+      original_question: clar.question,
+      sent_question_snapshot: clar.sent_question_snapshot,
+      revisions: revisions.map((r) => ({
+        id: r.id,
+        action: r.action,
+        changed_fields: JSON.parse(r.changed_fields_json),
+        previous_values: JSON.parse(r.previous_values_json),
+        new_values: JSON.parse(r.new_values_json),
+        changed_by: r.changed_by,
+        created_at: r.created_at,
+      })),
+    });
+  }
+);
+
 analysisRouter.patch(
   "/clarifications/:clarId",
   (req: Request, res: Response) => {
@@ -401,49 +466,466 @@ analysisRouter.patch(
       return;
     }
 
-    const { status, priority, question, user_edited_question, client_reply } =
-      req.body ?? {};
+    const {
+      status,
+      workflow_status,
+      freelancer_review_status,
+      priority,
+      user_edited_question,
+      client_reply,
+      record_response,
+    } = req.body ?? {};
     const now = new Date().toISOString();
+    const actor = req.user!.displayName || req.user!.email;
 
-    const mappedStatus =
-      status === "addressed" || status === "resolved"
+    if (
+      typeof user_edited_question === "string" &&
+      user_edited_question.trim().length === 0
+    ) {
+      res
+        .status(400)
+        .json({ error: "Clarification question cannot be empty." });
+      return;
+    }
+
+    const validWorkflows = new Set([
+      "open",
+      "ready_to_send",
+      "sent",
+      "response_received",
+      "resolved",
+      "closed_without_answer",
+    ]);
+    const validReviews = new Set([
+      "not_reviewed",
+      "reviewed",
+      "addressed",
+      "deferred",
+    ]);
+
+    const curWorkflow = String(
+      existing.workflow_status ||
+        (existing.status === "resolved" ? "resolved" : "open")
+    );
+    let nextWorkflow = curWorkflow;
+    if (typeof workflow_status === "string" && validWorkflows.has(workflow_status)) {
+      nextWorkflow = workflow_status;
+    } else if (status === "resolved" || status === "addressed") {
+      nextWorkflow = "resolved";
+    } else if (status === "open") {
+      nextWorkflow = "open";
+    }
+
+    if (record_response === true) {
+      if (typeof client_reply !== "string" || !client_reply.trim()) {
+        res.status(400).json({
+          error: "Enter the actual client response before recording it.",
+        });
+        return;
+      }
+      nextWorkflow = "response_received";
+    }
+
+    const nextLegacyStatus =
+      nextWorkflow === "resolved" || nextWorkflow === "closed_without_answer"
         ? "resolved"
-        : status === "open"
-          ? "open"
-          : null;
+        : "open";
+
+    const nextReviewStatus =
+      typeof freelancer_review_status === "string" &&
+      validReviews.has(freelancer_review_status)
+        ? freelancer_review_status
+        : String(existing.freelancer_review_status || "not_reviewed");
 
     const nextPriority =
       priority === "high" || priority === "medium" || priority === "low"
         ? priority
-        : null;
+        : String(existing.priority);
 
-    db.prepare(
-      `UPDATE clarifications
-       SET status = COALESCE(?, status),
-           priority = COALESCE(?, priority),
-           question = COALESCE(?, question),
-           user_edited_question = COALESCE(?, user_edited_question),
-           client_reply = COALESCE(?, client_reply),
-           updated_at = ?
-       WHERE id = ?`
-    ).run(
-      mappedStatus,
-      nextPriority,
-      typeof question === "string" && question.trim() ? question.trim() : null,
+    const nextEditedQuestion =
       typeof user_edited_question === "string"
         ? user_edited_question.trim()
-        : null,
-      typeof client_reply === "string" ? client_reply : null,
-      now,
-      req.params.clarId
+        : (existing.user_edited_question as string | null);
+
+    const nextClientReply =
+      typeof client_reply === "string"
+        ? client_reply
+        : (existing.client_reply as string | null);
+
+    const currentActiveQuestion =
+      nextEditedQuestion || String(existing.question);
+    const nextSentSnapshot =
+      nextWorkflow === "sent" && !existing.sent_question_snapshot
+        ? currentActiveQuestion
+        : (existing.sent_question_snapshot as string | null);
+
+    const nextResponseRecordedAt =
+      record_response === true
+        ? now
+        : (existing.response_recorded_at as string | null);
+    const nextResponseRecordedBy =
+      record_response === true
+        ? actor
+        : (existing.response_recorded_by as string | null);
+
+    const isResolving =
+      nextWorkflow === "resolved" || nextWorkflow === "closed_without_answer";
+    const nextResolvedAt = isResolving
+      ? (existing.resolved_at as string | null) || now
+      : null;
+    const nextResolvedBy = isResolving
+      ? (existing.resolved_by as string | null) || actor
+      : null;
+
+    const changedFields: string[] = [];
+    const prevVals: Record<string, unknown> = {};
+    const newVals: Record<string, unknown> = {};
+    const track = (f: string, o: unknown, n: unknown) => {
+      if (o !== n) {
+        changedFields.push(f);
+        prevVals[f] = o;
+        newVals[f] = n;
+      }
+    };
+    track("workflow_status", curWorkflow, nextWorkflow);
+    track(
+      "freelancer_review_status",
+      existing.freelancer_review_status || "not_reviewed",
+      nextReviewStatus
     );
+    track("priority", existing.priority, nextPriority);
+    track(
+      "user_edited_question",
+      existing.user_edited_question ?? null,
+      nextEditedQuestion ?? null
+    );
+    track("client_reply", existing.client_reply ?? null, nextClientReply ?? null);
+
+    db.exec("BEGIN");
+    try {
+      db.prepare(
+        `UPDATE clarifications
+         SET status = ?,
+             workflow_status = ?,
+             freelancer_review_status = ?,
+             priority = ?,
+             user_edited_question = ?,
+             sent_question_snapshot = ?,
+             client_reply = ?,
+             response_recorded_at = ?,
+             response_recorded_by = ?,
+             resolved_at = ?,
+             resolved_by = ?,
+             updated_by = ?,
+             updated_at = ?
+         WHERE id = ?`
+      ).run(
+        nextLegacyStatus,
+        nextWorkflow,
+        nextReviewStatus,
+        nextPriority,
+        nextEditedQuestion,
+        nextSentSnapshot,
+        nextClientReply,
+        nextResponseRecordedAt,
+        nextResponseRecordedBy,
+        nextResolvedAt,
+        nextResolvedBy,
+        actor,
+        now,
+        req.params.clarId
+      );
+
+      if (changedFields.length > 0) {
+        const actionLabel =
+          record_response === true
+            ? "record_client_response"
+            : nextWorkflow === "open" &&
+                (curWorkflow === "resolved" ||
+                  curWorkflow === "closed_without_answer")
+              ? "reopen"
+              : isResolving
+                ? nextWorkflow
+                : "edit";
+        db.prepare(
+          `INSERT INTO clarification_revisions (
+            id, clarification_id, project_id, action, changed_fields_json,
+            previous_values_json, new_values_json, changed_by, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).run(
+          `crev_${crypto.randomUUID().slice(0, 12)}`,
+          req.params.clarId,
+          project.id,
+          actionLabel,
+          JSON.stringify(changedFields),
+          JSON.stringify(prevVals),
+          JSON.stringify(newVals),
+          actor,
+          now
+        );
+      }
+
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
 
     const updated = db
       .prepare("SELECT * FROM clarifications WHERE id = ?")
-      .get(req.params.clarId);
+      .get(req.params.clarId) as Record<string, unknown>;
 
     res.json({
-      clarification: updated,
+      clarification: formatClarRow(updated),
+      progress_counts: computeProjectProgressCounts(project.id),
+    });
+  }
+);
+
+analysisRouter.post(
+  "/clarifications/:clarId/analyze-response",
+  async (req: Request, res: Response) => {
+    const project = assertProjectOwnership(req.params.id, req.user!.id, res);
+    if (!project) return;
+
+    const db = getDb();
+    const clar = db
+      .prepare("SELECT * FROM clarifications WHERE id = ? AND project_id = ?")
+      .get(req.params.clarId, project.id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!clar) {
+      res.status(404).json({ error: "Clarification not found." });
+      return;
+    }
+
+    const replyText = String(clar.client_reply || "").trim();
+    if (!replyText) {
+      res.status(400).json({
+        error: "Record an actual client response before running response analysis.",
+      });
+      return;
+    }
+
+    const linkedReq = clar.requirement_id
+      ? (db
+          .prepare("SELECT * FROM requirements WHERE id = ? AND project_id = ?")
+          .get(String(clar.requirement_id), project.id) as
+          | {
+              id: string;
+              title: string;
+              description: string;
+              status: "confirmed" | "unclear" | "missing" | "conflicting";
+            }
+          | undefined)
+      : undefined;
+
+    try {
+      const adapter = resolveReasoningAdapter(project.id);
+      if (typeof adapter.analyze_client_response !== "function") {
+        res.status(400).json({
+          error: "Active AI provider does not support response analysis.",
+        });
+        return;
+      }
+
+      const proposal = await adapter.analyze_client_response({
+        requirementTitle: linkedReq?.title || String(clar.title),
+        requirementDescription:
+          linkedReq?.description || String(clar.reason_for_asking || ""),
+        requirementStatus: linkedReq?.status || "unclear",
+        questionAsked: String(
+          clar.sent_question_snapshot ||
+            clar.user_edited_question ||
+            clar.question
+        ),
+        clientReply: replyText,
+      });
+
+      const now = new Date().toISOString();
+      db.prepare(
+        "UPDATE clarifications SET proposed_update_json = ?, updated_at = ? WHERE id = ?"
+      ).run(JSON.stringify(proposal), now, clar.id);
+
+      const updated = db
+        .prepare("SELECT * FROM clarifications WHERE id = ?")
+        .get(clar.id) as Record<string, unknown>;
+
+      res.json({
+        proposal,
+        clarification: formatClarRow(updated),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error ? err.message : "Response analysis failed.",
+      });
+    }
+  }
+);
+
+analysisRouter.post(
+  "/clarifications/:clarId/apply-proposal",
+  (req: Request, res: Response) => {
+    const project = assertProjectOwnership(req.params.id, req.user!.id, res);
+    if (!project) return;
+
+    const db = getDb();
+    const clar = db
+      .prepare("SELECT * FROM clarifications WHERE id = ? AND project_id = ?")
+      .get(req.params.clarId, project.id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!clar) {
+      res.status(404).json({ error: "Clarification not found." });
+      return;
+    }
+
+    const replyText = String(clar.client_reply || "").trim();
+    if (!replyText) {
+      res.status(400).json({
+        error: "Cannot apply client response without a recorded client reply.",
+      });
+      return;
+    }
+
+    const {
+      title,
+      description,
+      status,
+      resolve_clarification = true,
+    } = req.body ?? {};
+    const now = new Date().toISOString();
+    const actor = req.user!.displayName || req.user!.email;
+
+    let updatedReq: Record<string, unknown> | null = null;
+
+    db.exec("BEGIN");
+    try {
+      if (clar.requirement_id) {
+        const reqRow = db
+          .prepare("SELECT * FROM requirements WHERE id = ? AND project_id = ?")
+          .get(String(clar.requirement_id), project.id) as
+          | Record<string, unknown>
+          | undefined;
+
+        if (reqRow) {
+          const validStatuses = new Set([
+            "confirmed",
+            "unclear",
+            "missing",
+            "conflicting",
+          ]);
+          const nextTitle =
+            typeof title === "string" && title.trim()
+              ? title.trim()
+              : String(reqRow.title);
+          const nextDesc =
+            typeof description === "string" && description.trim()
+              ? description.trim()
+              : String(reqRow.description);
+          const nextStatus =
+            typeof status === "string" && validStatuses.has(status)
+              ? status
+              : String(reqRow.status);
+
+          const curEvidence = JSON.parse(
+            String(reqRow.evidence_json || "[]")
+          ) as Array<Record<string, unknown>>;
+          const replyEvId = `ev_reply_${clar.id}`;
+          if (!curEvidence.some((e) => e.evidence_id === replyEvId)) {
+            curEvidence.push({
+              evidence_id: replyEvId,
+              source_id: String(clar.id),
+              exact_quote: replyText,
+              location: { source_type: "client_clarification_reply" },
+            });
+          }
+
+          db.prepare(
+            `UPDATE requirements
+             SET title = ?, description = ?, status = ?, evidence_json = ?,
+                 manually_edited = 1, updated_at = ?
+             WHERE id = ?`
+          ).run(
+            nextTitle,
+            nextDesc,
+            nextStatus,
+            JSON.stringify(curEvidence),
+            now,
+            reqRow.id
+          );
+
+          db.prepare(
+            `INSERT INTO requirement_revisions (
+              id, requirement_id, project_id, changed_fields_json,
+              previous_values_json, new_values_json, changed_by, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(
+            `rev_${crypto.randomUUID().slice(0, 12)}`,
+            reqRow.id,
+            project.id,
+            JSON.stringify(["title", "description", "status", "evidence"]),
+            JSON.stringify({
+              title: reqRow.title,
+              description: reqRow.description,
+              status: reqRow.status,
+            }),
+            JSON.stringify({
+              title: nextTitle,
+              description: nextDesc,
+              status: nextStatus,
+              client_reply_attached: true,
+            }),
+            actor,
+            now
+          );
+
+          updatedReq = db
+            .prepare("SELECT * FROM requirements WHERE id = ?")
+            .get(reqRow.id) as Record<string, unknown>;
+        }
+      }
+
+      if (resolve_clarification) {
+        db.prepare(
+          `UPDATE clarifications
+           SET status = 'resolved', workflow_status = 'resolved',
+               freelancer_review_status = 'addressed',
+               resolved_at = ?, resolved_by = ?, updated_by = ?, updated_at = ?
+           WHERE id = ?`
+        ).run(now, actor, actor, now, clar.id);
+
+        db.prepare(
+          `INSERT INTO clarification_revisions (
+            id, clarification_id, project_id, action, changed_fields_json,
+            previous_values_json, new_values_json, changed_by, created_at
+          ) VALUES (?, ?, ?, 'apply_proposal_and_resolve', ?, ?, ?, ?, ?)`
+        ).run(
+          `crev_${crypto.randomUUID().slice(0, 12)}`,
+          clar.id,
+          project.id,
+          JSON.stringify(["workflow_status", "requirement_updated"]),
+          JSON.stringify({ workflow_status: clar.workflow_status }),
+          JSON.stringify({ workflow_status: "resolved" }),
+          actor,
+          now
+        );
+      }
+
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+
+    const updatedClar = db
+      .prepare("SELECT * FROM clarifications WHERE id = ?")
+      .get(clar.id) as Record<string, unknown>;
+
+    res.json({
+      clarification: formatClarRow(updatedClar),
+      requirement: updatedReq,
       progress_counts: computeProjectProgressCounts(project.id),
     });
   }

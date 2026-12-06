@@ -153,6 +153,18 @@ export interface GenerationDiagnostics {
   json_parse_ok?: boolean;
 }
 
+export interface ClientResponseProposal {
+  summary: string;
+  confirms: string[];
+  changes: string[];
+  still_unresolved: string[];
+  contradictions: string[];
+  suggested_status: RequirementStatus;
+  suggested_title: string;
+  suggested_description: string;
+  resolves_clarification: boolean;
+}
+
 export interface AIReasoningProvider {
   readonly providerName: "sarvam" | "ollama";
   readonly modelIdentifier: string;
@@ -180,4 +192,11 @@ export interface AIReasoningProvider {
     summary: string,
     requirements: RawRequirementItem[]
   ): Promise<BriefSectionOutput[]>;
+  analyze_client_response?(params: {
+    requirementTitle: string;
+    requirementDescription: string;
+    requirementStatus: RequirementStatus;
+    questionAsked: string;
+    clientReply: string;
+  }): Promise<ClientResponseProposal>;
 }

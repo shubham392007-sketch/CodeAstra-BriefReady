@@ -194,6 +194,41 @@ export class SarvamReasoningAdapter implements AIReasoningProvider {
   ): Promise<BriefSectionOutput[]> {
     return buildStandardBriefSections(summary, requirements);
   }
+
+  async analyze_client_response(params: {
+    requirementTitle: string;
+    requirementDescription: string;
+    requirementStatus: RequirementStatus;
+    questionAsked: string;
+    clientReply: string;
+  }) {
+    const raw = await this.chatJson(
+      `You are BriefReady's Client Response Analyzer. Analyze ONLY what the client's recorded reply explicitly states. Never invent missing details. Return ONLY minified JSON matching:
+{"summary":"string","confirms":["string"],"changes":["string"],"still_unresolved":["string"],"contradictions":["string"],"suggested_status":"confirmed|unclear|missing|conflicting","suggested_title":"string","suggested_description":"string","resolves_clarification":true}`,
+      `Requirement: ${params.requirementTitle} (${params.requirementStatus})\nCurrent description: ${params.requirementDescription}\nQuestion asked: ${params.questionAsked}\nRecorded client reply: ${params.clientReply}`
+    );
+    return {
+      summary: String(raw.summary || "Analyzed client response."),
+      confirms: Array.isArray(raw.confirms) ? raw.confirms.map(String) : [],
+      changes: Array.isArray(raw.changes) ? raw.changes.map(String) : [],
+      still_unresolved: Array.isArray(raw.still_unresolved)
+        ? raw.still_unresolved.map(String)
+        : [],
+      contradictions: Array.isArray(raw.contradictions)
+        ? raw.contradictions.map(String)
+        : [],
+      suggested_status: (["confirmed", "unclear", "missing", "conflicting"].includes(
+        String(raw.suggested_status)
+      )
+        ? String(raw.suggested_status)
+        : params.requirementStatus) as RequirementStatus,
+      suggested_title: String(raw.suggested_title || params.requirementTitle),
+      suggested_description: String(
+        raw.suggested_description || params.requirementDescription
+      ),
+      resolves_clarification: Boolean(raw.resolves_clarification),
+    };
+  }
 }
 
 export function buildStandardBriefSections(

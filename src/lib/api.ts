@@ -409,10 +409,23 @@ export async function updateClarificationApi(
   clarId: string,
   payload: {
     status?: "open" | "addressed" | "resolved";
+    workflow_status?:
+      | "open"
+      | "ready_to_send"
+      | "sent"
+      | "response_received"
+      | "resolved"
+      | "closed_without_answer";
+    freelancer_review_status?:
+      | "not_reviewed"
+      | "reviewed"
+      | "addressed"
+      | "deferred";
     priority?: "high" | "medium" | "low";
     question?: string;
     user_edited_question?: string;
     client_reply?: string;
+    record_response?: boolean;
   }
 ): Promise<{
   clarification: RealClarification;
@@ -424,6 +437,61 @@ export async function updateClarificationApi(
     )}/analysis/clarifications/${encodeURIComponent(clarId)}`,
     {
       method: "PATCH",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function getClarificationRevisionsApi(
+  projectId: string,
+  clarId: string
+): Promise<{
+  original_question: string;
+  sent_question_snapshot: string | null;
+  revisions: import("@/data/appTypes").ClarificationRevision[];
+}> {
+  return apiJson(
+    `/api/projects/${encodeURIComponent(
+      projectId
+    )}/analysis/clarifications/${encodeURIComponent(clarId)}/revisions`
+  );
+}
+
+export async function analyzeClarificationResponseApi(
+  projectId: string,
+  clarId: string
+): Promise<{
+  proposal: import("@/data/appTypes").ClientResponseProposal;
+  clarification: RealClarification;
+}> {
+  return apiJson(
+    `/api/projects/${encodeURIComponent(
+      projectId
+    )}/analysis/clarifications/${encodeURIComponent(clarId)}/analyze-response`,
+    { method: "POST" }
+  );
+}
+
+export async function applyClarificationProposalApi(
+  projectId: string,
+  clarId: string,
+  payload: {
+    title?: string;
+    description?: string;
+    status?: "confirmed" | "unclear" | "missing" | "conflicting";
+    resolve_clarification?: boolean;
+  }
+): Promise<{
+  clarification: RealClarification;
+  requirement: RealRequirement | null;
+  progress_counts: ProjectProgressCounts;
+}> {
+  return apiJson(
+    `/api/projects/${encodeURIComponent(
+      projectId
+    )}/analysis/clarifications/${encodeURIComponent(clarId)}/apply-proposal`,
+    {
+      method: "POST",
       body: JSON.stringify(payload),
     }
   );

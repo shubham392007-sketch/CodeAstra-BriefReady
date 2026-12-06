@@ -665,8 +665,15 @@ export function computeProjectProgressCounts(
 
   const activeReqs = reqs.filter((r) => !r.rejected);
   const clars = db
-    .prepare("SELECT status FROM clarifications WHERE analysis_id = ?")
-    .all(latest.id) as Array<{ status: string }>;
+    .prepare(
+      "SELECT status, workflow_status FROM clarifications WHERE analysis_id = ?"
+    )
+    .all(latest.id) as Array<{ status: string; workflow_status?: string }>;
+
+  const isClosedClar = (c: { status: string; workflow_status?: string }) => {
+    const wf = c.workflow_status || c.status;
+    return wf === "resolved" || wf === "closed_without_answer";
+  };
 
   return {
     total_requirements: activeReqs.length,
@@ -675,8 +682,8 @@ export function computeProjectProgressCounts(
     missing: activeReqs.filter((r) => r.status === "missing").length,
     conflicting: activeReqs.filter((r) => r.status === "conflicting").length,
     reviewed: activeReqs.filter((r) => Boolean(r.reviewed)).length,
-    open_clarifications: clars.filter((c) => c.status === "open").length,
-    addressed_clarifications: clars.filter((c) => c.status !== "open").length,
+    open_clarifications: clars.filter((c) => !isClosedClar(c)).length,
+    addressed_clarifications: clars.filter((c) => isClosedClar(c)).length,
   };
 }
 
@@ -758,7 +765,16 @@ export function getLatestAnalysisForProject(projectId: string) {
         ? JSON.parse(String(r.original_llm_json))
         : null,
     })),
-    clarifications,
+    clarifications: clarifications.map((c) => ({
+      ...c,
+      workflow_status: c.workflow_status || (c.status === "resolved" ? "resolved" : "open"),
+      freelancer_review_status:
+        c.freelancer_review_status ||
+        (c.status === "resolved" ? "addressed" : "not_reviewed"),
+      proposed_update: c.proposed_update_json
+        ? JSON.parse(String(c.proposed_update_json))
+        : null,
+    })),
     brief: brief
       ? {
           ...brief,

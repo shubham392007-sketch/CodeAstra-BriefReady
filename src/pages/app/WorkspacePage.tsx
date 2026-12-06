@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import {
   AlertTriangle,
@@ -116,6 +116,13 @@ export const WorkspacePage: React.FC = () => {
   const [editNote, setEditNote] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [confirmReject, setConfirmReject] = useState(false);
+  const [rejectReason, setRejectReason] = useState("");
+  const [externalOpenSourceId, setExternalOpenSourceId] = useState<string | null>(
+    null
+  );
+  const sourceViewerRef = useRef<HTMLDivElement | null>(null);
 
   const [revisionsModal, setRevisionsModal] = useState<{
     open: boolean;
@@ -270,13 +277,33 @@ export const WorkspacePage: React.FC = () => {
     requirements[0] ??
     null;
 
+  const isInspectorDirty = Boolean(
+    selectedReq &&
+      (editTitle !== selectedReq.title ||
+        editDesc !== selectedReq.description ||
+        editNote !== (selectedReq.freelancer_note ?? ""))
+  );
+
   useEffect(() => {
     if (selectedReq) {
       setEditTitle(selectedReq.title);
       setEditDesc(selectedReq.description);
       setEditNote(selectedReq.freelancer_note ?? "");
+      setConfirmReject(false);
+      setRejectReason("");
+      setSaveError(null);
     }
   }, [selectedReq?.id]);
+
+  useEffect(() => {
+    if (!isInspectorDirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [isInspectorDirty]);
 
   const handleRunAnalysis = async () => {
     if (!project) return;
@@ -329,6 +356,7 @@ export const WorkspacePage: React.FC = () => {
     if (!project || !selectedReq) return;
     setSavingEdit(true);
     setSaveFeedback(null);
+    setSaveError(null);
     try {
       const res = await updateRequirementApi(project.id, selectedReq.id, patch);
       setAnalysisBundle((prev) =>
@@ -345,6 +373,10 @@ export const WorkspacePage: React.FC = () => {
       );
       setSaveFeedback(feedbackMsg);
       window.setTimeout(() => setSaveFeedback(null), 1800);
+    } catch (err) {
+      setSaveError(
+        err instanceof Error ? err.message : "Failed to save requirement changes."
+      );
     } finally {
       setSavingEdit(false);
     }
@@ -614,14 +646,16 @@ export const WorkspacePage: React.FC = () => {
                     </div>
 
                     {activeSource.raw_text ? (
-                      <pre className="max-h-72 overflow-y-auto whitespace-pre-wrap rounded-md border-[1.5px] border-ink bg-cream p-3 font-ui text-xs leading-relaxed text-ink">
-                        {renderHighlightedText(
-                          activeSource.raw_text,
-                          selectedReqQuotesForActiveSource
-                        )}
-                      </pre>
+                      <div ref={sourceViewerRef}>
+                        <pre className="max-h-72 overflow-y-auto whitespace-pre-wrap rounded-md border-[1.5px] border-ink bg-cream p-3 font-ui text-xs leading-relaxed text-ink">
+                          {renderHighlightedText(
+                            activeSource.raw_text,
+                            selectedReqQuotesForActiveSource
+                          )}
+                        </pre>
+                      </div>
                     ) : (
-                      <div className="space-y-2 max-h-72 overflow-y-auto">
+                      <div ref={sourceViewerRef} className="space-y-2 max-h-72 overflow-y-auto">
                         {(activeSourceDetails?.blocks ?? []).map((blk) => (
                           <div
                             key={blk.id}
@@ -650,12 +684,26 @@ export const WorkspacePage: React.FC = () => {
           <SourceListPanel
             projectId={project.id}
             sources={sources}
+            externalOpenSourceId={externalOpenSourceId}
+            onClearExternalOpen={() => setExternalOpenSourceId(null)}
             onSourceUpdated={(u) =>
               setSources((prev) => prev.map((s) => (s.id === u.id ? u : s)))
             }
-            onSourceDeleted={(sid) =>
-              setSources((prev) => prev.filter((s) => s.id !== sid))
-            }
+            onSourceDeleted={async (sid) => {
+              setSources((prev) => {
+                const remaining = prev.filter((s) => s.id !== sid);
+                if (activeSourceId === sid) {
+                  setActiveSourceId(remaining[0]?.id ?? null);
+                }
+                return remaining;
+              });
+              const [freshProj, freshLatest] = await Promise.all([
+                getProject(project.id).catch(() => null),
+                getLatestAnalysis(project.id).catch(() => null),
+              ]);
+              if (freshProj) setProject(freshProj);
+              setAnalysisBundle(freshLatest);
+            }}
           />
         </section>
 
@@ -672,7 +720,11 @@ export const WorkspacePage: React.FC = () => {
               2. EXTRACTED REQUIREMENTS
             </span>
             <h2 className="font-display text-2xl uppercase text-ink">
-              REQUIREMENTS ({requirements.length})
+              REQUIREMENTS (
+              {filteredReqs.length !== requirements.length
+                ? `${filteredReqs.length}/${requirements.length}`
+                : requirements.length}
+              )
             </h2>
           </div>
 
@@ -806,11 +858,39 @@ export const WorkspacePage: React.FC = () => {
               </div>
 
               <div className="mt-3 space-y-2 max-h-[560px] overflow-y-auto pr-0.5">
-                {filteredReqs.map((req) => (
+                {filteredReqs.length === 0 ? (
+                  <div className="rounded-md border-2 border-dashed border-ink/35 bg-cream p-5 text-center">
+                    <p className="font-ui text-xs font-semibold text-ink/80">
+                      No requirements match your current search or filters.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReqSearch("");
+                        setReqFilter("all");
+                        setCategoryFilter("all");
+                        setPriorityFilter("all");
+                      }}
+                      className="br-btn br-btn-ghost mt-2.5 px-3 py-1.5 text-[11px]"
+                    >
+                      Reset Filters
+                    </button>
+                  </div>
+                ) : (
+                  filteredReqs.map((req) => (
                   <button
                     key={req.id}
                     type="button"
                     onClick={() => {
+                      if (
+                        req.id !== selectedReq?.id &&
+                        isInspectorDirty &&
+                        !window.confirm(
+                          "You have unsaved edits on this requirement. Discard changes?"
+                        )
+                      ) {
+                        return;
+                      }
                       setSelectedReqId(req.id);
                       setMobilePanel("inspector");
                     }}
@@ -854,7 +934,8 @@ export const WorkspacePage: React.FC = () => {
                       )}
                     </div>
                   </button>
-                ))}
+                  ))
+                )}
               </div>
             </>
           )}
@@ -894,6 +975,15 @@ export const WorkspacePage: React.FC = () => {
               {saveFeedback && (
                 <div className="rounded border border-ink bg-[#D7F7E3] px-3 py-1.5 font-ui text-xs font-bold text-ink">
                   {saveFeedback}
+                </div>
+              )}
+
+              {saveError && (
+                <div
+                  role="alert"
+                  className="rounded border border-ink bg-[#FFD9C2] px-3 py-1.5 font-ui text-xs font-bold text-ink"
+                >
+                  {saveError}
                 </div>
               )}
 
@@ -992,6 +1082,27 @@ export const WorkspacePage: React.FC = () => {
                         onClick={() => {
                           setActiveSourceId(ev.source_id);
                           setMobilePanel("sources");
+                          const targetSrc = sources.find(
+                            (s) => s.id === ev.source_id
+                          );
+                          if (targetSrc && targetSrc.source_type !== "message") {
+                            setExternalOpenSourceId(ev.source_id);
+                          }
+                          window.setTimeout(() => {
+                            const mark =
+                              sourceViewerRef.current?.querySelector("mark");
+                            if (mark) {
+                              mark.scrollIntoView({
+                                behavior: "smooth",
+                                block: "center",
+                              });
+                            } else {
+                              sourceViewerRef.current?.scrollIntoView({
+                                behavior: "smooth",
+                                block: "nearest",
+                              });
+                            }
+                          }, 80);
                         }}
                         className="w-full rounded border-[1.5px] border-ink bg-cream p-2.5 text-left hover:bg-haldi/30"
                       >
@@ -1036,7 +1147,7 @@ export const WorkspacePage: React.FC = () => {
               <div className="flex flex-wrap gap-2 pt-1">
                 <button
                   type="button"
-                  disabled={savingEdit}
+                  disabled={savingEdit || !isInspectorDirty}
                   onClick={() =>
                     applyRequirementPatch(
                       {
@@ -1047,9 +1158,9 @@ export const WorkspacePage: React.FC = () => {
                       "Saved changes to revision history."
                     )
                   }
-                  className="br-btn br-btn-haldi px-3 py-1.5 text-[11px]"
+                  className="br-btn br-btn-haldi px-3 py-1.5 text-[11px] disabled:opacity-50"
                 >
-                  Save Edits
+                  {savingEdit ? "Saving..." : "Save Edits"}
                 </button>
                 <button
                   type="button"
@@ -1085,22 +1196,84 @@ export const WorkspacePage: React.FC = () => {
                 >
                   {selectedReq.user_approved ? "Accepted" : "Accept"}
                 </button>
-                <button
-                  type="button"
-                  disabled={savingEdit}
-                  onClick={() =>
-                    applyRequirementPatch(
-                      { rejected: !selectedReq.rejected },
-                      selectedReq.rejected
-                        ? "Restored requirement."
-                        : "Marked extraction rejected."
-                    )
-                  }
-                  className="br-btn br-btn-ghost px-3 py-1.5 text-[11px]"
-                >
-                  {selectedReq.rejected ? "Restore" : "Reject"}
-                </button>
+                {selectedReq.rejected ? (
+                  <button
+                    type="button"
+                    disabled={savingEdit}
+                    onClick={() =>
+                      applyRequirementPatch(
+                        { rejected: false },
+                        "Restored requirement."
+                      )
+                    }
+                    className="br-btn br-btn-ghost px-3 py-1.5 text-[11px]"
+                  >
+                    Restore
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={savingEdit}
+                    onClick={() => setConfirmReject((v) => !v)}
+                    className="br-btn br-btn-ghost px-3 py-1.5 text-[11px]"
+                  >
+                    Reject
+                  </button>
+                )}
               </div>
+
+              {confirmReject && !selectedReq.rejected && (
+                <div className="rounded-md border-[1.5px] border-ink bg-[#FFD9C2] p-3 space-y-2">
+                  <p className="font-ui text-[11px] font-bold text-ink">
+                    Confirm rejecting {selectedReq.req_code}? Original evidence and AI extraction remain preserved.
+                  </p>
+                  <input
+                    type="text"
+                    value={rejectReason}
+                    onChange={(e) => setRejectReason(e.target.value)}
+                    placeholder="Optional rejection reason..."
+                    className="w-full rounded border border-ink bg-white px-2.5 py-1.5 font-ui text-xs text-ink"
+                  />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={savingEdit}
+                      onClick={async () => {
+                        const combinedNote = rejectReason.trim()
+                          ? [
+                              editNote.trim(),
+                              `[Rejected]: ${rejectReason.trim()}`,
+                            ]
+                              .filter(Boolean)
+                              .join("\n")
+                          : editNote;
+                        await applyRequirementPatch(
+                          {
+                            rejected: true,
+                            freelancer_note: combinedNote,
+                          },
+                          "Marked extraction rejected."
+                        );
+                        setConfirmReject(false);
+                        setRejectReason("");
+                      }}
+                      className="rounded border border-ink bg-kesari px-3 py-1 font-ui text-[11px] font-bold text-white"
+                    >
+                      Confirm Reject
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmReject(false);
+                        setRejectReason("");
+                      }}
+                      className="rounded border border-ink bg-white px-3 py-1 font-ui text-[11px] font-bold text-ink"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </section>
@@ -1151,16 +1324,20 @@ export const WorkspacePage: React.FC = () => {
                   No manual edits recorded yet.
                 </p>
               ) : (
-                revisionsModal.revisions.map((rv) => (
+                revisionsModal.revisions.map((rv, idx) => (
                   <div
                     key={rv.id}
-                    className="rounded border border-ink/30 bg-white p-3 font-ui text-xs"
+                    className="rounded border border-ink/30 bg-white p-3 font-ui text-xs space-y-1"
                   >
                     <p className="font-mono text-[10px] font-bold text-ink/65">
+                      #{revisionsModal.revisions.length - idx} ·{" "}
                       {new Date(rv.created_at).toLocaleString()} ·{" "}
-                      {rv.changed_fields.join(", ")}
+                      {rv.changed_by} · {rv.changed_fields.join(", ")}
                     </p>
-                    <p className="mt-1 text-ink">
+                    <p className="text-ink/70">
+                      Previous: {JSON.stringify(rv.previous_values)}
+                    </p>
+                    <p className="font-semibold text-ink">
                       Updated: {JSON.stringify(rv.new_values)}
                     </p>
                   </div>
