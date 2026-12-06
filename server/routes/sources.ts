@@ -1,0 +1,509 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import multer from "multer";
+import { Router, type Request, type Response } from "express";
+import { requireUser } from "../auth.js";
+import { getDb, STORAGE_DIR } from "../db.js";
+import {
+  deleteSourceFromVectorIndex,
+  enqueueSourcePipeline,
+} from "../intelligence/pipeline.js";
+import { assertProjectOwnership } from "./projects.js";
+
+export const sourcesRouter = Router({ mergeParams: true });
+sourcesRouter.use(requireUser);
+
+const ALLOWED_EXTENSIONS = new Set([
+  ".pdf",
+  ".docx",
+  ".txt",
+  ".png",
+  ".jpg",
+  ".jpeg",
+]);
+
+const ALLOWED_MIMES = new Set([
+  "application/pdf",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "text/plain",
+  "image/png",
+  "image/jpeg",
+]);
+
+function classifyFileType(
+  ext: string
+): "pdf" | "docx" | "txt" | "image" | null {
+  if (ext === ".pdf") return "pdf";
+  if (ext === ".docx") return "docx";
+  if (ext === ".txt") return "txt";
+  if (ext === ".png" || ext === ".jpg" || ext === ".jpeg") return "image";
+  return null;
+}
+
+const storage = multer.diskStorage({
+  destination: (req, _file, cb) => {
+    const projectDir = path.join(STORAGE_DIR, req.params.id);
+    fs.mkdirSync(projectDir, { recursive: true });
+    cb(null, projectDir);
+  },
+  filename: (_req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    cb(null, `${crypto.randomUUID()}${ext}`);
+  },
+});
+
+const upload = multer({
+  storage,
+  limits: {
+    fileSize: 25 * 1024 * 1024, // 25 MB per file
+    files: 10,
+  },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (!ALLOWED_EXTENSIONS.has(ext) && !ALLOWED_MIMES.has(file.mimetype)) {
+      cb(
+        new Error(
+          `Unsupported file type (${file.originalname}). Allowed: PDF, DOCX, TXT, PNG, JPG, JPEG.`
+        )
+      );
+      return;
+    }
+    cb(null, true);
+  },
+});
+
+interface SourceRow {
+  id: string;
+  project_id: string;
+  owner_id: string;
+  source_label: string;
+  original_filename: string | null;
+  sender_name: string | null;
+  source_type: string;
+  mime_type: string;
+  storage_path: string | null;
+  raw_text: string | null;
+  file_size: number;
+  processing_status: string;
+  extraction_status: string;
+  error_status: string | null;
+  warnings_json?: string | null;
+  processing_mode_used: "online" | "offline";
+  uploaded_at: string;
+  updated_at: string;
+}
+
+function sanitizeSource(row: SourceRow) {
+  let warnings: string[] = [];
+  if (row.warnings_json) {
+    try {
+      warnings = JSON.parse(row.warnings_json) as string[];
+    } catch {
+      warnings = [];
+    }
+  }
+  return {
+    id: row.id,
+    project_id: row.project_id,
+    source_label: row.source_label,
+    original_filename: row.original_filename,
+    sender_name: row.sender_name,
+    source_type: row.source_type,
+    mime_type: row.mime_type,
+    has_file: Boolean(row.storage_path),
+    raw_text: row.raw_text,
+    file_size: row.file_size,
+    processing_status: row.processing_status,
+    extraction_status: row.extraction_status,
+    error_status: row.error_status,
+    warnings,
+    processing_mode_used: row.processing_mode_used,
+    uploaded_at: row.uploaded_at,
+    updated_at: row.updated_at,
+  };
+}
+
+function getProjectMode(projectId: string): {
+  mode: "online" | "offline";
+  provider: "sarvam" | "ollama";
+  model: string;
+} {
+  const db = getDb();
+  const cfg = db
+    .prepare(
+      "SELECT processing_mode, provider, model_identifier FROM project_processing_config WHERE project_id = ?"
+    )
+    .get(projectId) as
+    | {
+        processing_mode: "online" | "offline";
+        provider: "sarvam" | "ollama";
+        model_identifier: string;
+      }
+    | undefined;
+
+  return {
+    mode: cfg?.processing_mode ?? "offline",
+    provider: cfg?.provider ?? "ollama",
+    model: cfg?.model_identifier ?? "qwen3:8b",
+  };
+}
+
+sourcesRouter.get("/", (req: Request, res: Response) => {
+  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
+  if (!project) return;
+
+  const db = getDb();
+  const rows = db
+    .prepare(
+      "SELECT * FROM source_documents WHERE project_id = ? ORDER BY uploaded_at DESC"
+    )
+    .all(project.id) as unknown as SourceRow[];
+
+  res.json({ sources: rows.map(sanitizeSource) });
+});
+
+sourcesRouter.post("/message", (req: Request, res: Response) => {
+  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
+  if (!project) return;
+
+  const { content, source_label, sender_name } = req.body ?? {};
+  if (typeof content !== "string" || content.trim().length === 0) {
+    res.status(400).json({ error: "Client message text is required." });
+    return;
+  }
+
+  const db = getDb();
+  const now = new Date().toISOString();
+  const sourceId = `src_${crypto.randomUUID().slice(0, 12)}`;
+  const jobId = `job_${crypto.randomUUID().slice(0, 12)}`;
+  const cfg = getProjectMode(project.id);
+  const label =
+    typeof source_label === "string" && source_label.trim()
+      ? source_label.trim()
+      : "Pasted Client Message";
+  const sender =
+    typeof sender_name === "string" && sender_name.trim()
+      ? sender_name.trim()
+      : null;
+
+  db.exec("BEGIN");
+  try {
+    db.prepare(
+      `INSERT INTO source_documents (
+        id, project_id, owner_id, source_label, original_filename, sender_name,
+        source_type, mime_type, storage_path, raw_text, file_size,
+        processing_status, extraction_status, error_status, processing_mode_used,
+        uploaded_at, updated_at
+      ) VALUES (?, ?, ?, ?, NULL, ?, 'message', 'text/plain', NULL, ?, ?, 'Queued', 'Queued', NULL, ?, ?, ?)`
+    ).run(
+      sourceId,
+      project.id,
+      req.user!.id,
+      label,
+      sender,
+      content.trim(),
+      Buffer.byteLength(content.trim(), "utf8"),
+      cfg.mode,
+      now,
+      now
+    );
+
+    db.prepare(
+      `INSERT INTO source_extractions (id, source_id, project_id, extracted_text, extraction_method, status, error_message, created_at, updated_at)
+       VALUES (?, ?, ?, NULL, 'direct_message_preserve', 'Queued', NULL, ?, ?)`
+    ).run(`ext_${crypto.randomUUID().slice(0, 12)}`, sourceId, project.id, now, now);
+
+    db.prepare(
+      `INSERT INTO processing_jobs (id, project_id, source_id, processing_mode, provider, model_identifier, status, error_message, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'Queued', NULL, ?, ?)`
+    ).run(
+      jobId,
+      project.id,
+      sourceId,
+      cfg.mode,
+      cfg.provider,
+      cfg.model,
+      now,
+      now
+    );
+
+    db.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").run(
+      now,
+      project.id
+    );
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+
+  enqueueSourcePipeline(sourceId, jobId);
+
+  const created = db
+    .prepare("SELECT * FROM source_documents WHERE id = ?")
+    .get(sourceId) as unknown as SourceRow;
+
+  res.status(201).json({ source: sanitizeSource(created) });
+});
+
+sourcesRouter.post("/upload", (req: Request, res: Response) => {
+  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
+  if (!project) return;
+
+  upload.array("files", 10)(req, res, (err) => {
+    if (err) {
+      res.status(400).json({ error: err.message || "File upload failed." });
+      return;
+    }
+
+    const files = (req.files as Express.Multer.File[] | undefined) ?? [];
+    if (files.length === 0) {
+      res.status(400).json({ error: "Select at least one supported file." });
+      return;
+    }
+
+    const db = getDb();
+    const now = new Date().toISOString();
+    const cfg = getProjectMode(project.id);
+    const createdJobs: Array<{ sourceId: string; jobId: string }> = [];
+
+    db.exec("BEGIN");
+    try {
+      for (const file of files) {
+        const ext = path.extname(file.originalname).toLowerCase();
+        const sourceType = classifyFileType(ext) ?? "txt";
+        const sourceId = `src_${crypto.randomUUID().slice(0, 12)}`;
+        const jobId = `job_${crypto.randomUUID().slice(0, 12)}`;
+
+        // Preserve original file intact; for .txt also keep UTF-8 preview snippet without altering original file
+        let rawText: string | null = null;
+        if (sourceType === "txt") {
+          rawText = fs.readFileSync(file.path, "utf8");
+        }
+
+        db.prepare(
+          `INSERT INTO source_documents (
+            id, project_id, owner_id, source_label, original_filename, sender_name,
+            source_type, mime_type, storage_path, raw_text, file_size,
+            processing_status, extraction_status, error_status, processing_mode_used,
+            uploaded_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, 'Queued', 'Queued', NULL, ?, ?, ?)`
+        ).run(
+          sourceId,
+          project.id,
+          req.user!.id,
+          file.originalname,
+          file.originalname,
+          sourceType,
+          file.mimetype || "application/octet-stream",
+          file.path,
+          rawText,
+          file.size,
+          cfg.mode,
+          now,
+          now
+        );
+
+        db.prepare(
+          `INSERT INTO source_extractions (id, source_id, project_id, extracted_text, extraction_method, status, error_message, created_at, updated_at)
+           VALUES (?, ?, ?, NULL, 'queued', 'Queued', NULL, ?, ?)`
+        ).run(
+          `ext_${crypto.randomUUID().slice(0, 12)}`,
+          sourceId,
+          project.id,
+          now,
+          now
+        );
+
+        db.prepare(
+          `INSERT INTO processing_jobs (id, project_id, source_id, processing_mode, provider, model_identifier, status, error_message, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'Queued', NULL, ?, ?)`
+        ).run(
+          jobId,
+          project.id,
+          sourceId,
+          cfg.mode,
+          cfg.provider,
+          cfg.model,
+          now,
+          now
+        );
+
+        createdJobs.push({ sourceId, jobId });
+      }
+
+      db.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").run(
+        now,
+        project.id
+      );
+      db.exec("COMMIT");
+    } catch (dbErr) {
+      db.exec("ROLLBACK");
+      for (const file of files) {
+        if (fs.existsSync(file.path)) fs.unlinkSync(file.path);
+      }
+      throw dbErr;
+    }
+
+    for (const item of createdJobs) {
+      enqueueSourcePipeline(item.sourceId, item.jobId);
+    }
+
+    const createdRows = createdJobs.map(({ sourceId }) =>
+      sanitizeSource(
+        db
+          .prepare("SELECT * FROM source_documents WHERE id = ?")
+          .get(sourceId) as unknown as SourceRow
+      )
+    );
+
+    res.status(201).json({ sources: createdRows });
+  });
+});
+
+sourcesRouter.get("/:sourceId/file", (req: Request, res: Response) => {
+  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
+  if (!project) return;
+
+  const db = getDb();
+  const row = db
+    .prepare(
+      "SELECT * FROM source_documents WHERE id = ? AND project_id = ?"
+    )
+    .get(req.params.sourceId, project.id) as SourceRow | undefined;
+
+  if (!row) {
+    res.status(404).json({ error: "Source not found." });
+    return;
+  }
+
+  if (!row.storage_path || !fs.existsSync(row.storage_path)) {
+    res.status(404).json({ error: "No stored binary file for this source." });
+    return;
+  }
+
+  res.setHeader("Content-Type", row.mime_type);
+  res.setHeader(
+    "Content-Disposition",
+    `inline; filename="${encodeURIComponent(row.original_filename || row.source_label)}"`
+  );
+  fs.createReadStream(row.storage_path).pipe(res);
+});
+
+sourcesRouter.post("/:sourceId/retry", (req: Request, res: Response) => {
+  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
+  if (!project) return;
+
+  const db = getDb();
+  const row = db
+    .prepare(
+      "SELECT * FROM source_documents WHERE id = ? AND project_id = ?"
+    )
+    .get(req.params.sourceId, project.id) as SourceRow | undefined;
+
+  if (!row) {
+    res.status(404).json({ error: "Source not found." });
+    return;
+  }
+
+  const now = new Date().toISOString();
+  const cfg = getProjectMode(project.id);
+  const jobId = `job_${crypto.randomUUID().slice(0, 12)}`;
+
+  db.prepare(
+    `UPDATE source_documents
+     SET processing_status = 'Queued', extraction_status = 'Queued', error_status = NULL, processing_mode_used = ?, updated_at = ?
+     WHERE id = ?`
+  ).run(cfg.mode, now, row.id);
+
+  db.prepare(
+    `INSERT INTO processing_jobs (id, project_id, source_id, processing_mode, provider, model_identifier, status, error_message, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'Queued', NULL, ?, ?)`
+  ).run(
+    jobId,
+    project.id,
+    row.id,
+    cfg.mode,
+    cfg.provider,
+    cfg.model,
+    now,
+    now
+  );
+
+  enqueueSourcePipeline(row.id, jobId);
+
+  const updated = db
+    .prepare("SELECT * FROM source_documents WHERE id = ?")
+    .get(row.id) as unknown as SourceRow;
+
+  res.json({ source: sanitizeSource(updated) });
+});
+
+sourcesRouter.get("/:sourceId/details", (req: Request, res: Response) => {
+  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
+  if (!project) return;
+
+  const db = getDb();
+  const row = db
+    .prepare(
+      "SELECT * FROM source_documents WHERE id = ? AND project_id = ?"
+    )
+    .get(req.params.sourceId, project.id) as SourceRow | undefined;
+
+  if (!row) {
+    res.status(404).json({ error: "Source not found." });
+    return;
+  }
+
+  const blocks = db
+    .prepare(
+      "SELECT * FROM content_blocks WHERE source_id = ? ORDER BY sequence_number ASC"
+    )
+    .all(row.id);
+
+  const evidence = db
+    .prepare(
+      "SELECT * FROM evidence_units WHERE source_id = ? ORDER BY created_at ASC"
+    )
+    .all(row.id);
+
+  const jobs = db
+    .prepare(
+      "SELECT * FROM processing_jobs WHERE source_id = ? ORDER BY created_at DESC"
+    )
+    .all(row.id);
+
+  res.json({
+    source: sanitizeSource(row),
+    blocks,
+    evidence,
+    jobs,
+  });
+});
+
+sourcesRouter.delete("/:sourceId", async (req: Request, res: Response) => {
+  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
+  if (!project) return;
+
+  const db = getDb();
+  const row = db
+    .prepare(
+      "SELECT * FROM source_documents WHERE id = ? AND project_id = ?"
+    )
+    .get(req.params.sourceId, project.id) as SourceRow | undefined;
+
+  if (!row) {
+    res.status(404).json({ error: "Source not found." });
+    return;
+  }
+
+  db.prepare("DELETE FROM source_documents WHERE id = ?").run(row.id);
+  await deleteSourceFromVectorIndex(project.id, row.id);
+
+  if (row.storage_path && fs.existsSync(row.storage_path)) {
+    fs.unlinkSync(row.storage_path);
+  }
+
+  res.json({ deleted: true, id: row.id });
+});

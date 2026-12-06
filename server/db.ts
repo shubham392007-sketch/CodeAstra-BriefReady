@@ -1,0 +1,69 @@
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+export const DATA_DIR = path.resolve(__dirname, "data");
+export const STORAGE_DIR = path.resolve(__dirname, "storage", "sources");
+const MIGRATIONS_DIR = path.resolve(__dirname, "migrations");
+
+let dbInstance: DatabaseSync | null = null;
+
+export function getDb(): DatabaseSync {
+  if (dbInstance) return dbInstance;
+
+  const dbPath =
+    process.env.BRIEFREADY_DB_PATH || path.join(DATA_DIR, "briefready.db");
+
+  if (dbPath !== ":memory:") {
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  }
+  fs.mkdirSync(STORAGE_DIR, { recursive: true });
+
+  const db = new DatabaseSync(dbPath);
+  db.exec("PRAGMA foreign_keys = ON;");
+  db.exec("PRAGMA journal_mode = WAL;");
+
+  runMigrations(db);
+  dbInstance = db;
+  return db;
+}
+
+function runMigrations(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      id TEXT PRIMARY KEY,
+      applied_at TEXT NOT NULL
+    );
+  `);
+
+  const files = fs
+    .readdirSync(MIGRATIONS_DIR)
+    .filter((f) => f.endsWith(".sql"))
+    .sort();
+
+  const appliedStmt = db.prepare(
+    "SELECT id FROM schema_migrations WHERE id = ?"
+  );
+  const insertStmt = db.prepare(
+    "INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)"
+  );
+
+  for (const file of files) {
+    const existing = appliedStmt.get(file) as { id: string } | undefined;
+    if (!existing) {
+      const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, file), "utf8");
+      db.exec(sql);
+      insertStmt.run(file, new Date().toISOString());
+    }
+  }
+}
+
+export function closeDbForTest(): void {
+  if (dbInstance) {
+    dbInstance.close();
+    dbInstance = null;
+  }
+}

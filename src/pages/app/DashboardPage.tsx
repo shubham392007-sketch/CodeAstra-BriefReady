@@ -1,69 +1,93 @@
-import React, { useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import {
   ArrowRight,
-  FileText,
+  Cpu,
   FolderOpen,
-  MessageSquareQuote,
+  Globe,
   Plus,
   Search,
   Sparkles,
-  X,
 } from "lucide-react";
 import { AppShell } from "@/components/app/AppShell";
-import { RequirementBadge } from "@/components/app/RequirementBadge";
-import { SampleDataBadge, Sticker } from "@/components/brand/Sticker";
+import { CreateProjectModal } from "@/components/app/real/CreateProjectModal";
 import { WoodenPencil } from "@/components/brand/FreelancerObjects";
-import {
-  ALL_PROJECTS,
-  BAKERY_PROJECT,
-  getStateCounts,
-  type ProjectStatusLabel,
-} from "@/data/mockProjects";
+import { Sticker } from "@/components/brand/Sticker";
+import { listProjects } from "@/lib/api";
+import type { RealProject } from "@/data/appTypes";
 import { cn } from "@/lib/utils";
 
-type ProjectFilter = "all" | ProjectStatusLabel;
+type ModeFilter = "all" | "online" | "offline";
 
 export const DashboardPage: React.FC = () => {
+  const navigate = useNavigate();
+  const [projects, setProjects] = useState<RealProject[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState<ProjectFilter>("all");
-  const [newProjectModalOpen, setNewProjectModalOpen] = useState(false);
+  const [modeFilter, setModeFilter] = useState<ModeFilter>("all");
+  const [createOpen, setCreateOpen] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await listProjects();
+      setProjects(data);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to load projects."
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
 
   const filteredProjects = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return ALL_PROJECTS.filter((project) => {
-      const matchesStatus =
-        statusFilter === "all" || project.statusLabel === statusFilter;
-      const matchesSearch =
+    return projects.filter((p) => {
+      const mode = p.processing_config?.processing_mode ?? "offline";
+      const matchesMode = modeFilter === "all" || mode === modeFilter;
+      const matchesQuery =
         !q ||
-        project.name.toLowerCase().includes(q) ||
-        project.clientName.toLowerCase().includes(q) ||
-        project.source.id.toLowerCase().includes(q);
-      return matchesStatus && matchesSearch;
+        p.name.toLowerCase().includes(q) ||
+        (p.client_name ?? "").toLowerCase().includes(q) ||
+        (p.category ?? "").toLowerCase().includes(q);
+      return matchesMode && matchesQuery;
     });
-  }, [searchQuery, statusFilter]);
+  }, [projects, searchQuery, modeFilter]);
 
-  const bakeryCounts = getStateCounts(BAKERY_PROJECT.requirements);
+  const totalSources = projects.reduce((acc, p) => acc + p.source_count, 0);
+  const onlineCount = projects.filter(
+    (p) => p.processing_config?.processing_mode === "online"
+  ).length;
+  const offlineCount = projects.filter(
+    (p) => p.processing_config?.processing_mode === "offline"
+  ).length;
 
   return (
     <AppShell
       activeSection="dashboard"
-      project={BAKERY_PROJECT}
+      project={projects[0] ?? null}
       pageTitle="PROJECT DASHBOARD"
-      pageDescription="Review client requirement clarity across active projects before quoting or writing code."
+      pageDescription="Create projects, configure Online or Offline AI processing per project, and collect real client inputs."
       breadcrumbLabel="Dashboard"
       primaryAction={
         <button
           type="button"
-          onClick={() => setNewProjectModalOpen(true)}
+          onClick={() => setCreateOpen(true)}
           className="br-btn br-btn-haldi px-4 py-2.5"
         >
           <Plus size={15} />
-          <span>New Project (Prototype)</span>
+          <span>Create Project</span>
         </button>
       }
     >
-      {/* Philosophy & Overview Strip */}
+      {/* Philosophy & Real Counts Strip */}
       <div className="mb-6 grid grid-cols-1 gap-4 lg:grid-cols-12">
         <div className="lg:col-span-5 rounded-lg border-2 border-ink bg-cream-2 p-5 shadow-card flex flex-col justify-between">
           <div>
@@ -74,292 +98,243 @@ export const DashboardPage: React.FC = () => {
               <WoodenPencil className="h-4 w-12 -rotate-6" />
             </div>
             <p className="mt-3 font-display text-2xl uppercase leading-tight text-ink">
-              EXTRACT WHAT IS STATED. EXPOSE WHAT IS UNCERTAIN. NEVER INVENT WHAT IS MISSING.
+              EXTRACT WHAT IS STATED. EXPOSE WHAT IS UNCERTAIN. NEVER INVENT WHAT
+              IS MISSING.
             </p>
           </div>
           <p className="mt-2 font-ui text-xs font-medium text-ink/75">
-            Every project tracks Confirmed, Unclear, Missing, and Conflicting requirements back to its raw client source.
+            Every project keeps its own Online (Sarvam AI) or Offline (Ollama qwen3:8b) configuration and preserved source files.
           </p>
         </div>
 
         <div className="lg:col-span-7 grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div className="rounded-lg border-2 border-ink bg-cream p-4 shadow-sticker flex flex-col justify-between">
-            <span className="font-mono text-[11px] font-bold uppercase text-ink/65">
-              Active Projects
+            <span className="font-mono text-[10px] font-bold uppercase text-ink/65">
+              Projects
             </span>
             <p className="mt-2 font-display text-4xl text-ink">
-              {ALL_PROJECTS.length}
+              {projects.length}
             </p>
             <span className="mt-1 font-ui text-[11px] font-semibold text-ink/70">
-              Bakery featured
+              Owned by you
+            </span>
+          </div>
+
+          <div className="rounded-lg border-2 border-ink bg-white p-4 shadow-sticker flex flex-col justify-between">
+            <span className="font-mono text-[10px] font-bold uppercase text-ink/65">
+              Stored Sources
+            </span>
+            <p className="mt-2 font-display text-4xl text-ink">
+              {totalSources}
+            </p>
+            <span className="mt-1 font-ui text-[11px] font-semibold text-ink/70">
+              Messages &amp; files
+            </span>
+          </div>
+
+          <div className="rounded-lg border-2 border-ink bg-[#DDF0FA] p-4 shadow-sticker flex flex-col justify-between">
+            <span className="font-mono text-[10px] font-bold uppercase text-ink/75">
+              Online Mode
+            </span>
+            <p className="mt-2 font-display text-4xl text-ink">
+              {onlineCount}
+            </p>
+            <span className="mt-1 font-ui text-[11px] font-semibold text-ink/80">
+              Sarvam AI
             </span>
           </div>
 
           <div className="rounded-lg border-2 border-ink bg-[#D7F7E3] p-4 shadow-sticker flex flex-col justify-between">
-            <span className="font-mono text-[11px] font-bold uppercase text-ink/75">
-              Confirmed
+            <span className="font-mono text-[10px] font-bold uppercase text-ink/75">
+              Offline Mode
             </span>
             <p className="mt-2 font-display text-4xl text-ink">
-              {bakeryCounts.confirmed}
+              {offlineCount}
             </p>
             <span className="mt-1 font-ui text-[11px] font-semibold text-ink/80">
-              Evidence-backed
-            </span>
-          </div>
-
-          <div className="rounded-lg border-2 border-ink bg-[#FBF3B5] p-4 shadow-sticker flex flex-col justify-between">
-            <span className="font-mono text-[11px] font-bold uppercase text-ink/75">
-              Unclear + Missing
-            </span>
-            <p className="mt-2 font-display text-4xl text-ink">
-              {bakeryCounts.unclear + bakeryCounts.missing}
-            </p>
-            <span className="mt-1 font-ui text-[11px] font-semibold text-ink/80">
-              {bakeryCounts.unclear} unclear · {bakeryCounts.missing} missing
-            </span>
-          </div>
-
-          <div className="rounded-lg border-2 border-ink bg-[#FFD9C2] p-4 shadow-sticker flex flex-col justify-between">
-            <span className="font-mono text-[11px] font-bold uppercase text-ink/75">
-              Conflicting
-            </span>
-            <p className="mt-2 font-display text-4xl text-ink">
-              {bakeryCounts.conflicting}
-            </p>
-            <span className="mt-1 font-ui text-[11px] font-semibold text-ink/80">
-              Needs resolution
+              Local Ollama
             </span>
           </div>
         </div>
       </div>
 
-      {/* Filter & Search Bar */}
-      <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="relative w-full sm:max-w-xs">
-          <Search
-            size={15}
-            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink/55"
-          />
-          <input
-            type="search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search projects or SRC-001..."
-            aria-label="Search projects"
-            className="w-full rounded-full border-[1.5px] border-ink bg-white py-2 pl-9 pr-4 font-ui text-xs font-medium text-ink placeholder:text-ink/50"
-          />
+      {error && (
+        <div
+          role="alert"
+          className="mb-5 rounded-lg border-2 border-ink bg-[#FFD9C2] p-4 font-ui text-xs font-bold text-ink"
+        >
+          {error}
         </div>
+      )}
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              "all",
-              "Needs Clarification",
-              "In Progress",
-              "Brief Draft",
-            ] as ProjectFilter[]
-          ).map((status) => (
-            <button
-              key={status}
-              type="button"
-              onClick={() => setStatusFilter(status)}
-              className={cn(
-                "rounded-full border-[1.5px] border-ink px-3 py-1.5 font-ui text-[11px] font-bold uppercase tracking-wide transition-colors",
-                statusFilter === status
-                  ? "bg-ink text-cream"
-                  : "bg-cream-2 text-ink hover:bg-haldi"
-              )}
-            >
-              {status === "all" ? "All Projects" : status}
-            </button>
+      {loading ? (
+        <div className="space-y-3">
+          {[1, 2].map((i) => (
+            <div
+              key={i}
+              className="h-28 w-full animate-pulse rounded-lg border-2 border-ink/20 bg-cream-2"
+            />
           ))}
         </div>
-      </div>
-
-      {/* Project Cards */}
-      {filteredProjects.length === 0 ? (
-        <div className="rounded-lg border-2 border-dashed border-ink/40 bg-cream-2 p-10 text-center">
-          <p className="font-display text-2xl uppercase text-ink">
-            NO MATCHING PROJECTS
-          </p>
-          <p className="mt-1 font-ui text-sm text-ink/75">
-            Clear your search or filter to view the Bakery Website sample project.
+      ) : projects.length === 0 ? (
+        <div className="rounded-lg border-2 border-dashed border-ink/45 bg-cream-2 p-10 text-center shadow-sticker">
+          <FolderOpen size={36} className="mx-auto text-ink/70" />
+          <h2 className="mt-3 font-display text-3xl uppercase text-ink">
+            No projects yet
+          </h2>
+          <p className="mx-auto mt-1.5 max-w-md font-ui text-sm font-medium text-ink/80">
+            Create your first project to start understanding client requirements.
           </p>
           <button
             type="button"
-            onClick={() => {
-              setSearchQuery("");
-              setStatusFilter("all");
-            }}
-            className="br-btn br-btn-haldi mt-4 px-4 py-2"
+            onClick={() => setCreateOpen(true)}
+            className="br-btn br-btn-haldi mt-5 px-5 py-2.5"
           >
-            Reset Filters
+            <Plus size={15} />
+            <span>Create Project</span>
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
-          {filteredProjects.map((project, index) => {
-            const counts = getStateCounts(project.requirements);
-            const isPrimary = index === 0 && project.id === "bakery-website";
-            const openItems =
-              counts.unclear + counts.missing + counts.conflicting;
+        <>
+          {/* Search & Mode Filter */}
+          <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="relative w-full sm:max-w-xs">
+              <Search
+                size={15}
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink/55"
+              />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search your projects..."
+                aria-label="Search projects"
+                className="w-full rounded-full border-[1.5px] border-ink bg-white py-2 pl-9 pr-4 font-ui text-xs font-medium text-ink placeholder:text-ink/50"
+              />
+            </div>
 
-            return (
-              <article
-                key={project.id}
-                className={cn(
-                  "flex flex-col justify-between rounded-lg border-2 border-ink bg-cream p-5 shadow-card transition-transform hover:-translate-y-0.5",
-                  isPrimary && "lg:col-span-3 bg-white"
-                )}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(["all", "online", "offline"] as ModeFilter[]).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setModeFilter(m)}
+                  className={cn(
+                    "rounded-full border-[1.5px] border-ink px-3 py-1.5 font-ui text-[11px] font-bold uppercase tracking-wide transition-colors",
+                    modeFilter === m
+                      ? "bg-ink text-cream"
+                      : "bg-cream-2 text-ink hover:bg-haldi"
+                  )}
+                >
+                  {m === "all"
+                    ? "All Modes"
+                    : m === "online"
+                      ? "Online (Sarvam)"
+                      : "Offline (Ollama)"}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {filteredProjects.length === 0 ? (
+            <div className="rounded-lg border-2 border-dashed border-ink/40 bg-cream-2 p-8 text-center">
+              <p className="font-display text-2xl uppercase text-ink">
+                No matching projects
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery("");
+                  setModeFilter("all");
+                }}
+                className="br-btn br-btn-haldi mt-3 px-4 py-2"
               >
-                <div>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="inline-flex items-center gap-1 rounded-[6px] border-[1.5px] border-ink bg-cream-2 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-ink">
-                        <FolderOpen size={11} />
-                        {project.source.id} · {project.source.channel}
-                      </span>
-                      <SampleDataBadge />
-                      {isPrimary && (
-                        <span className="rounded-[6px] border-[1.5px] border-ink bg-neem px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-ink">
-                          SHARED PHASE 1 EXAMPLE
-                        </span>
-                      )}
-                    </div>
-                    <span className="font-mono text-[11px] font-semibold text-ink/65">
-                      Updated {project.updatedAt}
-                    </span>
-                  </div>
-
-                  <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                Reset Filters
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+              {filteredProjects.map((project) => {
+                const cfg = project.processing_config;
+                const isOnline = cfg?.processing_mode === "online";
+                return (
+                  <article
+                    key={project.id}
+                    className="flex flex-col justify-between rounded-lg border-2 border-ink bg-white p-5 shadow-card"
+                  >
                     <div>
-                      <h2 className="font-display text-2xl sm:text-3xl uppercase leading-none text-ink">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span
+                          className={cn(
+                            "inline-flex items-center gap-1.5 rounded-[6px] border-[1.5px] border-ink px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase",
+                            isOnline ? "bg-[#DDF0FA]" : "bg-[#D7F7E3]"
+                          )}
+                        >
+                          {isOnline ? <Globe size={11} /> : <Cpu size={11} />}
+                          <span>
+                            {isOnline
+                              ? "Online · Sarvam AI"
+                              : `Offline · ${cfg?.model_identifier || "qwen3:8b"}`}
+                          </span>
+                        </span>
+
+                        <span className="rounded border border-ink/30 bg-cream px-2 py-0.5 font-mono text-[10px] font-bold text-ink">
+                          {cfg?.configuration_status ?? "Not Configured"}
+                        </span>
+                      </div>
+
+                      <h2 className="mt-3 font-display text-2xl uppercase leading-tight text-ink">
                         {project.name}
                       </h2>
                       <p className="mt-1 font-ui text-xs font-semibold text-ink/75">
-                        {project.clientName} · {project.industry} ·{" "}
-                        <span className="text-ink underline decoration-kesari decoration-2 underline-offset-2">
-                          {project.statusLabel}
-                        </span>
+                        {[project.client_name, project.category]
+                          .filter(Boolean)
+                          .join(" · ") || "No client or category specified"}
                       </p>
+                      {project.description && (
+                        <p className="mt-2 font-ui text-xs text-ink/80">
+                          {project.description}
+                        </p>
+                      )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <RequirementBadge state="confirmed" />
-                      <span className="font-mono text-xs font-bold text-ink mr-1">
-                        {counts.confirmed}
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-ink/15 pt-3.5">
+                      <span className="font-mono text-[11px] font-bold text-ink/70">
+                        {project.source_count} source(s)
                       </span>
-                      <RequirementBadge state="unclear" />
-                      <span className="font-mono text-xs font-bold text-ink mr-1">
-                        {counts.unclear}
-                      </span>
-                      <RequirementBadge state="missing" />
-                      <span className="font-mono text-xs font-bold text-ink mr-1">
-                        {counts.missing}
-                      </span>
-                      <RequirementBadge state="conflicting" />
-                      <span className="font-mono text-xs font-bold text-ink">
-                        {counts.conflicting}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Link
+                          to={`/app/projects/${project.id}`}
+                          className="br-btn br-btn-ghost px-3 py-2 text-[11px]"
+                        >
+                          Overview
+                        </Link>
+                        <Link
+                          to={`/app/workspace/${project.id}`}
+                          className="br-btn br-btn-haldi px-3.5 py-2 text-[11px]"
+                        >
+                          <Sparkles size={13} />
+                          <span>Workspace</span>
+                          <ArrowRight size={13} />
+                        </Link>
+                      </div>
                     </div>
-                  </div>
-
-                  {/* Verbatim Source Quote Preview */}
-                  <div className="mt-4 rounded-md border-[1.5px] border-ink bg-cream p-3.5">
-                    <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-ink/65">
-                      RAW CLIENT MESSAGE ({project.source.id})
-                    </span>
-                    <p className="mt-1 font-mono text-xs leading-relaxed text-ink">
-                      &ldquo;{project.source.rawText}&rdquo;
-                    </p>
-                  </div>
-                </div>
-
-                {/* Action Links */}
-                <div className="mt-5 flex flex-wrap items-center gap-2.5 border-t border-ink/15 pt-4">
-                  <Link
-                    to={`/app/workspace/${project.id}`}
-                    className="br-btn br-btn-haldi px-4 py-2"
-                  >
-                    <Sparkles size={14} />
-                    <span>Open Workspace</span>
-                    <ArrowRight size={14} />
-                  </Link>
-                  <Link
-                    to={`/app/clarifications/${project.id}`}
-                    className="br-btn br-btn-mor px-4 py-2"
-                  >
-                    <MessageSquareQuote size={14} />
-                    <span>Clarifications ({openItems})</span>
-                  </Link>
-                  <Link
-                    to={`/app/brief/${project.id}`}
-                    className="br-btn br-btn-ghost px-4 py-2"
-                  >
-                    <FileText size={14} />
-                    <span>Brief Studio</span>
-                  </Link>
-                </div>
-              </article>
-            );
-          })}
-        </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
 
-      {/* New Project Prototype Modal */}
-      {newProjectModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="new-proj-title"
-        >
-          <div className="w-full max-w-lg rounded-lg border-2 border-ink bg-cream p-6 shadow-card">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <span className="inline-block rounded-[6px] border-[1.5px] border-ink bg-mor px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-ink">
-                  UI PROTOTYPE ONLY
-                </span>
-                <h2
-                  id="new-proj-title"
-                  className="mt-2 font-display text-2xl uppercase text-ink"
-                >
-                  CREATE NEW PROJECT
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setNewProjectModalOpen(false)}
-                aria-label="Close modal"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-md border-[1.5px] border-ink bg-cream-2 hover:bg-haldi"
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <p className="mt-3 font-ui text-sm text-ink/80">
-              Live file uploads, OCR, and AI extraction are disabled in this Phase 1 frontend prototype. Use the shared{" "}
-              <strong>Bakery Website (SRC-001)</strong> project to explore the full 3-panel Workspace, Clarification Centre, and Brief Studio.
-            </p>
-            <div className="mt-5 flex flex-wrap justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={() => setNewProjectModalOpen(false)}
-                className="br-btn br-btn-ghost px-4 py-2"
-              >
-                Cancel
-              </button>
-              <Link
-                to="/app/workspace/bakery-website"
-                onClick={() => setNewProjectModalOpen(false)}
-                className="br-btn br-btn-haldi px-4 py-2"
-              >
-                Open Bakery Website
-                <ArrowRight size={14} />
-              </Link>
-            </div>
-          </div>
-        </div>
-      )}
+      <CreateProjectModal
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        onCreated={(created) => {
+          setProjects((prev) => [created, ...prev]);
+          navigate(`/app/workspace/${created.id}`);
+        }}
+      />
     </AppShell>
   );
 };

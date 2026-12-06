@@ -11,6 +11,10 @@ logs/
 *.log
 npm-debug.log*
 
+# Backend runtime data & uploaded files
+server/data/
+server/storage/
+
 # Environment & OS
 .env
 .env.*

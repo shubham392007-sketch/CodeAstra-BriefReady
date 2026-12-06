@@ -1,0 +1,493 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import { Router, type Request, type Response } from "express";
+import { requireUser } from "../auth.js";
+import { decryptSecret, encryptSecret } from "../crypto.js";
+import { getDb } from "../db.js";
+import {
+  DEFAULT_OFFLINE_MODEL,
+  DEFAULT_OLLAMA_BASE_URL,
+  DEFAULT_ONLINE_MODEL,
+  testOllamaConnection,
+  testSarvamConnection,
+} from "../providers.js";
+
+export const projectsRouter = Router();
+projectsRouter.use(requireUser);
+
+interface ProjectRow {
+  id: string;
+  owner_id: string;
+  name: string;
+  client_name: string | null;
+  category: string | null;
+  description: string | null;
+  status_label: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface ConfigRow {
+  id: string;
+  project_id: string;
+  processing_mode: "online" | "offline";
+  provider: "sarvam" | "ollama";
+  model_identifier: string;
+  ollama_base_url: string | null;
+  encrypted_api_key: string | null;
+  key_iv: string | null;
+  key_auth_tag: string | null;
+  has_api_key: number;
+  configuration_status: string;
+  last_error: string | null;
+  last_tested_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export function sanitizeConfig(cfg: ConfigRow) {
+  return {
+    id: cfg.id,
+    project_id: cfg.project_id,
+    processing_mode: cfg.processing_mode,
+    provider: cfg.provider,
+    model_identifier: cfg.model_identifier,
+    ollama_base_url: cfg.ollama_base_url,
+    has_api_key: Boolean(cfg.has_api_key),
+    configuration_status: cfg.configuration_status,
+    last_error: cfg.last_error,
+    last_tested_at: cfg.last_tested_at,
+    created_at: cfg.created_at,
+    updated_at: cfg.updated_at,
+  };
+}
+
+export function assertProjectOwnership(
+  projectId: string,
+  userId: string,
+  res: Response
+): ProjectRow | null {
+  const db = getDb();
+  const project = db
+    .prepare("SELECT * FROM projects WHERE id = ?")
+    .get(projectId) as ProjectRow | undefined;
+
+  if (!project) {
+    res.status(404).json({ error: "Project not found." });
+    return null;
+  }
+
+  if (project.owner_id !== userId) {
+    res
+      .status(403)
+      .json({ error: "Forbidden: you do not own this project." });
+    return null;
+  }
+
+  return project;
+}
+
+projectsRouter.get("/", (req: Request, res: Response) => {
+  const db = getDb();
+  const projects = db
+    .prepare(
+      "SELECT * FROM projects WHERE owner_id = ? ORDER BY updated_at DESC"
+    )
+    .all(req.user!.id) as unknown as ProjectRow[];
+
+  const configStmt = db.prepare(
+    "SELECT * FROM project_processing_config WHERE project_id = ?"
+  );
+  const countStmt = db.prepare(
+    "SELECT COUNT(*) as total FROM source_documents WHERE project_id = ?"
+  );
+
+  const items = projects.map((p) => {
+    const cfg = configStmt.get(p.id) as ConfigRow | undefined;
+    const countRow = countStmt.get(p.id) as { total: number } | undefined;
+    return {
+      ...p,
+      source_count: countRow?.total ?? 0,
+      processing_config: cfg ? sanitizeConfig(cfg) : null,
+    };
+  });
+
+  res.json({ projects: items });
+});
+
+projectsRouter.post("/", async (req: Request, res: Response) => {
+  const {
+    name,
+    client_name,
+    category,
+    description,
+    processing_mode,
+    sarvam_api_key,
+    ollama_base_url,
+  } = req.body ?? {};
+
+  if (typeof name !== "string" || name.trim().length === 0) {
+    res.status(400).json({ error: "Project name is required." });
+    return;
+  }
+
+  if (processing_mode !== "online" && processing_mode !== "offline") {
+    res.status(400).json({
+      error: "processing_mode is required and must be 'online' or 'offline'.",
+    });
+    return;
+  }
+
+  const db = getDb();
+  const now = new Date().toISOString();
+  const projectId = `prj_${crypto.randomUUID().slice(0, 12)}`;
+  const configId = `cfg_${crypto.randomUUID().slice(0, 12)}`;
+
+  const provider = processing_mode === "online" ? "sarvam" : "ollama";
+  const modelIdentifier =
+    processing_mode === "online" ? DEFAULT_ONLINE_MODEL : DEFAULT_OFFLINE_MODEL;
+  const cleanOllamaUrl =
+    processing_mode === "offline"
+      ? (typeof ollama_base_url === "string" && ollama_base_url.trim()
+          ? ollama_base_url.trim()
+          : DEFAULT_OLLAMA_BASE_URL)
+      : null;
+
+  let encryptedKey: string | null = null;
+  let keyIv: string | null = null;
+  let keyAuthTag: string | null = null;
+  let hasApiKey = 0;
+  let initialStatus = "Not Configured";
+
+  if (
+    processing_mode === "online" &&
+    typeof sarvam_api_key === "string" &&
+    sarvam_api_key.trim().length > 0
+  ) {
+    const enc = encryptSecret(sarvam_api_key.trim());
+    encryptedKey = enc.encrypted;
+    keyIv = enc.iv;
+    keyAuthTag = enc.authTag;
+    hasApiKey = 1;
+    initialStatus = "Saved (Untested)";
+  } else if (processing_mode === "offline") {
+    const check = await testOllamaConnection(cleanOllamaUrl, modelIdentifier);
+    initialStatus = check.status;
+  }
+
+  db.exec("BEGIN");
+  try {
+    db.prepare(
+      `INSERT INTO projects (id, owner_id, name, client_name, category, description, status_label, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'Needs Input', ?, ?)`
+    ).run(
+      projectId,
+      req.user!.id,
+      name.trim(),
+      typeof client_name === "string" && client_name.trim()
+        ? client_name.trim()
+        : null,
+      typeof category === "string" && category.trim() ? category.trim() : null,
+      typeof description === "string" && description.trim()
+        ? description.trim()
+        : null,
+      now,
+      now
+    );
+
+    db.prepare(
+      `INSERT INTO project_processing_config (
+        id, project_id, processing_mode, provider, model_identifier,
+        ollama_base_url, encrypted_api_key, key_iv, key_auth_tag,
+        has_api_key, configuration_status, last_error, last_tested_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`
+    ).run(
+      configId,
+      projectId,
+      processing_mode,
+      provider,
+      modelIdentifier,
+      cleanOllamaUrl,
+      encryptedKey,
+      keyIv,
+      keyAuthTag,
+      hasApiKey,
+      initialStatus,
+      now,
+      now
+    );
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+
+  const created = db
+    .prepare("SELECT * FROM projects WHERE id = ?")
+    .get(projectId) as unknown as ProjectRow;
+  const cfg = db
+    .prepare("SELECT * FROM project_processing_config WHERE id = ?")
+    .get(configId) as unknown as ConfigRow;
+
+  res.status(201).json({
+    project: {
+      ...created,
+      source_count: 0,
+      processing_config: sanitizeConfig(cfg),
+    },
+  });
+});
+
+projectsRouter.get("/:id", (req: Request, res: Response) => {
+  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
+  if (!project) return;
+
+  const db = getDb();
+  const cfg = db
+    .prepare("SELECT * FROM project_processing_config WHERE project_id = ?")
+    .get(project.id) as ConfigRow | undefined;
+  const countRow = db
+    .prepare("SELECT COUNT(*) as total FROM source_documents WHERE project_id = ?")
+    .get(project.id) as { total: number } | undefined;
+
+  res.json({
+    project: {
+      ...project,
+      source_count: countRow?.total ?? 0,
+      processing_config: cfg ? sanitizeConfig(cfg) : null,
+    },
+  });
+});
+
+projectsRouter.patch("/:id", (req: Request, res: Response) => {
+  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
+  if (!project) return;
+
+  const { name, client_name, category, description } = req.body ?? {};
+  const nextName =
+    typeof name === "string" && name.trim() ? name.trim() : project.name;
+  const nextClient =
+    client_name !== undefined
+      ? typeof client_name === "string" && client_name.trim()
+        ? client_name.trim()
+        : null
+      : project.client_name;
+  const nextCat =
+    category !== undefined
+      ? typeof category === "string" && category.trim()
+        ? category.trim()
+        : null
+      : project.category;
+  const nextDesc =
+    description !== undefined
+      ? typeof description === "string" && description.trim()
+        ? description.trim()
+        : null
+      : project.description;
+
+  const now = new Date().toISOString();
+  const db = getDb();
+  db.prepare(
+    `UPDATE projects SET name = ?, client_name = ?, category = ?, description = ?, updated_at = ? WHERE id = ?`
+  ).run(nextName, nextClient, nextCat, nextDesc, now, project.id);
+
+  const updated = db
+    .prepare("SELECT * FROM projects WHERE id = ?")
+    .get(project.id) as unknown as ProjectRow;
+  res.json({ project: updated });
+});
+
+projectsRouter.delete("/:id", (req: Request, res: Response) => {
+  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
+  if (!project) return;
+
+  const db = getDb();
+  const sources = db
+    .prepare("SELECT storage_path FROM source_documents WHERE project_id = ?")
+    .all(project.id) as Array<{ storage_path: string | null }>;
+
+  db.prepare("DELETE FROM projects WHERE id = ?").run(project.id);
+
+  for (const s of sources) {
+    if (s.storage_path && fs.existsSync(s.storage_path)) {
+      fs.unlinkSync(s.storage_path);
+    }
+  }
+
+  res.json({ deleted: true, id: project.id });
+});
+
+projectsRouter.put("/:id/config", (req: Request, res: Response) => {
+  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
+  if (!project) return;
+
+  const { processing_mode, sarvam_api_key, clear_api_key, ollama_base_url, model_identifier } =
+    req.body ?? {};
+
+  if (processing_mode !== "online" && processing_mode !== "offline") {
+    res.status(400).json({
+      error: "processing_mode must be 'online' or 'offline'.",
+    });
+    return;
+  }
+
+  const db = getDb();
+  const existing = db
+    .prepare("SELECT * FROM project_processing_config WHERE project_id = ?")
+    .get(project.id) as ConfigRow | undefined;
+
+  const now = new Date().toISOString();
+  const provider = processing_mode === "online" ? "sarvam" : "ollama";
+  const model =
+    typeof model_identifier === "string" && model_identifier.trim()
+      ? model_identifier.trim()
+      : processing_mode === "online"
+        ? DEFAULT_ONLINE_MODEL
+        : DEFAULT_OFFLINE_MODEL;
+
+  const nextOllamaUrl =
+    processing_mode === "offline"
+      ? typeof ollama_base_url === "string" && ollama_base_url.trim()
+        ? ollama_base_url.trim()
+        : existing?.ollama_base_url || DEFAULT_OLLAMA_BASE_URL
+      : existing?.ollama_base_url || null;
+
+  let encryptedKey = existing?.encrypted_api_key ?? null;
+  let keyIv = existing?.key_iv ?? null;
+  let keyAuthTag = existing?.key_auth_tag ?? null;
+  let hasApiKey = existing?.has_api_key ?? 0;
+  let nextStatus =
+    processing_mode === "online"
+      ? hasApiKey
+        ? "Saved (Untested)"
+        : "Not Configured"
+      : "Not Tested";
+
+  if (clear_api_key === true) {
+    encryptedKey = null;
+    keyIv = null;
+    keyAuthTag = null;
+    hasApiKey = 0;
+    if (processing_mode === "online") nextStatus = "Not Configured";
+  } else if (
+    typeof sarvam_api_key === "string" &&
+    sarvam_api_key.trim().length > 0
+  ) {
+    const enc = encryptSecret(sarvam_api_key.trim());
+    encryptedKey = enc.encrypted;
+    keyIv = enc.iv;
+    keyAuthTag = enc.authTag;
+    hasApiKey = 1;
+    if (processing_mode === "online") nextStatus = "Saved (Untested)";
+  }
+
+  if (existing) {
+    db.prepare(
+      `UPDATE project_processing_config
+       SET processing_mode = ?, provider = ?, model_identifier = ?,
+           ollama_base_url = ?, encrypted_api_key = ?, key_iv = ?, key_auth_tag = ?,
+           has_api_key = ?, configuration_status = ?, last_error = NULL, updated_at = ?
+       WHERE project_id = ?`
+    ).run(
+      processing_mode,
+      provider,
+      model,
+      nextOllamaUrl,
+      encryptedKey,
+      keyIv,
+      keyAuthTag,
+      hasApiKey,
+      nextStatus,
+      now,
+      project.id
+    );
+  } else {
+    db.prepare(
+      `INSERT INTO project_processing_config (
+        id, project_id, processing_mode, provider, model_identifier,
+        ollama_base_url, encrypted_api_key, key_iv, key_auth_tag,
+        has_api_key, configuration_status, last_error, last_tested_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`
+    ).run(
+      `cfg_${crypto.randomUUID().slice(0, 12)}`,
+      project.id,
+      processing_mode,
+      provider,
+      model,
+      nextOllamaUrl,
+      encryptedKey,
+      keyIv,
+      keyAuthTag,
+      hasApiKey,
+      nextStatus,
+      now,
+      now
+    );
+  }
+
+  db.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").run(
+    now,
+    project.id
+  );
+
+  const updated = db
+    .prepare("SELECT * FROM project_processing_config WHERE project_id = ?")
+    .get(project.id) as unknown as ConfigRow;
+  res.json({ config: sanitizeConfig(updated) });
+});
+
+projectsRouter.post("/:id/config/test", async (req: Request, res: Response) => {
+  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
+  if (!project) return;
+
+  const db = getDb();
+  const cfg = db
+    .prepare("SELECT * FROM project_processing_config WHERE project_id = ?")
+    .get(project.id) as ConfigRow | undefined;
+
+  if (!cfg) {
+    res.status(400).json({ error: "Project processing configuration missing." });
+    return;
+  }
+
+  const now = new Date().toISOString();
+  let result;
+
+  if (cfg.processing_mode === "online") {
+    let plaintextKey: string | null = null;
+    if (
+      cfg.has_api_key &&
+      cfg.encrypted_api_key &&
+      cfg.key_iv &&
+      cfg.key_auth_tag
+    ) {
+      plaintextKey = decryptSecret(
+        cfg.encrypted_api_key,
+        cfg.key_iv,
+        cfg.key_auth_tag
+      );
+    }
+    result = await testSarvamConnection(plaintextKey);
+  } else {
+    result = await testOllamaConnection(
+      cfg.ollama_base_url,
+      cfg.model_identifier
+    );
+  }
+
+  const lastError = result.status === "Connected" ? null : result.detail;
+  db.prepare(
+    `UPDATE project_processing_config
+     SET configuration_status = ?, last_error = ?, last_tested_at = ?, updated_at = ?
+     WHERE project_id = ?`
+  ).run(result.status, lastError, now, now, project.id);
+
+  const updated = db
+    .prepare("SELECT * FROM project_processing_config WHERE project_id = ?")
+    .get(project.id) as unknown as ConfigRow;
+
+  res.json({
+    test_result: result,
+    config: sanitizeConfig(updated),
+  });
+});
