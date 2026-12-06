@@ -1,0 +1,317 @@
+import type {
+  AnalysisContextInput,
+  EvidenceRef,
+  RawAnalysisPayload,
+  RawRequirementItem,
+  RequirementPriority,
+  RequirementStatus,
+  VagueTermItem,
+} from "./types.js";
+
+const VALID_STATUSES = new Set<RequirementStatus>([
+  "confirmed",
+  "unclear",
+  "missing",
+  "conflicting",
+]);
+const VALID_PRIORITIES = new Set<RequirementPriority>(["high", "medium", "low"]);
+
+export const VAGUE_TERMS_LEXICON: Array<{
+  phrase: string;
+  why_vague: string;
+  missing_decision: string;
+  suggested_clarification: string;
+}> = [
+  {
+    phrase: "modern",
+    why_vague: "Subjective visual term with no concrete layout or style criteria.",
+    missing_decision: "Brand aesthetic, colour direction, and reference examples.",
+    suggested_clarification:
+      "Please share 2–3 reference websites that reflect the visual style you have in mind.",
+  },
+  {
+    phrase: "quickly",
+    why_vague: "Relative urgency term without a calendar deadline.",
+    missing_decision: "Exact target launch date or delivery window.",
+    suggested_clarification: "What exact target date do you need this delivered by?",
+  },
+  {
+    phrase: "before the festival",
+    why_vague: "Does not specify which festival or exact go-live date.",
+    missing_decision: "Festival name and hard launch date.",
+    suggested_clarification:
+      "Which specific festival are you targeting, and what is the exact go-live date?",
+  },
+  {
+    phrase: "sorted later",
+    why_vague: "Defers content ownership and delivery schedule.",
+    missing_decision: "Who provides copy/assets and by when.",
+    suggested_clarification:
+      "Who will provide the final text and images, and by what date?",
+  },
+  {
+    phrase: "simple",
+    why_vague: "Does not define which features are included or excluded.",
+    missing_decision: "Exact feature boundaries.",
+    suggested_clarification: "Which core actions must be included in v1?",
+  },
+  {
+    phrase: "user-friendly",
+    why_vague: "General usability goal without measurable criteria.",
+    missing_decision: "Target user workflows and accessibility expectations.",
+    suggested_clarification: "Who are the primary users and what flows matter most?",
+  },
+  {
+    phrase: "fast",
+    why_vague: "No concrete performance or timeline metric.",
+    missing_decision: "Load-time target or project delivery date.",
+    suggested_clarification: "Are there specific performance or deadline targets?",
+  },
+  {
+    phrase: "secure",
+    why_vague: "Does not specify authentication, compliance, or data rules.",
+    missing_decision: "Auth method and security requirements.",
+    suggested_clarification: "What login and data-protection rules are required?",
+  },
+  {
+    phrase: "professional",
+    why_vague: "Subjective brand tone expectation.",
+    missing_decision: "Visual tone and reference examples.",
+    suggested_clarification: "Can you share examples of the tone you prefer?",
+  },
+  {
+    phrase: "responsive",
+    why_vague: "Does not specify mobile/tablet breakpoints or priorities.",
+    missing_decision: "Primary target devices.",
+    suggested_clarification: "Should mobile or desktop experience be prioritized?",
+  },
+  {
+    phrase: "asap",
+    why_vague: "No concrete delivery date.",
+    missing_decision: "Exact launch deadline.",
+    suggested_clarification: "What is the earliest required calendar date?",
+  },
+  {
+    phrase: "soon",
+    why_vague: "Open-ended timeframe.",
+    missing_decision: "Exact milestone dates.",
+    suggested_clarification: "When would you like to launch?",
+  },
+  {
+    phrase: "affordable",
+    why_vague: "Budget range is unstated.",
+    missing_decision: "Target budget range.",
+    suggested_clarification: "What budget range are you planning for this project?",
+  },
+  {
+    phrase: "high quality",
+    why_vague: "Subjective quality expectation without acceptance criteria.",
+    missing_decision: "Concrete acceptance criteria.",
+    suggested_clarification: "How will you evaluate that the deliverable is ready?",
+  },
+  {
+    phrase: "easy to use",
+    why_vague: "Does not specify onboarding or workflow expectations.",
+    missing_decision: "User flow expectations.",
+    suggested_clarification: "Which tasks should users complete with minimal steps?",
+  },
+];
+
+function norm(s: string): string {
+  return s.toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+export interface ValidatedRequirement extends RawRequirementItem {
+  req_code: string;
+  validation_warnings: string[];
+}
+
+export interface ValidatedAnalysisOutput {
+  summary: string;
+  requirements: ValidatedRequirement[];
+  vague_terms: VagueTermItem[];
+  missing_information: RawAnalysisPayload["missing_information"];
+  conflicts: RawAnalysisPayload["conflicts"];
+  open_decisions: RawAnalysisPayload["open_decisions"];
+  analysis_warnings: string[];
+}
+
+export function validateAndGuardAnalysis(
+  raw: RawAnalysisPayload,
+  input: AnalysisContextInput
+): ValidatedAnalysisOutput {
+  const analysisWarnings: string[] = [...(raw.analysis_warnings ?? [])];
+
+  const evidenceMap = new Map(
+    input.evidenceUnits.map((e) => [e.id, e] as const)
+  );
+  const combinedSourceNorm = norm(
+    [
+      ...input.sources.map((s) => s.raw_text || ""),
+      ...input.evidenceUnits.map((e) => e.exact_quote),
+    ].join("\n")
+  );
+
+  const seenTitles = new Set<string>();
+  const validatedReqs: ValidatedRequirement[] = [];
+
+  const rawReqs = Array.isArray(raw.requirements) ? raw.requirements : [];
+
+  for (let i = 0; i < rawReqs.length; i++) {
+    const r = rawReqs[i];
+    if (!r || typeof r.title !== "string" || !r.title.trim()) {
+      analysisWarnings.push(`Skipped malformed requirement at index ${i}.`);
+      continue;
+    }
+
+    const titleKey = norm(r.title);
+    if (seenTitles.has(titleKey)) {
+      analysisWarnings.push(`Deduplicated repeated requirement "${r.title}".`);
+      continue;
+    }
+    seenTitles.add(titleKey);
+
+    const warnings: string[] = [];
+    let status: RequirementStatus = VALID_STATUSES.has(r.status)
+      ? r.status
+      : "unclear";
+    if (!VALID_STATUSES.has(r.status)) {
+      warnings.push(`Invalid status "${String(r.status)}" coerced to unclear.`);
+    }
+
+    const priority: RequirementPriority = VALID_PRIORITIES.has(r.priority)
+      ? r.priority
+      : "medium";
+
+    let verifiedEvidence: EvidenceRef[] = [];
+
+    if (status === "missing") {
+      // Missing items must never carry fabricated quotations
+      if (Array.isArray(r.evidence) && r.evidence.length > 0) {
+        warnings.push("Stripped evidence quotation from missing requirement.");
+      }
+      verifiedEvidence = [];
+    } else if (Array.isArray(r.evidence)) {
+      for (const ev of r.evidence) {
+        if (!ev || typeof ev.exact_quote !== "string" || !ev.exact_quote.trim()) {
+          continue;
+        }
+        const quoteNorm = norm(ev.exact_quote);
+        const storedEv = ev.evidence_id ? evidenceMap.get(ev.evidence_id) : undefined;
+        const quoteExistsInSource = combinedSourceNorm.includes(quoteNorm);
+
+        if (storedEv && quoteExistsInSource) {
+          verifiedEvidence.push({
+            evidence_id: storedEv.id,
+            source_id: storedEv.source_id,
+            exact_quote: ev.exact_quote.trim(),
+            location: storedEv.location_metadata,
+          });
+        } else if (quoteExistsInSource) {
+          // Match to best evidence unit if LLM omitted/mis-typed evidence_id
+          const matchedUnit = input.evidenceUnits.find(
+            (u) =>
+              norm(u.exact_quote).includes(quoteNorm) ||
+              quoteNorm.includes(norm(u.exact_quote))
+          );
+          if (matchedUnit) {
+            verifiedEvidence.push({
+              evidence_id: matchedUnit.id,
+              source_id: matchedUnit.source_id,
+              exact_quote: ev.exact_quote.trim(),
+              location: matchedUnit.location_metadata,
+            });
+          } else {
+            warnings.push(
+              `Evidence ID "${ev.evidence_id}" not found for quote "${ev.exact_quote}".`
+            );
+          }
+        } else {
+          warnings.push(
+            `Rejected unverified quotation not found in sources: "${ev.exact_quote}".`
+          );
+        }
+      }
+    }
+
+    // Hallucination guard: Confirmed requires at least one verified quotation
+    if (status === "confirmed" && verifiedEvidence.length === 0) {
+      status = "unclear";
+      warnings.push(
+        "No verified source quotation matched; downgraded from confirmed to unclear."
+      );
+    }
+
+    validatedReqs.push({
+      req_code: `REQ-${String(validatedReqs.length + 1).padStart(2, "0")}`,
+      requirement_id: r.requirement_id,
+      title: r.title.trim(),
+      description:
+        typeof r.description === "string" && r.description.trim()
+          ? r.description.trim()
+          : r.title.trim(),
+      category:
+        typeof r.category === "string" && r.category.trim()
+          ? r.category.trim()
+          : "General",
+      status,
+      priority,
+      evidence: verifiedEvidence,
+      ambiguity:
+        typeof r.ambiguity === "string" && r.ambiguity.trim()
+          ? r.ambiguity.trim()
+          : null,
+      conflicts: Array.isArray(r.conflicts) ? r.conflicts : [],
+      clarification_needed:
+        status !== "confirmed" ? true : Boolean(r.clarification_needed),
+      clarification_question:
+        typeof r.clarification_question === "string" &&
+        r.clarification_question.trim()
+          ? r.clarification_question.trim()
+          : status !== "confirmed"
+            ? `Please clarify "${r.title.trim()}" before finalizing scope.`
+            : null,
+      rationale: r.rationale ?? null,
+      validation_warnings: warnings,
+    });
+  }
+
+  // Deterministic extensible vague-term scan across stored evidenceUnits
+  const vagueTerms: VagueTermItem[] = Array.isArray(raw.vague_terms)
+    ? [...raw.vague_terms]
+    : [];
+  const seenVague = new Set(vagueTerms.map((v) => norm(v.phrase)));
+
+  for (const lex of VAGUE_TERMS_LEXICON) {
+    if (seenVague.has(lex.phrase)) continue;
+    const matchEv = input.evidenceUnits.find((ev) =>
+      norm(ev.exact_quote).includes(lex.phrase)
+    );
+    if (matchEv) {
+      seenVague.add(lex.phrase);
+      vagueTerms.push({
+        phrase: lex.phrase,
+        source_id: matchEv.source_id,
+        evidence_id: matchEv.id,
+        why_vague: lex.why_vague,
+        missing_decision: lex.missing_decision,
+        suggested_clarification: lex.suggested_clarification,
+      });
+    }
+  }
+
+  return {
+    summary:
+      typeof raw.summary === "string" && raw.summary.trim()
+        ? raw.summary.trim()
+        : "Requirement analysis completed from project sources.",
+    requirements: validatedReqs,
+    vague_terms: vagueTerms,
+    missing_information: Array.isArray(raw.missing_information)
+      ? raw.missing_information
+      : [],
+    conflicts: Array.isArray(raw.conflicts) ? raw.conflicts : [],
+    open_decisions: Array.isArray(raw.open_decisions) ? raw.open_decisions : [],
+    analysis_warnings: analysisWarnings,
+  };
+}

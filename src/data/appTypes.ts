@@ -51,9 +51,72 @@ export interface SourceDocument {
   processing_status: string;
   extraction_status: string;
   error_status: string | null;
+  warnings?: string[];
   processing_mode_used: ProcessingMode;
   uploaded_at: string;
   updated_at: string;
+}
+
+export interface ContentBlock {
+  id: string;
+  source_id: string;
+  project_id: string;
+  content: string;
+  content_type: string;
+  page_number: number | null;
+  paragraph_number: number | null;
+  line_start: number | null;
+  line_end: number | null;
+  bounding_box: string | null;
+  extraction_method: string;
+  extraction_confidence: number | null;
+  sequence_number: number;
+}
+
+export interface EvidenceUnit {
+  id: string;
+  project_id: string;
+  source_id: string;
+  block_id: string;
+  exact_quote: string;
+  normalized_text: string;
+  location_metadata: string;
+  evidence_type: string;
+}
+
+export interface ProcessingJob {
+  id: string;
+  status: string;
+  processing_mode: ProcessingMode;
+  provider: ProviderName;
+  model_identifier: string;
+  external_job_id: string | null;
+  error_message: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SourceDetailsResponse {
+  source: SourceDocument;
+  blocks: ContentBlock[];
+  evidence: EvidenceUnit[];
+  jobs: ProcessingJob[];
+}
+
+export interface RagSearchResult {
+  chunk_id: string;
+  chunk_text: string;
+  source_id: string;
+  source_label: string;
+  evidence_ids: string[];
+  location_metadata: {
+    page_number: number | null;
+    paragraph_number: number | null;
+    line_start: number | null;
+    line_end: number | null;
+  };
+  score: number;
+  match_type: "hybrid" | "semantic" | "keyword";
 }
 
 export interface ProviderTestResult {

@@ -1,0 +1,425 @@
+import crypto from "node:crypto";
+import { decryptSecret } from "../crypto.js";
+import { getDb } from "../db.js";
+import { searchProjectEvidence } from "../intelligence/rag.js";
+import { DEFAULT_OLLAMA_BASE_URL } from "../providers.js";
+import { OllamaReasoningAdapter } from "./ollamaAdapter.js";
+import {
+  SarvamReasoningAdapter,
+  buildStandardBriefSections,
+} from "./sarvamAdapter.js";
+import type { AIReasoningProvider, AnalysisContextInput } from "./types.js";
+import { validateAndGuardAnalysis } from "./validator.js";
+
+export interface AnalysisDiff {
+  previous_version: number;
+  new_items: string[];
+  changed_items: string[];
+  resolved_items: string[];
+  still_open_items: string[];
+  protected_manual_items: string[];
+}
+
+export async function runProjectAnalysis(params: {
+  projectId: string;
+  confirmReplaceApproved?: boolean;
+}) {
+  const { projectId, confirmReplaceApproved = false } = params;
+  const db = getDb();
+
+  const project = db
+    .prepare("SELECT * FROM projects WHERE id = ?")
+    .get(projectId) as
+    | {
+        id: string;
+        name: string;
+        category: string | null;
+        description: string | null;
+      }
+    | undefined;
+  if (!project) {
+    throw new Error("Project not found.");
+  }
+
+  const cfg = db
+    .prepare("SELECT * FROM project_processing_config WHERE project_id = ?")
+    .get(projectId) as
+    | {
+        processing_mode: "online" | "offline";
+        provider: "sarvam" | "ollama";
+        model_identifier: string;
+        ollama_base_url: string | null;
+        encrypted_api_key: string | null;
+        key_iv: string | null;
+        key_auth_tag: string | null;
+        has_api_key: number;
+      }
+    | undefined;
+
+  if (!cfg) {
+    throw new Error("Project processing configuration not found.");
+  }
+
+  const sources = db
+    .prepare(
+      "SELECT id, source_label, source_type, raw_text FROM source_documents WHERE project_id = ? ORDER BY uploaded_at ASC"
+    )
+    .all(projectId) as Array<{
+    id: string;
+    source_label: string;
+    source_type: string;
+    raw_text: string | null;
+  }>;
+
+  if (sources.length === 0) {
+    throw new Error(
+      "Add at least one client message or document before running requirement analysis."
+    );
+  }
+
+  const evidenceRows = db
+    .prepare(
+      "SELECT id, source_id, block_id, exact_quote, location_metadata FROM evidence_units WHERE project_id = ? ORDER BY created_at ASC"
+    )
+    .all(projectId) as Array<{
+    id: string;
+    source_id: string;
+    block_id: string;
+    exact_quote: string;
+    location_metadata: string;
+  }>;
+
+  const evidenceUnits = evidenceRows.map((e) => ({
+    id: e.id,
+    source_id: e.source_id,
+    block_id: e.block_id,
+    exact_quote: e.exact_quote,
+    location_metadata: JSON.parse(e.location_metadata) as Record<
+      string,
+      unknown
+    >,
+  }));
+
+  const ragOut = await searchProjectEvidence({
+    projectId,
+    query: `${project.name} requirements timeline budget features`,
+    topK: 8,
+  });
+
+  const prevAnalysis = db
+    .prepare(
+      "SELECT * FROM analyses WHERE project_id = ? ORDER BY version_number DESC LIMIT 1"
+    )
+    .get(projectId) as
+    | { id: string; version_number: number }
+    | undefined;
+
+  const prevReqs = prevAnalysis
+    ? (db
+        .prepare("SELECT * FROM requirements WHERE analysis_id = ?")
+        .all(prevAnalysis.id) as Array<{
+        id: string;
+        req_code: string;
+        title: string;
+        status: "confirmed" | "unclear" | "missing" | "conflicting";
+        user_approved: number;
+        manually_edited: number;
+      }>)
+    : [];
+
+  let adapter: AIReasoningProvider;
+  if (cfg.processing_mode === "online") {
+    if (
+      !cfg.has_api_key ||
+      !cfg.encrypted_api_key ||
+      !cfg.key_iv ||
+      !cfg.key_auth_tag
+    ) {
+      throw new Error(
+        "Online Mode requires a valid Sarvam API subscription key configured for this project."
+      );
+    }
+    const apiKey = decryptSecret(
+      cfg.encrypted_api_key,
+      cfg.key_iv,
+      cfg.key_auth_tag
+    );
+    adapter = new SarvamReasoningAdapter(apiKey, cfg.model_identifier);
+  } else {
+    adapter = new OllamaReasoningAdapter(
+      cfg.ollama_base_url || DEFAULT_OLLAMA_BASE_URL,
+      cfg.model_identifier || "qwen3:8b"
+    );
+  }
+
+  const input: AnalysisContextInput = {
+    projectId: project.id,
+    projectName: project.name,
+    projectCategory: project.category,
+    projectDescription: project.description,
+    sources,
+    evidenceUnits,
+    ragPassages: ragOut.results.map((r) => ({
+      source_id: r.source_id,
+      chunk_text: r.chunk_text,
+      evidence_ids: r.evidence_ids,
+    })),
+    existingApprovedRequirements: prevReqs
+      .filter((r) => r.user_approved === 1)
+      .map((r) => ({
+        id: r.id,
+        req_code: r.req_code,
+        title: r.title,
+        status: r.status,
+      })),
+  };
+
+  const rawPayload = await adapter.analyze_requirements(input);
+  const validated = validateAndGuardAnalysis(rawPayload, input);
+  const briefSections = await adapter.generate_brief_sections(
+    validated.summary,
+    validated.requirements
+  );
+
+  // Compute re-analysis diff if previous version exists
+  let diff: AnalysisDiff | null = null;
+  if (prevAnalysis) {
+    const prevByTitle = new Map(
+      prevReqs.map((r) => [r.title.toLowerCase(), r] as const)
+    );
+    const newItems: string[] = [];
+    const changedItems: string[] = [];
+    const resolvedItems: string[] = [];
+    const stillOpenItems: string[] = [];
+    const protectedManual: string[] = [];
+
+    for (const req of validated.requirements) {
+      const old = prevByTitle.get(req.title.toLowerCase());
+      if (!old) {
+        newItems.push(req.title);
+      } else {
+        if ((old.manually_edited || old.user_approved) && !confirmReplaceApproved) {
+          protectedManual.push(old.title);
+        }
+        if (old.status !== req.status) {
+          changedItems.push(`${req.title} (${old.status} → ${req.status})`);
+          if (req.status === "confirmed") {
+            resolvedItems.push(req.title);
+          }
+        } else if (req.status !== "confirmed") {
+          stillOpenItems.push(req.title);
+        }
+      }
+    }
+
+    diff = {
+      previous_version: prevAnalysis.version_number,
+      new_items: newItems,
+      changed_items: changedItems,
+      resolved_items: resolvedItems,
+      still_open_items: stillOpenItems,
+      protected_manual_items: protectedManual,
+    };
+  }
+
+  const now = new Date().toISOString();
+  const analysisId = `anl_${crypto.randomUUID().slice(0, 12)}`;
+  const versionNumber = (prevAnalysis?.version_number ?? 0) + 1;
+
+  db.exec("BEGIN");
+  try {
+    db.prepare(
+      `INSERT INTO analyses (
+        id, project_id, version_number, provider, model_identifier, summary,
+        vague_terms_json, missing_info_json, conflicts_json, open_decisions_json,
+        warnings_json, diff_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      analysisId,
+      project.id,
+      versionNumber,
+      adapter.providerName,
+      adapter.modelIdentifier,
+      validated.summary,
+      JSON.stringify(validated.vague_terms),
+      JSON.stringify(validated.missing_information),
+      JSON.stringify(validated.conflicts),
+      JSON.stringify(validated.open_decisions),
+      JSON.stringify(validated.analysis_warnings),
+      diff ? JSON.stringify(diff) : null,
+      now
+    );
+
+    const insertReq = db.prepare(
+      `INSERT INTO requirements (
+        id, analysis_id, project_id, req_code, title, description, category,
+        status, priority, evidence_json, ambiguity_json, conflicts_json,
+        clarification_needed, clarification_question, validation_warnings_json,
+        user_approved, manually_edited, freelancer_note, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, NULL, ?, ?)`
+    );
+
+    const insertClar = db.prepare(
+      `INSERT INTO clarifications (
+        id, analysis_id, project_id, requirement_id, req_code, title,
+        req_status, priority, question, rationale, source_quote, status,
+        client_reply, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', NULL, ?, ?)`
+    );
+
+    for (const req of validated.requirements) {
+      const reqId = `req_${crypto.randomUUID().slice(0, 12)}`;
+      insertReq.run(
+        reqId,
+        analysisId,
+        project.id,
+        req.req_code,
+        req.title,
+        req.description,
+        req.category,
+        req.status,
+        req.priority,
+        JSON.stringify(req.evidence),
+        req.ambiguity ? JSON.stringify(req.ambiguity) : null,
+        JSON.stringify(req.conflicts),
+        req.clarification_needed ? 1 : 0,
+        req.clarification_question ?? null,
+        JSON.stringify(req.validation_warnings),
+        now,
+        now
+      );
+
+      if (req.status !== "confirmed") {
+        insertClar.run(
+          `clr_${crypto.randomUUID().slice(0, 12)}`,
+          analysisId,
+          project.id,
+          reqId,
+          req.req_code,
+          req.title,
+          req.status,
+          req.priority,
+          req.clarification_question ||
+            `Please clarify "${req.title}" before finalizing scope.`,
+          req.ambiguity || req.rationale || null,
+          req.evidence[0]?.exact_quote ?? null,
+          now,
+          now
+        );
+      }
+    }
+
+    db.prepare(
+      `INSERT INTO brief_drafts (id, analysis_id, project_id, executive_summary, sections_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      `brf_${crypto.randomUUID().slice(0, 12)}`,
+      analysisId,
+      project.id,
+      validated.summary,
+      JSON.stringify(
+        briefSections.length > 0
+          ? briefSections
+          : buildStandardBriefSections(validated.summary, validated.requirements)
+      ),
+      now,
+      now
+    );
+
+    const hasUnclear = validated.requirements.some(
+      (r) => r.status !== "confirmed"
+    );
+    db.prepare(
+      "UPDATE projects SET status_label = ?, updated_at = ? WHERE id = ?"
+    ).run(hasUnclear ? "Needs Clarification" : "Brief Ready", now, project.id);
+
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+
+  return getLatestAnalysisForProject(project.id);
+}
+
+export function getLatestAnalysisForProject(projectId: string) {
+  const db = getDb();
+  const analysis = db
+    .prepare(
+      "SELECT * FROM analyses WHERE project_id = ? ORDER BY version_number DESC LIMIT 1"
+    )
+    .get(projectId) as
+    | {
+        id: string;
+        project_id: string;
+        version_number: number;
+        provider: string;
+        model_identifier: string;
+        summary: string;
+        vague_terms_json: string;
+        missing_info_json: string;
+        conflicts_json: string;
+        open_decisions_json: string;
+        warnings_json: string;
+        diff_json: string | null;
+        created_at: string;
+      }
+    | undefined;
+
+  if (!analysis) return null;
+
+  const reqs = db
+    .prepare(
+      "SELECT * FROM requirements WHERE analysis_id = ? ORDER BY req_code ASC"
+    )
+    .all(analysis.id) as Array<Record<string, unknown>>;
+
+  const clarifications = db
+    .prepare(
+      "SELECT * FROM clarifications WHERE analysis_id = ? ORDER BY req_code ASC"
+    )
+    .all(analysis.id) as Array<Record<string, unknown>>;
+
+  const brief = db
+    .prepare("SELECT * FROM brief_drafts WHERE analysis_id = ? LIMIT 1")
+    .get(analysis.id) as Record<string, unknown> | undefined;
+
+  return {
+    analysis: {
+      id: analysis.id,
+      project_id: analysis.project_id,
+      version_number: analysis.version_number,
+      provider: analysis.provider,
+      model_identifier: analysis.model_identifier,
+      summary: analysis.summary,
+      vague_terms: JSON.parse(analysis.vague_terms_json),
+      missing_information: JSON.parse(analysis.missing_info_json),
+      conflicts: JSON.parse(analysis.conflicts_json),
+      open_decisions: JSON.parse(analysis.open_decisions_json),
+      warnings: JSON.parse(analysis.warnings_json),
+      diff: analysis.diff_json ? JSON.parse(analysis.diff_json) : null,
+      created_at: analysis.created_at,
+    },
+    requirements: reqs.map((r) => ({
+      ...r,
+      evidence: JSON.parse(String(r.evidence_json || "[]")),
+      ambiguity: r.ambiguity_json
+        ? JSON.parse(String(r.ambiguity_json))
+        : null,
+      conflicts: JSON.parse(String(r.conflicts_json || "[]")),
+      validation_warnings: JSON.parse(
+        String(r.validation_warnings_json || "[]")
+      ),
+      clarification_needed: Boolean(r.clarification_needed),
+      user_approved: Boolean(r.user_approved),
+      manually_edited: Boolean(r.manually_edited),
+    })),
+    clarifications,
+    brief: brief
+      ? {
+          ...brief,
+          sections: JSON.parse(String(brief.sections_json || "[]")),
+        }
+      : null,
+  };
+}

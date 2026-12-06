@@ -2,7 +2,9 @@ import type {
   ProcessingMode,
   ProjectProcessingConfig,
   ProviderTestResult,
+  RagSearchResult,
   RealProject,
+  SourceDetailsResponse,
   SourceDocument,
   WorkspaceUser,
 } from "@/data/appTypes";
@@ -223,5 +225,34 @@ export async function deleteProjectSource(
       sourceId
     )}`,
     { method: "DELETE" }
+  );
+}
+
+export async function getSourceDetails(
+  projectId: string,
+  sourceId: string
+): Promise<SourceDetailsResponse> {
+  return apiJson<SourceDetailsResponse>(
+    `/api/projects/${encodeURIComponent(projectId)}/sources/${encodeURIComponent(
+      sourceId
+    )}/details`
+  );
+}
+
+export async function searchProjectEvidenceApi(
+  projectId: string,
+  payload: {
+    query: string;
+    source_id?: string;
+    content_type?: string;
+    top_k?: number;
+  }
+): Promise<{ results: RagSearchResult[]; semantic_available: boolean }> {
+  return apiJson(
+    `/api/projects/${encodeURIComponent(projectId)}/rag/search`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
   );
 }

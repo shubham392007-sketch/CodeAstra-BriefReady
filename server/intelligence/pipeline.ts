@@ -1,0 +1,590 @@
+import { execFile, spawn } from "node:child_process";
+import crypto from "node:crypto";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { decryptSecret } from "../crypto.js";
+import { DATA_DIR, getDb } from "../db.js";
+import { DEFAULT_OLLAMA_BASE_URL } from "../providers.js";
+import { parseWithSarvamDocAi } from "./sarvamDocAi.js";
+import type {
+  ExtractionOutput,
+  LocationMetadata,
+  NormalizedBlock,
+} from "./types.js";
+
+const execFileAsync = promisify(execFile);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PYTHON_WORKER = path.resolve(
+  __dirname,
+  "..",
+  "python",
+  "intelligence_worker.py"
+);
+export const CHROMA_DIR = path.join(DATA_DIR, "chroma");
+
+function parseWorkerJson<T>(stdout: string): T {
+  const lines = stdout
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (lines[i].startsWith("{")) {
+      return JSON.parse(lines[i]) as T;
+    }
+  }
+  return JSON.parse(stdout) as T;
+}
+
+function runPythonStdin(cmd: string, payload: unknown): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("python", [PYTHON_WORKER, cmd], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => {
+      stdout += d.toString();
+    });
+    child.stderr.on("data", (d) => {
+      stderr += d.toString();
+    });
+    child.on("error", (err) => reject(err));
+    child.on("close", (code) => {
+      if (code !== 0) {
+        reject(new Error(stderr || `Python worker exited with ${code}`));
+        return;
+      }
+      try {
+        resolve(parseWorkerJson<Record<string, unknown>>(stdout || "{}"));
+      } catch (err) {
+        reject(err);
+      }
+    });
+    child.stdin.write(JSON.stringify(payload));
+    child.stdin.end();
+  });
+}
+
+export async function runPythonQuery(payload: {
+  project_id: string;
+  query: string;
+  source_id?: string;
+  top_k: number;
+  ollama_url: string;
+}) {
+  return runPythonStdin("query", {
+    ...payload,
+    chroma_dir: CHROMA_DIR,
+    embedding_model: "nomic-embed-text",
+  });
+}
+
+export async function deleteSourceFromVectorIndex(
+  projectId: string,
+  sourceId: string
+): Promise<void> {
+  try {
+    await runPythonStdin("delete", {
+      project_id: projectId,
+      source_id: sourceId,
+      chroma_dir: CHROMA_DIR,
+    });
+  } catch {
+    // Non-fatal if Chroma collection does not exist yet
+  }
+}
+
+function updateSourceAndJobStatus(
+  sourceId: string,
+  jobId: string,
+  status: {
+    processing_status: string;
+    extraction_status: string;
+    job_status: string;
+    error_status?: string | null;
+    warnings?: string[];
+    external_job_id?: string | null;
+  }
+) {
+  const db = getDb();
+  const now = new Date().toISOString();
+  db.prepare(
+    `UPDATE source_documents
+     SET processing_status = ?, extraction_status = ?, error_status = ?, warnings_json = ?, updated_at = ?
+     WHERE id = ?`
+  ).run(
+    status.processing_status,
+    status.extraction_status,
+    status.error_status ?? null,
+    status.warnings ? JSON.stringify(status.warnings) : null,
+    now,
+    sourceId
+  );
+
+  db.prepare(
+    `UPDATE processing_jobs
+     SET status = ?, error_message = ?, external_job_id = COALESCE(?, external_job_id), updated_at = ?
+     WHERE id = ?`
+  ).run(
+    status.job_status,
+    status.error_status ?? null,
+    status.external_job_id ?? null,
+    now,
+    jobId
+  );
+}
+
+function segmentBlockIntoStatements(text: string): string[] {
+  const lines = text
+    .split(/\n+/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const quotes: string[] = [];
+  for (const line of lines) {
+    // Split long multi-sentence paragraphs carefully without altering wording
+    const sentences = line
+      .split(/(?<=[.!?])\s+(?=[A-Z0-9"“])/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const s of sentences) {
+      quotes.push(s);
+    }
+  }
+  return quotes.length > 0 ? quotes : [text.trim()];
+}
+
+function extractPastedMessageBlocks(rawText: string): ExtractionOutput {
+  if (!rawText || !rawText.trim()) {
+    return {
+      status: "Failed",
+      blocks: [],
+      warnings: [],
+      error: "Pasted message is empty.",
+    };
+  }
+
+  const lines = rawText.split(/\r?\n/);
+  const blocks: NormalizedBlock[] = [];
+  let seq = 1;
+  let paraNum = 1;
+  let current: string[] = [];
+  let startLine = 1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.trim().length > 0) {
+      if (current.length === 0) startLine = i + 1;
+      current.push(line);
+    } else if (current.length > 0) {
+      blocks.push({
+        content: current.join("\n"),
+        content_type: "message",
+        page_number: null,
+        paragraph_number: paraNum++,
+        line_start: startLine,
+        line_end: i,
+        bounding_box: null,
+        extraction_method: "direct_message_preserve",
+        extraction_confidence: null,
+        sequence_number: seq++,
+      });
+      current = [];
+    }
+  }
+
+  if (current.length > 0) {
+    blocks.push({
+      content: current.join("\n"),
+      content_type: "message",
+      page_number: null,
+      paragraph_number: paraNum,
+      line_start: startLine,
+      line_end: lines.length,
+      bounding_box: null,
+      extraction_method: "direct_message_preserve",
+      extraction_confidence: null,
+      sequence_number: seq,
+    });
+  }
+
+  return {
+    status: "Completed",
+    blocks,
+    warnings: [],
+    error: null,
+  };
+}
+
+export async function runSourceIntelligencePipeline(
+  sourceId: string,
+  jobId: string
+): Promise<void> {
+  const db = getDb();
+  const src = db
+    .prepare("SELECT * FROM source_documents WHERE id = ?")
+    .get(sourceId) as
+    | {
+        id: string;
+        project_id: string;
+        source_label: string;
+        original_filename: string | null;
+        source_type: "message" | "pdf" | "docx" | "txt" | "image";
+        mime_type: string;
+        storage_path: string | null;
+        raw_text: string | null;
+      }
+    | undefined;
+
+  if (!src) return;
+
+  const cfg = db
+    .prepare("SELECT * FROM project_processing_config WHERE project_id = ?")
+    .get(src.project_id) as
+    | {
+        processing_mode: "online" | "offline";
+        ollama_base_url: string | null;
+        encrypted_api_key: string | null;
+        key_iv: string | null;
+        key_auth_tag: string | null;
+        has_api_key: number;
+      }
+    | undefined;
+
+  const mode = cfg?.processing_mode ?? "offline";
+  const ollamaUrl = cfg?.ollama_base_url || DEFAULT_OLLAMA_BASE_URL;
+
+  try {
+    // Stage 1: Extracting
+    updateSourceAndJobStatus(src.id, jobId, {
+      processing_status: "Extracting",
+      extraction_status: "Extracting",
+      job_status: "Extracting",
+    });
+
+    let extraction: ExtractionOutput;
+
+    if (src.source_type === "message") {
+      extraction = extractPastedMessageBlocks(src.raw_text || "");
+    } else if (!src.storage_path) {
+      extraction = {
+        status: "Failed",
+        blocks: [],
+        warnings: [],
+        error: "Stored file path is missing.",
+      };
+    } else if (mode === "online") {
+      if (src.source_type === "txt") {
+        // TXT can be safely decoded locally without sending to Document AI
+        const { stdout } = await execFileAsync("python", [
+          PYTHON_WORKER,
+          "extract",
+          "--file",
+          src.storage_path,
+          "--source-type",
+          "txt",
+          "--ollama-url",
+          ollamaUrl,
+        ]);
+        extraction = parseWorkerJson<ExtractionOutput>(stdout);
+      } else {
+        // Online Mode: Use Sarvam Document AI exclusively (never fall back silently to Ollama)
+        if (
+          !cfg?.has_api_key ||
+          !cfg.encrypted_api_key ||
+          !cfg.key_iv ||
+          !cfg.key_auth_tag
+        ) {
+          extraction = {
+            status: "Failed",
+            blocks: [],
+            warnings: [],
+            error:
+              "Online Mode requires a valid Sarvam API subscription key configured for this project.",
+          };
+        } else {
+          const apiKey = decryptSecret(
+            cfg.encrypted_api_key,
+            cfg.key_iv,
+            cfg.key_auth_tag
+          );
+          extraction = await parseWithSarvamDocAi({
+            filePath: src.storage_path,
+            filename: src.original_filename || src.source_label,
+            mimeType: src.mime_type,
+            apiKey,
+            onJobCreated: (extId) => {
+              db.prepare(
+                "UPDATE processing_jobs SET external_job_id = ? WHERE id = ?"
+              ).run(extId, jobId);
+            },
+          });
+        }
+      }
+    } else {
+      // Offline Mode: Local Python extraction & GLM OCR (never calls Sarvam)
+      const { stdout } = await execFileAsync(
+        "python",
+        [
+          PYTHON_WORKER,
+          "extract",
+          "--file",
+          src.storage_path,
+          "--source-type",
+          src.source_type,
+          "--ollama-url",
+          ollamaUrl,
+        ],
+        { maxBuffer: 10 * 1024 * 1024 }
+      );
+      extraction = parseWorkerJson<ExtractionOutput>(stdout);
+    }
+
+    if (extraction.status === "Failed" && extraction.blocks.length === 0) {
+      updateSourceAndJobStatus(src.id, jobId, {
+        processing_status: "Failed",
+        extraction_status: "Failed",
+        job_status: "Failed",
+        error_status: extraction.error || "Extraction failed.",
+        warnings: extraction.warnings,
+        external_job_id: extraction.external_job_id,
+      });
+      return;
+    }
+
+    // Stage 2: Normalizing & Segmenting Evidence Units
+    updateSourceAndJobStatus(src.id, jobId, {
+      processing_status: "Normalizing",
+      extraction_status: "Normalizing",
+      job_status: "Normalizing",
+      warnings: extraction.warnings,
+      external_job_id: extraction.external_job_id,
+    });
+
+    const now = new Date().toISOString();
+    const evidenceForChunking: Array<{
+      evidence_id: string;
+      exact_quote: string;
+      location_metadata: LocationMetadata;
+    }> = [];
+
+    db.exec("BEGIN");
+    try {
+      db.prepare("DELETE FROM content_blocks WHERE source_id = ?").run(src.id);
+      db.prepare("DELETE FROM evidence_units WHERE source_id = ?").run(src.id);
+      db.prepare("DELETE FROM evidence_chunks WHERE source_id = ?").run(src.id);
+
+      const insertBlock = db.prepare(
+        `INSERT INTO content_blocks (
+          id, source_id, project_id, content, content_type,
+          page_number, paragraph_number, line_start, line_end,
+          bounding_box, extraction_method, extraction_confidence, sequence_number, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+
+      const insertEvidence = db.prepare(
+        `INSERT INTO evidence_units (
+          id, project_id, source_id, block_id, exact_quote, normalized_text,
+          location_metadata, evidence_type, extraction_metadata, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+
+      for (const blk of extraction.blocks) {
+        const blockId = `blk_${crypto.randomUUID().slice(0, 12)}`;
+        insertBlock.run(
+          blockId,
+          src.id,
+          src.project_id,
+          blk.content,
+          blk.content_type,
+          blk.page_number,
+          blk.paragraph_number,
+          blk.line_start,
+          blk.line_end,
+          blk.bounding_box ? JSON.stringify(blk.bounding_box) : null,
+          blk.extraction_method,
+          blk.extraction_confidence,
+          blk.sequence_number,
+          now
+        );
+
+        const statements = segmentBlockIntoStatements(blk.content);
+        for (const stmt of statements) {
+          const evId = `ev_${crypto.randomUUID().slice(0, 12)}`;
+          const locMeta: LocationMetadata = {
+            source_id: src.id,
+            source_label: src.source_label,
+            source_type: src.source_type,
+            page_number: blk.page_number,
+            paragraph_number: blk.paragraph_number,
+            line_start: blk.line_start,
+            line_end: blk.line_end,
+            bounding_box: blk.bounding_box,
+          };
+          const normalized = stmt.toLowerCase().replace(/\s+/g, " ").trim();
+
+          insertEvidence.run(
+            evId,
+            src.project_id,
+            src.id,
+            blockId,
+            stmt,
+            normalized,
+            JSON.stringify(locMeta),
+            blk.content_type,
+            JSON.stringify({
+              extraction_method: blk.extraction_method,
+              extraction_confidence: blk.extraction_confidence,
+            }),
+            now
+          );
+
+          evidenceForChunking.push({
+            evidence_id: evId,
+            exact_quote: stmt,
+            location_metadata: locMeta,
+          });
+        }
+      }
+
+      db.prepare(
+        `UPDATE source_extractions
+         SET extracted_text = ?, extraction_method = ?, status = ?, error_message = NULL, updated_at = ?
+         WHERE source_id = ?`
+      ).run(
+        extraction.blocks.map((b) => b.content).join("\n\n"),
+        extraction.blocks[0]?.extraction_method || "normalized",
+        extraction.status,
+        now,
+        src.id
+      );
+
+      db.exec("COMMIT");
+    } catch (dbErr) {
+      db.exec("ROLLBACK");
+      throw dbErr;
+    }
+
+    // Stage 3: Chunking & Indexing (ChromaDB + nomic-embed-text)
+    updateSourceAndJobStatus(src.id, jobId, {
+      processing_status: "Indexing",
+      extraction_status: extraction.status,
+      job_status: "Indexing",
+      warnings: extraction.warnings,
+    });
+
+    const chunks: Array<{
+      id: string;
+      chunk_text: string;
+      evidence_ids: string[];
+      location_metadata: LocationMetadata;
+      chunk_index: number;
+    }> = [];
+
+    let bufferTexts: string[] = [];
+    let bufferEvIds: string[] = [];
+    let bufferLoc: LocationMetadata | null = null;
+    let chunkIdx = 0;
+
+    for (const item of evidenceForChunking) {
+      const nextLen =
+        bufferTexts.join(" ").length + item.exact_quote.length + 1;
+      if (bufferTexts.length > 0 && nextLen > 480) {
+        chunks.push({
+          id: `chk_${crypto.randomUUID().slice(0, 12)}`,
+          chunk_text: bufferTexts.join(" "),
+          evidence_ids: [...bufferEvIds],
+          location_metadata: bufferLoc!,
+          chunk_index: chunkIdx++,
+        });
+        // 1-statement overlap to avoid splitting context unnecessarily
+        bufferTexts = [bufferTexts[bufferTexts.length - 1]];
+        bufferEvIds = [bufferEvIds[bufferEvIds.length - 1]];
+        bufferLoc = item.location_metadata;
+      }
+      bufferTexts.push(item.exact_quote);
+      bufferEvIds.push(item.evidence_id);
+      if (!bufferLoc) bufferLoc = item.location_metadata;
+    }
+
+    if (bufferTexts.length > 0 && bufferLoc) {
+      chunks.push({
+        id: `chk_${crypto.randomUUID().slice(0, 12)}`,
+        chunk_text: bufferTexts.join(" "),
+        evidence_ids: [...bufferEvIds],
+        location_metadata: bufferLoc,
+        chunk_index: chunkIdx,
+      });
+    }
+
+    const colName = `br_proj_${src.project_id.replace(/[^a-zA-Z0-9_-]/g, "_")}`.slice(
+      0,
+      63
+    );
+    const insertChunk = db.prepare(
+      `INSERT INTO evidence_chunks (
+        id, project_id, source_id, chunk_text, evidence_ids,
+        location_metadata, chunk_index, embedding_model, vector_collection, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'nomic-embed-text', ?, ?)`
+    );
+    for (const ch of chunks) {
+      insertChunk.run(
+        ch.id,
+        src.project_id,
+        src.id,
+        ch.chunk_text,
+        JSON.stringify(ch.evidence_ids),
+        JSON.stringify(ch.location_metadata),
+        ch.chunk_index,
+        colName,
+        now
+      );
+    }
+
+    const warnings = [...extraction.warnings];
+    let finalStatus: "Completed" | "Partially Completed" = extraction.status;
+
+    try {
+      await runPythonStdin("index", {
+        project_id: src.project_id,
+        source_id: src.id,
+        chunks,
+        ollama_url: ollamaUrl,
+        chroma_dir: CHROMA_DIR,
+        embedding_model: "nomic-embed-text",
+      });
+    } catch (idxErr) {
+      finalStatus = "Partially Completed";
+      warnings.push(
+        `Vector indexing warning (keyword retrieval still available): ${
+          idxErr instanceof Error ? idxErr.message : String(idxErr)
+        }`
+      );
+    }
+
+    updateSourceAndJobStatus(src.id, jobId, {
+      processing_status: finalStatus,
+      extraction_status: extraction.status,
+      job_status: finalStatus,
+      warnings,
+      external_job_id: extraction.external_job_id,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Pipeline failed.";
+    updateSourceAndJobStatus(src.id, jobId, {
+      processing_status: "Failed",
+      extraction_status: "Failed",
+      job_status: "Failed",
+      error_status: msg,
+    });
+  }
+}
+
+let pipelineQueue: Promise<void> = Promise.resolve();
+
+export function enqueueSourcePipeline(sourceId: string, jobId: string): void {
+  pipelineQueue = pipelineQueue
+    .then(() => runSourceIntelligencePipeline(sourceId, jobId))
+    .catch(() => {});
+}
