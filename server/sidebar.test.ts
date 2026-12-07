@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { APP_NAVIGATION_CONFIG } from "../src/components/app/navigationConfig.js";
 
-test("Canonical Sidebar Navigation Config: 5 sections, 15 items, consistent routes with and without projectId", () => {
+test("Canonical Sidebar Navigation Config: 5 sections, 16 items, consistent routes with and without projectId", () => {
   assert.deepEqual(
     APP_NAVIGATION_CONFIG.map((g) => g.heading),
     [
@@ -15,7 +15,7 @@ test("Canonical Sidebar Navigation Config: 5 sections, 15 items, consistent rout
   );
 
   const allItems = APP_NAVIGATION_CONFIG.flatMap((g) => g.items);
-  assert.equal(allItems.length, 15);
+  assert.equal(allItems.length, 16);
   assert.deepEqual(
     allItems.map((i) => i.label),
     [
@@ -32,9 +32,15 @@ test("Canonical Sidebar Navigation Config: 5 sections, 15 items, consistent rout
       "Export Centre",
       "Version History",
       "Marketplace",
+      "My Freelancer Profile",
       "Collaboration & Members",
       "Settings",
     ]
+  );
+
+  assert.equal(
+    allItems.find((i) => i.id === "freelancer-profile")!.buildPath(null),
+    "/app/profile"
   );
 
   // With projectId, project-scoped items point to the active project
