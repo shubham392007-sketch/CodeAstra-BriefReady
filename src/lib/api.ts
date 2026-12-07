@@ -21,6 +21,58 @@ import type {
 
 import { supabase } from "@/lib/supabaseClient";
 
+export interface MarketplaceListing {
+  id: string;
+  ownerId: string;
+  ownerName: string;
+  title: string;
+  summary: string;
+  description: string;
+  skills: string[];
+  projectType: string;
+  budget: string;
+  timeline: string;
+  location: string | null;
+  status: "open" | "closed";
+  createdAt: string;
+  updatedAt: string;
+  applicationCount: number;
+  attachments: Array<{ id: string; name: string; mimeType: string; size: number }>;
+  hasApplied?: boolean;
+}
+
+export interface MarketplaceApplication {
+  id: string;
+  listingId: string;
+  applicantId: string;
+  applicantName?: string;
+  proposal: string;
+  proposedChanges: string;
+  status: "submitted" | "changes_requested" | "accepted" | "declined";
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MarketplaceProfile {
+  userId: string;
+  displayName: string;
+  bio: string;
+  skills: string[];
+  githubUrl: string;
+  portfolioLinks: Array<{ label: string; url: string }>;
+  showBriefReadyProjects: boolean;
+  briefReadyProjects: Array<{ id: string; name: string; category: string | null; description: string | null }>;
+}
+
+export interface MarketplaceMessage {
+  id: string;
+  applicationId: string;
+  senderId: string;
+  senderName: string;
+  body: string;
+  createdAt: string;
+}
+
 async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
   const buildHeaders = (accessToken?: string) => ({
     ...(init?.body instanceof FormData
@@ -746,4 +798,133 @@ export async function deleteFreelancerAccountApi(): Promise<void> {
   if (supabase) {
     await supabase.auth.signOut();
   }
+}
+
+export async function listMarketplaceListings(query = "", type = ""): Promise<MarketplaceListing[]> {
+  const params = new URLSearchParams();
+  if (query.trim()) params.set("q", query.trim());
+  if (type) params.set("type", type);
+  const queryString = params.toString();
+  const suffix = queryString ? `?${queryString}` : "";
+  const data = await apiJson<{ listings: MarketplaceListing[] }>(`/api/marketplace/listings${suffix}`);
+  return data.listings;
+}
+
+export async function getMyMarketplaceActivity(): Promise<{
+  listings: MarketplaceListing[];
+  applications: Array<MarketplaceApplication & { listing: MarketplaceListing }>;
+}> {
+  return apiJson("/api/marketplace/mine");
+}
+
+export async function getMarketplaceListing(id: string): Promise<{
+  listing: MarketplaceListing;
+  isOwner: boolean;
+  application: MarketplaceApplication | null;
+  applications: Array<MarketplaceApplication & { profile: MarketplaceProfile }>;
+}> {
+  return apiJson(`/api/marketplace/listings/${encodeURIComponent(id)}`);
+}
+
+export async function createMarketplaceListing(payload: {
+  title: string;
+  summary: string;
+  description: string;
+  skills: string[];
+  projectType: string;
+  budget: string;
+  timeline: string;
+  location: string;
+  attachments: File[];
+}): Promise<MarketplaceListing> {
+  const form = new FormData();
+  form.set("title", payload.title);
+  form.set("summary", payload.summary);
+  form.set("description", payload.description);
+  form.set("skills", JSON.stringify(payload.skills));
+  form.set("project_type", payload.projectType);
+  form.set("budget", payload.budget);
+  form.set("timeline", payload.timeline);
+  form.set("location", payload.location);
+  payload.attachments.forEach((file) => form.append("attachments", file));
+  const data = await apiJson<{ listing: MarketplaceListing }>("/api/marketplace/listings", { method: "POST", body: form });
+  return data.listing;
+}
+
+export async function setMarketplaceListingStatus(id: string, status: "open" | "closed"): Promise<MarketplaceListing> {
+  const data = await apiJson<{ listing: MarketplaceListing }>(`/api/marketplace/listings/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ status }),
+  });
+  return data.listing;
+}
+
+export async function getMarketplaceProfile(): Promise<MarketplaceProfile> {
+  const data = await apiJson<{ profile: MarketplaceProfile }>("/api/marketplace/profile");
+  return data.profile;
+}
+
+export async function saveMarketplaceProfile(profile: Partial<MarketplaceProfile>): Promise<MarketplaceProfile> {
+  const data = await apiJson<{ profile: MarketplaceProfile }>("/api/marketplace/profile", {
+    method: "PUT",
+    body: JSON.stringify(profile),
+  });
+  return data.profile;
+}
+
+export async function applyToMarketplaceListing(id: string, payload: { proposal: string; proposedChanges: string }): Promise<MarketplaceApplication> {
+  const data = await apiJson<{ application: MarketplaceApplication }>(`/api/marketplace/listings/${encodeURIComponent(id)}/applications`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return data.application;
+}
+
+export async function updateMarketplaceApplication(id: string, payload: { status?: MarketplaceApplication["status"]; proposal?: string; proposedChanges?: string }): Promise<MarketplaceApplication> {
+  const data = await apiJson<{ application: MarketplaceApplication }>(`/api/marketplace/applications/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+  return data.application;
+}
+
+export async function getMarketplaceApplication(id: string): Promise<{
+  application: MarketplaceApplication;
+  listing: MarketplaceListing;
+  profile: MarketplaceProfile;
+  viewerIsApplicant: boolean;
+}> {
+  return apiJson(`/api/marketplace/applications/${encodeURIComponent(id)}`);
+}
+
+export async function getMarketplaceMessages(id: string): Promise<MarketplaceMessage[]> {
+  const data = await apiJson<{ messages: MarketplaceMessage[] }>(`/api/marketplace/applications/${encodeURIComponent(id)}/messages`);
+  return data.messages;
+}
+
+export async function sendMarketplaceMessage(id: string, body: string): Promise<MarketplaceMessage> {
+  const data = await apiJson<{ message: MarketplaceMessage }>(`/api/marketplace/applications/${encodeURIComponent(id)}/messages`, {
+    method: "POST",
+    body: JSON.stringify({ body }),
+  });
+  return data.message;
+}
+
+export async function downloadMarketplaceAttachment(id: string, name: string): Promise<void> {
+  const headers: Record<string, string> = {};
+  if (supabase) {
+    const { data } = await supabase.auth.getSession();
+    if (data.session?.access_token) headers.Authorization = `Bearer ${data.session.access_token}`;
+  }
+  const response = await fetch(`/api/marketplace/attachments/${encodeURIComponent(id)}`, {
+    credentials: "include",
+    headers,
+  });
+  if (!response.ok) throw new Error("Could not download this attachment.");
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  URL.revokeObjectURL(url);
 }

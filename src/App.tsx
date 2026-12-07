@@ -160,6 +160,18 @@ const TeamMembersPage = lazy(() =>
     default: m.TeamMembersPage,
   }))
 );
+const MarketplacePage = lazy(() =>
+  import("@/pages/app/MarketplacePage").then((m) => ({ default: m.MarketplacePage }))
+);
+const MarketplaceListingPage = lazy(() =>
+  import("@/pages/app/MarketplaceListingPage").then((m) => ({ default: m.MarketplaceListingPage }))
+);
+const MarketplaceProfilePage = lazy(() =>
+  import("@/pages/app/MarketplaceProfilePage").then((m) => ({ default: m.MarketplaceProfilePage }))
+);
+const MarketplaceChatPage = lazy(() =>
+  import("@/pages/app/MarketplaceChatPage").then((m) => ({ default: m.MarketplaceChatPage }))
+);
 
 const RouteFallback: React.FC = () => (
   <div className="flex min-h-screen items-center justify-center bg-cream font-display text-2xl uppercase text-ink">
@@ -231,6 +243,10 @@ export const App: React.FC = () => {
               element={<RequireAuth><DocumentVersionHistoryPage /></RequireAuth>}
             />
             <Route path="/app/team" element={<RequireAuth><TeamMembersPage /></RequireAuth>} />
+            <Route path="/app/marketplace" element={<RequireAuth><MarketplacePage /></RequireAuth>} />
+            <Route path="/app/marketplace/profile" element={<RequireAuth><MarketplaceProfilePage /></RequireAuth>} />
+            <Route path="/app/marketplace/chat/:id" element={<RequireAuth><MarketplaceChatPage /></RequireAuth>} />
+            <Route path="/app/marketplace/:id" element={<RequireAuth><MarketplaceListingPage /></RequireAuth>} />
 
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

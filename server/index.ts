@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import cookieParser from "cookie-parser";
 import express, { type Request, type Response } from "express";
 import fs from "node:fs";
+import { pathToFileURL } from "node:url";
 import {
   createGuestWorkspaceUser,
   createSessionForUser,
@@ -14,6 +15,7 @@ import { deleteUserFromCloud, ensureCloudSchema } from "./cloudSync.js";
 import { getDb } from "./db.js";
 import { analysisRouter, globalHistoryRouter } from "./routes/analysis.js";
 import { briefsRouter } from "./routes/briefs.js";
+import { marketplaceRouter } from "./routes/marketplace.js";
 import { projectsRouter } from "./routes/projects.js";
 import { ragRouter } from "./routes/rag.js";
 import { sourcesRouter } from "./routes/sources.js";
@@ -311,6 +313,7 @@ export function createApp() {
   });
 
   app.use("/api/projects", projectsRouter);
+  app.use("/api/marketplace", marketplaceRouter);
   app.use("/api/projects/:id/sources", sourcesRouter);
   app.use("/api/projects/:id/rag", ragRouter);
   app.use("/api/projects/:id/analysis", analysisRouter);
@@ -338,7 +341,7 @@ export function createApp() {
 
 const isMain =
   process.argv[1] &&
-  import.meta.url.endsWith(process.argv[1].replace(/\\/g, "/"));
+  import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isMain) {
   const port = Number(process.env.PORT || 4000);
