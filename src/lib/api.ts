@@ -78,33 +78,6 @@ export async function fetchSessionUser(): Promise<WorkspaceUser> {
   return data.user;
 }
 
-export async function registerUser(payload: {
-  email: string;
-  password: string;
-  display_name?: string;
-}): Promise<WorkspaceUser> {
-  const data = await apiJson<{ user: WorkspaceUser }>("/api/auth/register", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-  return data.user;
-}
-
-export async function loginUser(payload: {
-  email: string;
-  password: string;
-}): Promise<WorkspaceUser> {
-  const data = await apiJson<{ user: WorkspaceUser }>("/api/auth/login", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-  return data.user;
-}
-
-export async function logoutUser(): Promise<void> {
-  await apiJson<{ ok: boolean }>("/api/auth/logout", { method: "POST" });
-}
-
 export async function listProjects(): Promise<RealProject[]> {
   const data = await apiJson<{ projects: RealProject[] }>("/api/projects");
   return data.projects;

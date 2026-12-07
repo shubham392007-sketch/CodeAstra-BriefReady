@@ -5,7 +5,6 @@ export interface WorkspaceUser {
   id: string;
   email: string;
   displayName: string;
-  isGuest: boolean;
 }
 
 export interface ProjectProcessingConfig {
