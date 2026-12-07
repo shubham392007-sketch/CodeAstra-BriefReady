@@ -4,9 +4,12 @@ import type {
   BriefSection,
   FullBriefState,
   GlobalAnalysisHistoryRow,
+  InvitationInspectionResult,
   ProcessingMode,
+  ProjectPermission,
   ProjectProcessingConfig,
   ProjectProgressCounts,
+  ProjectScope,
   ProviderTestResult,
   RagSearchResult,
   RealBriefDraft,
@@ -16,6 +19,10 @@ import type {
   RequirementRevision,
   SourceDetailsResponse,
   SourceDocument,
+  WorkspaceDashboardData,
+  WorkspaceInvitationRecord,
+  WorkspaceMemberRecord,
+  WorkspaceSummary,
   WorkspaceUser,
 } from "@/data/appTypes";
 
@@ -1651,4 +1658,189 @@ export async function listAssignedClientProjects(): Promise<
     projects: Array<ClientProject & { clientName: string }>;
   }>("/api/marketplace/assigned-projects");
   return data.projects;
+}
+
+// ============================================================================
+// Team Members, Email Invitations & Project-Level Collaboration API
+// ============================================================================
+
+export async function listWorkspacesApi(): Promise<{
+  workspaces: WorkspaceSummary[];
+  owned_workspace_id: string;
+}> {
+  return apiJson("/api/workspaces");
+}
+
+export async function getWorkspaceDashboardApi(
+  workspaceId: string
+): Promise<WorkspaceDashboardData> {
+  return apiJson(`/api/workspaces/${encodeURIComponent(workspaceId)}`);
+}
+
+export async function updateWorkspaceSettingsApi(
+  workspaceId: string,
+  payload: { name?: string; max_members?: number }
+): Promise<WorkspaceSummary> {
+  const data = await apiJson<{ workspace: WorkspaceSummary }>(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }
+  );
+  return data.workspace;
+}
+
+export async function getWorkspaceMemberDetailApi(
+  workspaceId: string,
+  memberId: string
+): Promise<{
+  member: WorkspaceMemberRecord;
+  activity: Array<{
+    id: string;
+    actor_name: string;
+    action: string;
+    project_id: string | null;
+    project_name: string | null;
+    metadata: Record<string, unknown>;
+    created_at: string;
+  }>;
+}> {
+  return apiJson(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(memberId)}`
+  );
+}
+
+export async function updateWorkspaceMemberRoleApi(
+  workspaceId: string,
+  memberId: string,
+  role: "admin" | "editor" | "viewer"
+): Promise<WorkspaceMemberRecord> {
+  const data = await apiJson<{ member: WorkspaceMemberRecord }>(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(memberId)}/role`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ role }),
+    }
+  );
+  return data.member;
+}
+
+export async function updateMemberProjectAccessApi(
+  workspaceId: string,
+  memberId: string,
+  payload: {
+    project_scope: ProjectScope;
+    assignments: Array<{ project_id: string; permission: ProjectPermission }>;
+  }
+): Promise<{
+  member_id: string;
+  project_scope: ProjectScope;
+  assignments: Array<{ project_id: string; permission: ProjectPermission }>;
+}> {
+  return apiJson(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(memberId)}/project-access`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function removeWorkspaceMemberApi(
+  workspaceId: string,
+  memberId: string
+): Promise<{ removed: boolean; member_id: string }> {
+  return apiJson(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(memberId)}`,
+    { method: "DELETE" }
+  );
+}
+
+export async function sendWorkspaceInvitationApi(
+  workspaceId: string,
+  payload: {
+    email: string;
+    role: "admin" | "editor" | "viewer";
+    project_scope: ProjectScope;
+    project_assignments: Array<{ project_id: string; permission: ProjectPermission }>;
+    message?: string;
+  }
+): Promise<{ invitation: WorkspaceInvitationRecord; email_delivered: boolean }> {
+  const res = await authenticatedFetch(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/invitations`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+  const data = (await res.json().catch(() => ({}))) as {
+    error?: unknown;
+    invitation?: WorkspaceInvitationRecord;
+    email_delivered?: boolean;
+  };
+  if (!res.ok) {
+    throw mapHttpError(res.status, data);
+  }
+  return {
+    invitation: data.invitation!,
+    email_delivered: Boolean(data.email_delivered),
+  };
+}
+
+export async function resendWorkspaceInvitationApi(
+  workspaceId: string,
+  invitationId: string
+): Promise<{ invitation: WorkspaceInvitationRecord; email_delivered: boolean }> {
+  return apiJson(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/invitations/${encodeURIComponent(invitationId)}/resend`,
+    { method: "POST" }
+  );
+}
+
+export async function revokeWorkspaceInvitationApi(
+  workspaceId: string,
+  invitationId: string
+): Promise<WorkspaceInvitationRecord> {
+  const data = await apiJson<{ invitation: WorkspaceInvitationRecord }>(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/invitations/${encodeURIComponent(invitationId)}/revoke`,
+    { method: "POST" }
+  );
+  return data.invitation;
+}
+
+export async function inspectInvitationTokenApi(
+  token: string
+): Promise<InvitationInspectionResult> {
+  let accessToken: string | undefined;
+  if (supabase) {
+    const { data } = await supabase.auth.getSession();
+    accessToken = data.session?.access_token;
+  }
+  const res = await fetch("/api/invitations/inspect", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+    },
+    body: JSON.stringify({ token }),
+  });
+  const data = (await res.json().catch(() => ({}))) as InvitationInspectionResult;
+  if (!res.ok && !data.status) {
+    throw mapHttpError(res.status, data as { error?: unknown });
+  }
+  return data;
+}
+
+export async function acceptInvitationTokenApi(token: string): Promise<{
+  accepted: boolean;
+  workspace_id: string;
+  workspace_name: string;
+  role: string;
+  project_scope: ProjectScope;
+}> {
+  return apiJson("/api/invitations/accept", {
+    method: "POST",
+    body: JSON.stringify({ token }),
+  });
 }

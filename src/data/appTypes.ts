@@ -34,9 +34,20 @@ export interface ProjectProgressCounts {
   addressed_clarifications: number;
 }
 
+export type WorkspaceRole = "owner" | "admin" | "editor" | "viewer";
+export type ProjectPermission = "viewer" | "editor";
+export type ProjectScope = "all" | "selected" | "none";
+export type MembershipStatus = "active" | "suspended" | "removed";
+export type InvitationStatus = "pending" | "accepted" | "expired" | "revoked";
+
 export interface RealProject {
   id: string;
   owner_id: string;
+  workspace_id?: string | null;
+  workspace_name?: string | null;
+  access_role?: WorkspaceRole;
+  project_permission?: ProjectPermission;
+  is_shared?: boolean;
   name: string;
   client_name: string | null;
   category: string | null;
@@ -47,6 +58,125 @@ export interface RealProject {
   source_count: number;
   processing_config: ProjectProcessingConfig | null;
   progress_counts?: ProjectProgressCounts;
+}
+
+export interface WorkspaceSummary {
+  id: string;
+  owner_id: string;
+  name: string;
+  max_members: number;
+  created_at: string;
+  updated_at: string;
+  my_role?: WorkspaceRole;
+  my_project_scope?: ProjectScope;
+  my_joined_at?: string;
+}
+
+export interface MemberProjectGrant {
+  project_id: string;
+  project_name: string;
+  permission: ProjectPermission;
+  updated_at?: string;
+}
+
+export interface WorkspaceMemberRecord {
+  id: string;
+  workspace_id: string;
+  user_id: string;
+  email: string;
+  display_name: string;
+  avatar_url: string | null;
+  role: WorkspaceRole;
+  status: MembershipStatus;
+  project_scope: ProjectScope;
+  invited_by: string | null;
+  joined_at: string;
+  created_at: string;
+  updated_at: string;
+  project_access: MemberProjectGrant[];
+  effective_project_count: number;
+}
+
+export interface WorkspaceInvitationRecord {
+  id: string;
+  workspace_id: string;
+  invited_by: string;
+  inviter_name: string;
+  email: string;
+  role: "admin" | "editor" | "viewer";
+  project_scope: ProjectScope;
+  project_assignments: Array<{ project_id: string; permission: ProjectPermission }>;
+  message: string;
+  status: InvitationStatus;
+  delivery_status: "pending" | "sent" | "failed";
+  delivery_error: string | null;
+  expires_at: string;
+  sent_at: string | null;
+  accepted_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WorkspaceActivityItem {
+  id: string;
+  workspace_id: string;
+  actor_id: string;
+  actor_name: string;
+  actor_email: string;
+  action: string;
+  target_user_id: string | null;
+  target_email: string | null;
+  project_id: string | null;
+  project_name: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface WorkspaceProjectOption {
+  id: string;
+  name: string;
+  status_label: string;
+  category: string | null;
+  client_name: string | null;
+  updated_at: string;
+}
+
+export interface WorkspaceDashboardData {
+  workspace: WorkspaceSummary;
+  current_user_role: WorkspaceRole;
+  current_member_id: string;
+  overview: {
+    total_members: number;
+    active_members: number;
+    pending_invitations: number;
+    shared_projects: number;
+    total_projects: number;
+    owner_name: string;
+    owner_email: string;
+    email_configured: boolean;
+    email_missing_vars: string[];
+  };
+  members: WorkspaceMemberRecord[];
+  projects: WorkspaceProjectOption[];
+  invitations: WorkspaceInvitationRecord[];
+  activity: WorkspaceActivityItem[];
+}
+
+export interface InvitationInspectionResult {
+  valid: boolean;
+  status: InvitationStatus | "invalid";
+  workspace_id?: string;
+  workspace_name?: string;
+  inviter_name?: string;
+  role?: "admin" | "editor" | "viewer";
+  project_access_summary?: string;
+  expires_at?: string;
+  masked_email?: string;
+  email_matches?: boolean | null;
+  authenticated_email?: string | null;
+  account_role?: string | null;
+  error?: string;
 }
 
 export interface SourceDocument {

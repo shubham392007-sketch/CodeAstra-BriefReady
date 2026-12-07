@@ -15,6 +15,11 @@ const AuthCallbackPage = lazy(() =>
     default: m.AuthCallbackPage,
   }))
 );
+const AcceptInvitationPage = lazy(() =>
+  import("@/pages/auth/AcceptInvitationPage").then((m) => ({
+    default: m.AcceptInvitationPage,
+  }))
+);
 
 const AboutPage = lazy(() =>
   import("@/pages/company/AboutPage").then((m) => ({ default: m.AboutPage }))
@@ -253,6 +258,8 @@ export const App: React.FC = () => {
             <Route path="/forgot-password" element={<AuthPage mode="forgot" />} />
             <Route path="/reset-password" element={<AuthPage mode="reset" />} />
             <Route path="/verify-email" element={<AuthPage mode="verify" />} />
+            <Route path="/invite/:token" element={<AcceptInvitationPage />} />
+            <Route path="/invitations/accept" element={<AcceptInvitationPage />} />
 
             {/* Freelancer Workspace (Role-Protected) */}
             <Route path="/app" element={<RequireAuth allowedRoles={["freelancer"]}><Navigate to="/app/dashboard" replace /></RequireAuth>} />

@@ -220,6 +220,11 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
 
           <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+            {project?.is_shared && (
+              <span className="inline-flex items-center gap-1 rounded-full border-[1.5px] border-ink bg-haldi px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-wider text-ink">
+                SHARED · {project.project_permission === "viewer" ? "VIEWER (READ-ONLY)" : "EDITOR"}
+              </span>
+            )}
             {project?.processing_config && (
               <span className="inline-flex items-center gap-1.5 rounded-full border-[1.5px] border-ink bg-cream-2 px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-wider text-ink">
                 <span
@@ -361,6 +366,15 @@ export const AppShell: React.FC<AppShellProps> = ({
               </div>
             )}
           </div>
+
+          {project?.is_shared && project.project_permission === "viewer" && (
+            <div
+              role="status"
+              className="mb-5 rounded-lg border-2 border-ink bg-[#FFF3CD] px-4 py-2.5 font-ui text-xs font-semibold text-ink shadow-sticker"
+            >
+              <strong>Viewer Access (Read-Only):</strong> You can review this shared project&rsquo;s sources, requirements, clarifications, briefs, and exports. Editing, uploading, and AI runs are restricted to Editors, Admins, and the Owner.
+            </div>
+          )}
 
           {children}
         </main>
