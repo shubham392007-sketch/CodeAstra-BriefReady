@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { motion, useMotionValue, useReducedMotion, useSpring } from "framer-motion";
 import {
   ArrowRight,
   KeyRound,
@@ -16,6 +17,16 @@ import {
   AuthIllustrationScene,
   type AuthFocusedField,
 } from "@/components/auth/AuthIllustrationScene";
+import {
+  DeadlineCalendarSvg,
+  FreelancerInvoiceSvg,
+  ReviewStampSvg,
+} from "@/components/auth/illustrations/FreelancerPaperwork";
+import {
+  PortfolioBoardSvg,
+  SmallRulerSvg,
+  StudioMarkerSvg,
+} from "@/components/auth/illustrations/FreelancerStudioGear";
 import { useAuth } from "@/context/AuthContext";
 import { supabase } from "@/lib/supabaseClient";
 import { cn } from "@/lib/utils";
@@ -54,6 +65,21 @@ function evaluatePasswordStrength(pw: string): {
 export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
   const navigate = useNavigate();
   const { user, loading: authLoading } = useAuth();
+  const shouldReduce = useReducedMotion();
+
+  const pointerX = useMotionValue(0);
+  const pointerY = useMotionValue(0);
+  const parallaxX = useSpring(pointerX, { stiffness: 120, damping: 24 });
+  const parallaxY = useSpring(pointerY, { stiffness: 120, damping: 24 });
+
+  const handleStudioPointerMove = (e: React.MouseEvent<HTMLElement>) => {
+    if (shouldReduce) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const normX = ((e.clientX - rect.left) / rect.width - 0.5) * 14;
+    const normY = ((e.clientY - rect.top) / rect.height - 0.5) * 10;
+    pointerX.set(normX);
+    pointerY.set(normY);
+  };
 
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
@@ -237,20 +263,42 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
         </div>
       </header>
 
-      <main className="relative z-10 flex flex-1 items-center px-4 sm:px-6 py-8 lg:py-12">
-        <div className="mx-auto grid w-full max-w-6xl grid-cols-1 gap-8 lg:grid-cols-12 lg:items-center lg:gap-10">
-          {/* LEFT: Visual Brand Experience (~55%) */}
-          <div className="lg:col-span-7">
-            <AuthIllustrationScene
-              mode={mode}
-              focusedField={focusedField}
-              isSubmitting={submitting}
-            />
+      <main
+        onMouseMove={handleStudioPointerMove}
+        className="relative z-10 flex flex-1 items-center px-4 sm:px-6 py-8 lg:py-10 overflow-x-clip"
+      >
+        <div className="mx-auto w-full max-w-7xl">
+          {/* Upper Studio Shelf: Portfolio Showcase (upper-left) & Deadline Calendar + Ruler (upper-right) */}
+          <div className="mb-5 hidden lg:flex items-end justify-between gap-6">
+            <motion.div
+              style={shouldReduce ? undefined : { x: parallaxX, y: parallaxY }}
+              className="flex items-end gap-4"
+            >
+              <PortfolioBoardSvg className="w-48 -rotate-1" />
+            </motion.div>
+
+            <motion.div
+              style={shouldReduce ? undefined : { x: parallaxX, y: parallaxY }}
+              className="flex items-end gap-4"
+            >
+              <SmallRulerSvg className="w-28 rotate-3 mb-2" />
+              <DeadlineCalendarSvg className="w-28 rotate-2" />
+            </motion.div>
           </div>
 
-          {/* RIGHT: Authentication Card (~45%) */}
-          <div className="lg:col-span-5">
-            <AuthCardShell
+          <div className="grid w-full grid-cols-1 gap-8 lg:grid-cols-12 lg:items-start lg:gap-10">
+            {/* LEFT: Visual Brand Experience (~58%) */}
+            <div className="lg:col-span-7">
+              <AuthIllustrationScene
+                mode={mode}
+                focusedField={focusedField}
+                isSubmitting={submitting}
+              />
+            </div>
+
+            {/* RIGHT: Authentication Card (~42%) + Surrounding Invoice/Stamp/Marker */}
+            <div className="lg:col-span-5 space-y-5">
+              <AuthCardShell
               badgeLabel={activeCopy.badge}
               stampText={activeCopy.stamp}
               heading={activeCopy.heading}
@@ -451,6 +499,16 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
                 </form>
               )}
             </AuthCardShell>
+
+              {/* Lower-right Studio Objects: Invoice, Task Stamp & Marker */}
+              <div className="hidden md:flex items-center justify-between gap-3 pt-1">
+                <FreelancerInvoiceSvg className="w-28 -rotate-2" />
+                <div className="flex flex-col items-end gap-2">
+                  <ReviewStampSvg className="w-28 rotate-2" />
+                  <StudioMarkerSvg className="w-24 -rotate-3" />
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </main>

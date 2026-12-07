@@ -152,6 +152,13 @@ export const ROUTE_CURSOR_MAP: Record<string, CursorAssetKey> = {
   "/refund-policy": "paperClip",
   "/ai-disclaimer": "marker",
 
+  // Auth routes use the 3D Stylus pointer
+  "/login": "stylus",
+  "/signup": "stylus",
+  "/forgot-password": "stylus",
+  "/reset-password": "stylus",
+  "/verify-email": "stylus",
+
   // Phase 1 & 2 App (entire working app uses the 3D USB Drive pointer)
   "/app/dashboard": "usbDrive",
   "/app/projects": "usbDrive",

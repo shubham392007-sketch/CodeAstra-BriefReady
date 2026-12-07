@@ -1,6 +1,21 @@
 import React from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import type { AuthMode } from "@/pages/auth/AuthPage";
+import {
+  ClientSmartphoneSvg,
+  FreelancerHeadphonesSvg,
+  FreelancerLaptopSvg,
+} from "@/components/auth/illustrations/FreelancerDevices";
+import {
+  DeadlineCalendarSvg,
+  FreelancerInvoiceSvg,
+  ProjectFolderSvg,
+} from "@/components/auth/illustrations/FreelancerPaperwork";
+import {
+  CoffeeMugSvg,
+  MechanicalPencilSvg,
+  PortfolioBoardSvg,
+} from "@/components/auth/illustrations/FreelancerStudioGear";
 import { cn } from "@/lib/utils";
 
 export type AuthFocusedField =
@@ -347,30 +362,61 @@ export const AuthIllustrationScene: React.FC<AuthIllustrationSceneProps> = ({
         </div>
       </div>
 
-      {/* Compact Mobile Paper Strip */}
-      <div className="md:hidden rounded-lg border-2 border-ink bg-cream-2 p-3.5 shadow-sticker">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="rounded border border-ink bg-tint-confirmed px-2 py-0.5 font-mono text-[9px] font-bold uppercase text-ink">
-              CONFIRMED
-            </span>
-            <span className="rounded border border-ink bg-tint-missing px-2 py-0.5 font-mono text-[9px] font-bold uppercase text-ink">
-              NEEDS CLARIFICATION
-            </span>
-            <span className="rounded border border-ink bg-haldi px-2 py-0.5 font-mono text-[9px] font-bold uppercase text-ink">
-              READY
-            </span>
+      {/* Compact Mobile Paper Strip + Curated Studio Objects */}
+      <div className="md:hidden space-y-3">
+        <div className="rounded-lg border-2 border-ink bg-cream-2 p-3 shadow-sticker">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="rounded border border-ink bg-tint-confirmed px-2 py-0.5 font-mono text-[9px] font-bold uppercase text-ink">
+                CONFIRMED
+              </span>
+              <span className="rounded border border-ink bg-tint-missing px-2 py-0.5 font-mono text-[9px] font-bold uppercase text-ink">
+                NEEDS CLARIFICATION
+              </span>
+            </div>
+            <ApprovalStampSvg label="READY" className="h-6 w-16 shrink-0" />
           </div>
-          <ApprovalStampSvg label="READY" className="h-6 w-16 shrink-0" />
+        </div>
+
+        <div className="grid grid-cols-12 gap-2.5 items-center">
+          <div className="col-span-6">
+            <PortfolioBoardSvg />
+          </div>
+          <div className="col-span-3">
+            <DeadlineCalendarSvg className="w-full" />
+          </div>
+          <div className="col-span-3">
+            <FreelancerInvoiceSvg className="w-full" />
+          </div>
         </div>
       </div>
 
-      {/* Brand Statement */}
-      <div className="inline-flex items-center gap-2.5 self-start rounded-lg border-[1.5px] border-ink bg-white px-3.5 py-2 shadow-sticker">
-        <span className="h-2.5 w-2.5 shrink-0 rounded-sm border border-ink bg-haldi" />
-        <p className="font-mono text-[11px] font-bold text-ink">
-          Extract what is stated. Expose what is uncertain. Never invent what is missing.
-        </p>
+      {/* Freelancer Studio Ecosystem Row (Laptop, Phone, Folder, Headphones, Mug) */}
+      <div className="hidden md:grid grid-cols-12 items-end gap-3 pt-1">
+        <div className="col-span-4">
+          <FreelancerLaptopSvg className="w-full max-w-[175px]" />
+        </div>
+        <div className="col-span-2">
+          <ClientSmartphoneSvg className="w-full max-w-[78px] mx-auto" />
+        </div>
+        <div className="col-span-3">
+          <ProjectFolderSvg className="w-full max-w-[125px] mx-auto" />
+        </div>
+        <div className="col-span-3 flex items-end justify-end gap-2">
+          <FreelancerHeadphonesSvg className="w-[74px]" />
+          <CoffeeMugSvg className="w-[58px]" />
+        </div>
+      </div>
+
+      {/* Brand Statement + Pencil */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex items-center gap-2.5 rounded-lg border-[1.5px] border-ink bg-white px-3.5 py-2 shadow-sticker">
+          <span className="h-2.5 w-2.5 shrink-0 rounded-sm border border-ink bg-haldi" />
+          <p className="font-mono text-[11px] font-bold text-ink">
+            Extract what is stated. Expose what is uncertain. Never invent what is missing.
+          </p>
+        </div>
+        <MechanicalPencilSvg className="hidden sm:block w-24 -rotate-3" />
       </div>
     </section>
   );
