@@ -92,6 +92,8 @@ interface SourceRow {
   source_type: string;
   mime_type: string;
   storage_path: string | null;
+  storage_bucket?: string | null;
+  storage_object_path?: string | null;
   raw_text: string | null;
   file_size: number;
   processing_status: string;
@@ -121,6 +123,8 @@ function sanitizeSource(row: SourceRow) {
     source_type: row.source_type,
     mime_type: row.mime_type,
     has_file: Boolean(row.storage_path),
+    storage_bucket: row.storage_bucket ?? null,
+    storage_object_path: row.storage_object_path ?? null,
     raw_text: row.raw_text,
     file_size: row.file_size,
     processing_status: row.processing_status,

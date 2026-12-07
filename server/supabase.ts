@@ -3,14 +3,98 @@ import crypto from "node:crypto";
 import path from "node:path";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
-const SUPABASE_URL = process.env.SUPABASE_URL || "";
-const SUPABASE_PUBLISHABLE_KEY =
-  process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY || "";
-const SUPABASE_SECRET_KEY =
-  process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+const SUPABASE_URL = (process.env.SUPABASE_URL || "").trim();
+const SUPABASE_PUBLISHABLE_KEY = (
+  process.env.SUPABASE_PUBLISHABLE_KEY ||
+  process.env.SUPABASE_ANON_KEY ||
+  ""
+).trim();
+const SUPABASE_SECRET_KEY = (
+  process.env.SUPABASE_SECRET_KEY ||
+  process.env.SUPABASE_SERVICE_ROLE_KEY ||
+  ""
+).trim();
 
 export const BUCKET_ORIGINALS = "briefready-originals";
 export const BUCKET_GENERATED = "briefready-generated";
+
+export const BUCKET_LIMITS: Record<
+  string,
+  { maxBytes: number; allowedMimeTypes: Set<string> }
+> = {
+  [BUCKET_ORIGINALS]: {
+    maxBytes: 25 * 1024 * 1024,
+    allowedMimeTypes: new Set([
+      "application/pdf",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "text/plain",
+      "image/png",
+      "image/jpeg",
+    ]),
+  },
+  [BUCKET_GENERATED]: {
+    maxBytes: 50 * 1024 * 1024,
+    allowedMimeTypes: new Set([
+      "application/pdf",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "text/markdown",
+      "text/plain",
+      "application/json",
+    ]),
+  },
+};
+
+export interface SupabaseEnvValidation {
+  ok: boolean;
+  configured: boolean;
+  hasAdminKey: boolean;
+  missing: string[];
+  issues: string[];
+}
+
+export function validateSupabaseEnv(): SupabaseEnvValidation {
+  const missing: string[] = [];
+  const issues: string[] = [];
+
+  if (!SUPABASE_URL) {
+    missing.push("SUPABASE_URL");
+  } else if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(SUPABASE_URL)) {
+    issues.push("SUPABASE_URL does not match expected https://<ref>.supabase.co format.");
+  }
+
+  if (!SUPABASE_PUBLISHABLE_KEY) {
+    missing.push("SUPABASE_PUBLISHABLE_KEY");
+  }
+
+  if (!SUPABASE_SECRET_KEY) {
+    missing.push("SUPABASE_SECRET_KEY");
+  }
+
+  if (
+    SUPABASE_PUBLISHABLE_KEY &&
+    SUPABASE_SECRET_KEY &&
+    SUPABASE_PUBLISHABLE_KEY === SUPABASE_SECRET_KEY
+  ) {
+    issues.push("SUPABASE_PUBLISHABLE_KEY and SUPABASE_SECRET_KEY must not be identical.");
+  }
+
+  const viteUrl = (process.env.VITE_SUPABASE_URL || "").trim();
+  const vitePub = (process.env.VITE_SUPABASE_PUBLISHABLE_KEY || "").trim();
+  if (viteUrl && SUPABASE_URL && viteUrl !== SUPABASE_URL) {
+    issues.push("VITE_SUPABASE_URL differs from SUPABASE_URL.");
+  }
+  if (vitePub && SUPABASE_SECRET_KEY && vitePub === SUPABASE_SECRET_KEY) {
+    issues.push("CRITICAL: VITE_SUPABASE_PUBLISHABLE_KEY matches secret key.");
+  }
+
+  return {
+    ok: missing.length === 0 && issues.length === 0,
+    configured: Boolean(SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY),
+    hasAdminKey: Boolean(SUPABASE_URL && SUPABASE_SECRET_KEY),
+    missing,
+    issues,
+  };
+}
 
 export function isSupabaseConfigured(): boolean {
   return Boolean(SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY);
@@ -55,11 +139,57 @@ export function getSupabaseAdminClient(): SupabaseClient {
   });
 }
 
+export type AuthProviderName = "email" | "google" | "github";
+
 export interface VerifiedSupabaseUser {
   id: string;
   email: string;
   displayName: string;
+  avatarUrl: string | null;
+  role: "freelancer";
   accountType: "freelancer";
+  authProvider: AuthProviderName;
+  onboardingCompleted: boolean;
+  accountStatus: "active" | "suspended" | "deleted";
+}
+
+function normalizeProvider(raw: unknown): AuthProviderName {
+  const val = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (val === "google" || val === "github") return val;
+  return "email";
+}
+
+function resolveDisplayNameFromMetadata(
+  meta: Record<string, unknown> | undefined,
+  email: string
+): string {
+  const candidates = [
+    meta?.full_name,
+    meta?.name,
+    meta?.user_name,
+    meta?.preferred_username,
+  ];
+  for (const c of candidates) {
+    if (typeof c === "string" && c.trim()) {
+      return c.trim();
+    }
+  }
+  if (email && email.includes("@")) {
+    const prefix = email.split("@")[0]?.trim();
+    if (prefix) return prefix;
+  }
+  return "Freelancer";
+}
+
+function resolveAvatarFromMetadata(
+  meta: Record<string, unknown> | undefined
+): string | null {
+  for (const c of [meta?.avatar_url, meta?.picture]) {
+    if (typeof c === "string" && c.trim()) {
+      return c.trim();
+    }
+  }
+  return null;
 }
 
 const verifiedTokenCache = new Map<
@@ -67,18 +197,26 @@ const verifiedTokenCache = new Map<
   { user: VerifiedSupabaseUser; expiresAtMs: number }
 >();
 
+export function clearVerifiedTokenCacheForUser(userId: string): void {
+  for (const [key, entry] of verifiedTokenCache.entries()) {
+    if (entry.user.id === userId) {
+      verifiedTokenCache.delete(key);
+    }
+  }
+}
+
 function getJwtExpMs(token: string): number {
   try {
     const payload = JSON.parse(
       Buffer.from(token.split(".")[1] || "", "base64url").toString("utf8")
     ) as { exp?: number };
-    if (typeof payload.exp === "number") {
+    if (typeof payload.exp === "number" && Number.isFinite(payload.exp)) {
       return payload.exp * 1000;
     }
   } catch {
     // ignore malformed payload
   }
-  return Date.now() + 5 * 60_000;
+  return 0;
 }
 
 export async function verifySupabaseAccessToken(
@@ -86,36 +224,80 @@ export async function verifySupabaseAccessToken(
 ): Promise<VerifiedSupabaseUser | null> {
   if (!isSupabaseConfigured() || !token) return null;
 
+  const expMs = getJwtExpMs(token);
+  if (expMs <= Date.now()) {
+    return null;
+  }
+
   const cacheKey = crypto.createHash("sha256").update(token).digest("hex");
   const cached = verifiedTokenCache.get(cacheKey);
-  if (cached && Date.now() < cached.expiresAtMs) {
+  if (
+    cached &&
+    Date.now() < cached.expiresAtMs &&
+    Date.now() < expMs &&
+    cached.user.accountStatus === "active" &&
+    cached.user.role === "freelancer"
+  ) {
     return cached.user;
   }
   if (cached) {
     verifiedTokenCache.delete(cacheKey);
   }
-
   const client = createSupabaseUserClient(token);
   const { data, error } = await client.auth.getUser(token);
   if (error || !data.user) return null;
 
-  const fullName =
-    typeof data.user.user_metadata?.full_name === "string" &&
-    data.user.user_metadata.full_name.trim()
-      ? data.user.user_metadata.full_name.trim()
-      : data.user.email?.split("@")[0] || "Freelancer";
+  const authUser = data.user;
+  const meta = (authUser.user_metadata ?? {}) as Record<string, unknown>;
+  const appMeta = (authUser.app_metadata ?? {}) as Record<string, unknown>;
+  const email = (authUser.email || "").trim().toLowerCase();
+
+  let displayName = resolveDisplayNameFromMetadata(meta, email);
+  let avatarUrl = resolveAvatarFromMetadata(meta);
+  let authProvider = normalizeProvider(appMeta.provider);
+  let onboardingCompleted = false;
+  let accountStatus: "active" | "suspended" | "deleted" = "active";
+
+  // Hydrate canonical freelancer profile via user-scoped RLS client
+  const { data: profile, error: profileErr } = await client
+    .from("profiles")
+    .select(
+      "id, email, full_name, avatar_url, role, auth_provider, onboarding_completed, account_status"
+    )
+    .eq("id", authUser.id)
+    .maybeSingle();
+
+  if (!profileErr && profile) {
+    if (profile.account_status !== "active" || profile.role !== "freelancer") {
+      return null;
+    }
+    if (typeof profile.full_name === "string" && profile.full_name.trim()) {
+      displayName = profile.full_name.trim();
+    }
+    if (typeof profile.avatar_url === "string" && profile.avatar_url.trim()) {
+      avatarUrl = profile.avatar_url.trim();
+    }
+    authProvider = normalizeProvider(profile.auth_provider);
+    onboardingCompleted = Boolean(profile.onboarding_completed);
+    accountStatus = profile.account_status;
+  }
 
   const verified: VerifiedSupabaseUser = {
-    id: data.user.id,
-    email: data.user.email || "",
-    displayName: fullName,
+    id: authUser.id,
+    email: email || (typeof profile?.email === "string" ? profile.email : ""),
+    displayName,
+    avatarUrl,
+    role: "freelancer",
     accountType: "freelancer",
+    authProvider,
+    onboardingCompleted,
+    accountStatus,
   };
 
   if (verifiedTokenCache.size > 1000) {
     verifiedTokenCache.clear();
   }
-  const ttlMs = Math.min(getJwtExpMs(token), Date.now() + 5 * 60_000);
+  const ttlMs = Math.min(expMs, Date.now() + 60_000);
   verifiedTokenCache.set(cacheKey, { user: verified, expiresAtMs: ttlMs });
 
   return verified;
@@ -124,42 +306,143 @@ export async function verifySupabaseAccessToken(
 export function sanitizeStorageFilename(filename: string): string {
   const base = path.basename(filename || "document");
   const cleaned = base.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+/, "");
-  return cleaned.slice(0, 120) || "document";
+  if (!cleaned || cleaned === "." || cleaned === "..") {
+    return "document";
+  }
+  return cleaned.slice(0, 120);
+}
+
+export function assertSafePathSegment(value: string, label: string): string {
+  const trimmed = (value || "").trim();
+  if (
+    !trimmed ||
+    trimmed === "." ||
+    trimmed === ".." ||
+    trimmed.includes("/") ||
+    trimmed.includes("\\") ||
+    trimmed.includes("..") ||
+    trimmed.includes("\0")
+  ) {
+    throw new Error(`Invalid storage ${label}.`);
+  }
+  return trimmed;
+}
+
+export function assertSafeStoragePath(objectPath: string): string {
+  const trimmed = (objectPath || "").trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith("/") ||
+    trimmed.endsWith("/") ||
+    trimmed.includes("//") ||
+    trimmed.includes("\\") ||
+    trimmed.includes("..") ||
+    trimmed.includes("\0")
+  ) {
+    throw new Error("Invalid storage object path.");
+  }
+  const segments = trimmed.split("/");
+  if (segments.length < 4 || segments.some((s) => !s || s === "." || s === "..")) {
+    throw new Error("Storage object path must include user/project/item/filename.");
+  }
+  return trimmed;
 }
 
 export function buildOriginalObjectPath(
   userId: string,
   projectId: string,
-  sourceId: string,
+  fileId: string,
   filename: string
 ): string {
-  return `${userId}/${projectId}/${sourceId}/${sanitizeStorageFilename(filename)}`;
+  return assertSafeStoragePath(
+    `${assertSafePathSegment(userId, "userId")}/${assertSafePathSegment(
+      projectId,
+      "projectId"
+    )}/${assertSafePathSegment(fileId, "fileId")}/${sanitizeStorageFilename(
+      filename
+    )}`
+  );
 }
 
 export function buildGeneratedObjectPath(
   userId: string,
   projectId: string,
   documentId: string,
-  versionId: string,
-  filename: string
+  versionOrFilename: string,
+  maybeFilename?: string
 ): string {
-  return `${userId}/${projectId}/${documentId}/${versionId}/${sanitizeStorageFilename(filename)}`;
+  const safeUser = assertSafePathSegment(userId, "userId");
+  const safeProj = assertSafePathSegment(projectId, "projectId");
+  const safeDoc = assertSafePathSegment(documentId, "documentId");
+
+  if (typeof maybeFilename === "string") {
+    const safeVer = assertSafePathSegment(versionOrFilename, "versionId");
+    return assertSafeStoragePath(
+      `${safeUser}/${safeProj}/${safeDoc}/${safeVer}/${sanitizeStorageFilename(
+        maybeFilename
+      )}`
+    );
+  }
+
+  return assertSafeStoragePath(
+    `${safeUser}/${safeProj}/${safeDoc}/${sanitizeStorageFilename(
+      versionOrFilename
+    )}`
+  );
+}
+
+function validateStorageObjectInput(
+  bucket: string,
+  buffer: Buffer,
+  contentType: string
+): void {
+  const limits = BUCKET_LIMITS[bucket];
+  if (!limits) {
+    throw new Error(`Unsupported storage bucket: ${bucket}`);
+  }
+  if (!Buffer.isBuffer(buffer) || buffer.byteLength === 0) {
+    throw new Error("Cannot upload an empty file.");
+  }
+  if (buffer.byteLength > limits.maxBytes) {
+    throw new Error(
+      `File exceeds ${Math.round(limits.maxBytes / (1024 * 1024))} MB bucket limit.`
+    );
+  }
+  const cleanMime = (contentType || "").split(";")[0].trim().toLowerCase();
+  if (!limits.allowedMimeTypes.has(cleanMime)) {
+    throw new Error(`Unsupported MIME type (${cleanMime || "unknown"}) for ${bucket}.`);
+  }
+}
+
+function resolveStorageClient(params: {
+  accessToken?: string;
+  useAdmin?: boolean;
+}): SupabaseClient {
+  if (params.accessToken) {
+    return createSupabaseUserClient(params.accessToken);
+  }
+  if (params.useAdmin) {
+    return getSupabaseAdminClient();
+  }
+  throw new Error("User accessToken is required for private Storage operations.");
 }
 
 export async function uploadPrivateStorageObject(params: {
   accessToken?: string;
+  useAdmin?: boolean;
   bucket: string;
   objectPath: string;
   buffer: Buffer;
   contentType: string;
 }) {
-  const client = params.accessToken
-    ? createSupabaseUserClient(params.accessToken)
-    : getSupabaseAdminClient();
+  const safePath = assertSafeStoragePath(params.objectPath);
+  validateStorageObjectInput(params.bucket, params.buffer, params.contentType);
+
+  const client = resolveStorageClient(params);
   const { error } = await client.storage
     .from(params.bucket)
-    .upload(params.objectPath, params.buffer, {
-      contentType: params.contentType,
+    .upload(safePath, params.buffer, {
+      contentType: params.contentType.split(";")[0].trim().toLowerCase(),
       upsert: false,
     });
   if (error) {
@@ -169,16 +452,21 @@ export async function uploadPrivateStorageObject(params: {
 
 export async function createPrivateSignedUrl(params: {
   accessToken?: string;
+  useAdmin?: boolean;
   bucket: string;
   objectPath: string;
   expiresInSeconds?: number;
 }): Promise<string> {
-  const client = params.accessToken
-    ? createSupabaseUserClient(params.accessToken)
-    : getSupabaseAdminClient();
+  if (!BUCKET_LIMITS[params.bucket]) {
+    throw new Error(`Unsupported storage bucket: ${params.bucket}`);
+  }
+  const safePath = assertSafeStoragePath(params.objectPath);
+  const ttl = Math.min(900, Math.max(30, params.expiresInSeconds ?? 120));
+
+  const client = resolveStorageClient(params);
   const { data, error } = await client.storage
     .from(params.bucket)
-    .createSignedUrl(params.objectPath, params.expiresInSeconds ?? 120);
+    .createSignedUrl(safePath, ttl);
   if (error || !data?.signedUrl) {
     throw new Error(
       `Failed to generate signed URL: ${error?.message || "unknown error"}`
@@ -189,14 +477,17 @@ export async function createPrivateSignedUrl(params: {
 
 export async function deletePrivateStorageObjects(params: {
   accessToken?: string;
+  useAdmin?: boolean;
   bucket: string;
   paths: string[];
 }) {
   if (params.paths.length === 0) return;
-  const client = params.accessToken
-    ? createSupabaseUserClient(params.accessToken)
-    : getSupabaseAdminClient();
-  const { error } = await client.storage.from(params.bucket).remove(params.paths);
+  if (!BUCKET_LIMITS[params.bucket]) {
+    throw new Error(`Unsupported storage bucket: ${params.bucket}`);
+  }
+  const safePaths = params.paths.map((p) => assertSafeStoragePath(p));
+  const client = resolveStorageClient(params);
+  const { error } = await client.storage.from(params.bucket).remove(safePaths);
   if (error) {
     throw new Error(`Supabase Storage delete failed: ${error.message}`);
   }

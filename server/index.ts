@@ -1,15 +1,6 @@
-import crypto from "node:crypto";
-import cookieParser from "cookie-parser";
 import express, { type Request, type Response } from "express";
 import fs from "node:fs";
-import {
-  createGuestWorkspaceUser,
-  createSessionForUser,
-  hashPassword,
-  requireUser,
-  resolveUserFromRequestAsync,
-  verifyPassword,
-} from "./auth.js";
+import { requireUser } from "./auth.js";
 import { deleteUserFromCloud, ensureCloudSchema } from "./cloudSync.js";
 import { getDb } from "./db.js";
 import { analysisRouter, globalHistoryRouter } from "./routes/analysis.js";
@@ -20,10 +11,21 @@ import { sourcesRouter } from "./routes/sources.js";
 import {
   BUCKET_GENERATED,
   BUCKET_ORIGINALS,
+  clearVerifiedTokenCacheForUser,
   deletePrivateStorageObjects,
   getSupabaseAdminClient,
   isSupabaseConfigured,
 } from "./supabase.js";
+
+function parseAllowedOrigins(): Set<string> {
+  const raw = process.env.BRIEFREADY_ALLOWED_ORIGIN || "";
+  return new Set(
+    raw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
+}
 
 export function createApp() {
   getDb();
@@ -31,6 +33,8 @@ export function createApp() {
 
   const app = express();
   app.disable("x-powered-by");
+
+  const configuredOrigins = parseAllowedOrigins();
 
   // Security headers & CORS / Origin verification
   app.use((req, res, next) => {
@@ -44,9 +48,7 @@ export function createApp() {
       const allowed =
         /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|[a-z0-9-]+\.local)(:\d+)?$/i.test(
           origin
-        ) ||
-        (process.env.BRIEFREADY_ALLOWED_ORIGIN &&
-          origin === process.env.BRIEFREADY_ALLOWED_ORIGIN);
+        ) || configuredOrigins.has(origin);
       if (allowed) {
         res.setHeader("Access-Control-Allow-Origin", origin);
         res.setHeader("Access-Control-Allow-Credentials", "true");
@@ -95,47 +97,31 @@ export function createApp() {
   });
 
   app.use(express.json({ limit: "2mb" }));
-  app.use(cookieParser());
 
   app.get("/api/health", (_req: Request, res: Response) => {
     res.json({ ok: true, service: "briefready-api" });
   });
 
-  // Session & Supabase JWT authentication
-  app.get("/api/auth/me", async (req: Request, res: Response) => {
-    const authHeader = req.headers.authorization;
-    if (authHeader?.startsWith("Bearer ")) {
-      const verified = await resolveUserFromRequestAsync(req);
-      if (!verified) {
-        res.status(401).json({ error: "Invalid or expired access token." });
-        return;
-      }
-      res.json({
-        user: {
-          id: verified.id,
-          email: verified.email,
-          displayName: verified.displayName,
-          isGuest: verified.isGuest,
-          accountType: "freelancer",
-        },
-      });
-      return;
-    }
-
-    let user = await resolveUserFromRequestAsync(req);
-    if (!user) {
-      if (isSupabaseConfigured()) {
-        res.status(401).json({
-          error:
-            "Authentication required. Please sign in to your BriefReady freelancer account.",
-        });
-        return;
-      }
-      user = createGuestWorkspaceUser(res);
-    }
-    res.json({ user });
+  // Verified Supabase freelancer identity endpoint (never issues guest accounts)
+  app.get("/api/auth/me", requireUser, (req: Request, res: Response) => {
+    const user = req.user!;
+    res.json({
+      user: {
+        id: user.id,
+        email: user.email,
+        displayName: user.displayName,
+        avatarUrl: user.avatarUrl,
+        role: user.role,
+        accountType: user.accountType,
+        authProvider: user.authProvider,
+        onboardingCompleted: user.onboardingCompleted,
+        accountStatus: user.accountStatus,
+        isGuest: false,
+      },
+    });
   });
 
+  // Controlled freelancer account deletion (Storage objects -> local files -> SQLite -> Supabase Auth)
   app.delete(
     "/api/auth/account",
     requireUser,
@@ -150,7 +136,6 @@ export function createApp() {
       const user = req.user!;
       const db = getDb();
 
-      // Collect all private storage objects & local files owned by this user
       const origObjects = db
         .prepare(
           "SELECT storage_path, storage_object_path FROM source_documents WHERE owner_id = ?"
@@ -180,12 +165,14 @@ export function createApp() {
           .filter((p): p is string => Boolean(p));
         if (origPaths.length > 0) {
           await deletePrivateStorageObjects({
+            useAdmin: true,
             bucket: BUCKET_ORIGINALS,
             paths: origPaths,
           }).catch(() => undefined);
         }
         if (genPaths.length > 0) {
           await deletePrivateStorageObjects({
+            useAdmin: true,
             bucket: BUCKET_GENERATED,
             paths: genPaths,
           }).catch(() => undefined);
@@ -203,112 +190,45 @@ export function createApp() {
         }
       }
 
-      db.prepare("DELETE FROM users WHERE id = ?").run(user.id);
-      await deleteUserFromCloud(user.id);
-
-      if (user.accessToken && isSupabaseConfigured()) {
-        const admin = getSupabaseAdminClient();
-        const { error } = await admin.auth.admin.deleteUser(user.id);
-        if (error) {
-          res.status(500).json({
-            error: `Local data removed, but Supabase Auth deletion failed: ${error.message}`,
-          });
-          return;
-        }
+      db.exec("BEGIN");
+      try {
+        db.prepare("DELETE FROM source_documents WHERE owner_id = ?").run(
+          user.id
+        );
+        db.prepare("DELETE FROM projects WHERE owner_id = ?").run(user.id);
+        db.exec("COMMIT");
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
       }
 
-      res.clearCookie("br_session", { path: "/" });
+      try {
+        await deleteUserFromCloud(user.id);
+      } catch (cloudErr) {
+        const msg =
+          cloudErr instanceof Error
+            ? cloudErr.message
+            : "Cloud domain cleanup failed.";
+        res.status(500).json({
+          error: `Local data removed, but cloud synchronization cleanup failed: ${msg}`,
+        });
+        return;
+      }
+
+      clearVerifiedTokenCacheForUser(user.id);
+
+      const admin = getSupabaseAdminClient();
+      const { error } = await admin.auth.admin.deleteUser(user.id);
+      if (error) {
+        res.status(500).json({
+          error: `Local data removed, but Supabase Auth deletion failed: ${error.message}`,
+        });
+        return;
+      }
+
       res.json({ deleted: true });
     }
   );
-
-  app.post("/api/auth/register", (req: Request, res: Response) => {
-    const { email, password, display_name } = req.body ?? {};
-    if (
-      typeof email !== "string" ||
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
-    ) {
-      res.status(400).json({ error: "Valid email address is required." });
-      return;
-    }
-    if (typeof password !== "string" || password.length < 6) {
-      res
-        .status(400)
-        .json({ error: "Password must be at least 6 characters." });
-      return;
-    }
-
-    const db = getDb();
-    const cleanEmail = email.trim().toLowerCase();
-    const existing = db
-      .prepare("SELECT id FROM users WHERE email = ?")
-      .get(cleanEmail);
-    if (existing) {
-      res.status(409).json({ error: "Email is already registered." });
-      return;
-    }
-
-    const userId = `usr_${crypto.randomUUID()}`;
-    const displayName =
-      typeof display_name === "string" && display_name.trim()
-        ? display_name.trim()
-        : cleanEmail.split("@")[0];
-    const now = new Date().toISOString();
-
-    db.prepare(
-      "INSERT INTO users (id, email, display_name, password_hash, is_guest, created_at) VALUES (?, ?, ?, ?, 0, ?)"
-    ).run(userId, cleanEmail, displayName, hashPassword(password), now);
-
-    const token = createSessionForUser(res, userId);
-    res.status(201).json({
-      user: { id: userId, email: cleanEmail, displayName, isGuest: false },
-      token,
-    });
-  });
-
-  app.post("/api/auth/login", (req: Request, res: Response) => {
-    const { email, password } = req.body ?? {};
-    if (typeof email !== "string" || typeof password !== "string") {
-      res.status(400).json({ error: "Email and password are required." });
-      return;
-    }
-
-    const db = getDb();
-    const row = db
-      .prepare(
-        "SELECT id, email, display_name, password_hash, is_guest FROM users WHERE email = ?"
-      )
-      .get(email.trim().toLowerCase()) as
-      | {
-          id: string;
-          email: string;
-          display_name: string;
-          password_hash: string;
-          is_guest: number;
-        }
-      | undefined;
-
-    if (!row || !verifyPassword(password, row.password_hash)) {
-      res.status(401).json({ error: "Invalid email or password." });
-      return;
-    }
-
-    const token = createSessionForUser(res, row.id);
-    res.json({
-      user: {
-        id: row.id,
-        email: row.email,
-        displayName: row.display_name,
-        isGuest: Boolean(row.is_guest),
-      },
-      token,
-    });
-  });
-
-  app.post("/api/auth/logout", (_req: Request, res: Response) => {
-    res.clearCookie("br_session", { path: "/" });
-    res.json({ ok: true });
-  });
 
   app.use("/api/projects", projectsRouter);
   app.use("/api/projects/:id/sources", sourcesRouter);

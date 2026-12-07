@@ -61,7 +61,7 @@ briefsRouter.post("/generate", (req: Request, res: Response) => {
 
     const state = generateOrUpdateProjectBrief({
       projectId: project.id,
-      createdBy: req.user!.display_name || req.user!.email,
+      createdBy: req.user!.displayName || req.user!.email,
       changeSummary,
       preserveManualEdits: preserveManual,
     });
@@ -82,7 +82,7 @@ briefsRouter.post(
       const state = regenerateSingleBriefSection({
         projectId: project.id,
         sectionId: req.params.sectionId,
-        createdBy: req.user!.display_name || req.user!.email,
+        createdBy: req.user!.displayName || req.user!.email,
       });
       res.json(state);
     } catch (err) {
@@ -194,7 +194,7 @@ briefsRouter.put("/", (req: Request, res: Response) => {
         nextSummary,
         JSON.stringify(nextSections),
         JSON.stringify(current.checklist),
-        req.user!.display_name || req.user!.email,
+        req.user!.displayName || req.user!.email,
         typeof change_summary === "string" && change_summary.trim()
           ? change_summary.trim()
           : "Edited brief sections in Brief Studio.",
@@ -267,7 +267,7 @@ briefsRouter.post("/versions", (req: Request, res: Response) => {
       current.brief.executive_summary,
       JSON.stringify(current.brief.sections),
       JSON.stringify(current.checklist),
-      req.user!.display_name || req.user!.email,
+      req.user!.displayName || req.user!.email,
       changeSummary,
       now
     );
@@ -344,7 +344,7 @@ briefsRouter.post(
         targetVer.executive_summary,
         targetVer.sections_json,
         targetVer.checklist_json,
-        req.user!.display_name || req.user!.email,
+        req.user!.displayName || req.user!.email,
         `Restored snapshot from v${targetVer.version_number}.`,
         now
       );

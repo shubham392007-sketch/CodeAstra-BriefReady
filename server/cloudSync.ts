@@ -26,6 +26,54 @@ export function isCloudSyncEnabled(): boolean {
   return true;
 }
 
+function buildPoolerConfig(): pg.PoolConfig | null {
+  const rawUrl = process.env.DATABASE_URL;
+  if (!rawUrl) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (!parsed.hostname.startsWith("db.") || !parsed.hostname.endsWith(".supabase.co")) {
+      return null;
+    }
+    const ref = parsed.hostname.replace(/^db\./, "").replace(/\.supabase\.co$/, "");
+    return {
+      host:
+        process.env.SUPABASE_DB_POOLER_HOST ||
+        "aws-1-ap-northeast-2.pooler.supabase.com",
+      port: Number(process.env.SUPABASE_DB_POOLER_PORT || 5432),
+      database: parsed.pathname.replace(/^\//, "") || "postgres",
+      user: `postgres.${ref}`,
+      password: decodeURIComponent(parsed.password),
+      ssl: { rejectUnauthorized: false },
+      max: 5,
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 8_000,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function connectWithFallback(): Promise<pg.PoolClient> {
+  try {
+    return await getPool().connect();
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    const poolerCfg = buildPoolerConfig();
+    if (
+      poolerCfg &&
+      (code === "ENOTFOUND" ||
+        code === "EAI_AGAIN" ||
+        code === "ENETUNREACH" ||
+        code === "ETIMEDOUT")
+    ) {
+      await pool?.end().catch(() => undefined);
+      pool = new pg.Pool(poolerCfg);
+      return await pool.connect();
+    }
+    throw err;
+  }
+}
+
 function getPool(): pg.Pool {
   if (!pool) {
     pool = new pg.Pool({
@@ -33,7 +81,7 @@ function getPool(): pg.Pool {
       ssl: { rejectUnauthorized: false },
       max: 5,
       idleTimeoutMillis: 30_000,
-      connectionTimeoutMillis: 8_000,
+      connectionTimeoutMillis: 5_000,
     });
   }
   return pool;
@@ -43,21 +91,12 @@ export async function ensureCloudSchema(): Promise<void> {
   if (!isCloudSyncEnabled()) return;
   if (!schemaReadyPromise) {
     schemaReadyPromise = (async () => {
-      const client = await getPool().connect();
+      const client = await connectWithFallback();
       try {
         await client.query(`
-          CREATE TABLE IF NOT EXISTS users (
-            id TEXT PRIMARY KEY,
-            email TEXT NOT NULL UNIQUE,
-            display_name TEXT NOT NULL,
-            password_hash TEXT NOT NULL,
-            is_guest INTEGER NOT NULL DEFAULT 0,
-            created_at TEXT NOT NULL
-          );
-
           CREATE TABLE IF NOT EXISTS projects (
             id TEXT PRIMARY KEY,
-            owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            owner_id TEXT NOT NULL,
             name TEXT NOT NULL,
             client_name TEXT,
             category TEXT,
@@ -89,7 +128,7 @@ export async function ensureCloudSchema(): Promise<void> {
           CREATE TABLE IF NOT EXISTS source_documents (
             id TEXT PRIMARY KEY,
             project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-            owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            owner_id TEXT NOT NULL,
             source_label TEXT NOT NULL,
             original_filename TEXT,
             sender_name TEXT,
@@ -674,22 +713,11 @@ export async function syncProjectToCloud(projectId: string): Promise<void> {
       const project = db
         .prepare("SELECT * FROM projects WHERE id = ?")
         .get(projectId) as Record<string, unknown> | undefined;
-      if (!project) return;
-
-      const owner = db
-        .prepare("SELECT * FROM users WHERE id = ?")
-        .get(String(project.owner_id)) as Record<string, unknown> | undefined;
-      if (!owner) return;
+      if (!project || !project.owner_id) return;
 
       const client = await getPool().connect();
       try {
         await client.query("BEGIN");
-        await upsertPgRows(
-          client,
-          "users",
-          ["id", "email", "display_name", "password_hash", "is_guest", "created_at"],
-          [owner]
-        );
 
         for (const spec of TABLE_SPECS) {
           const whereCol = spec.table === "projects" ? "id" : "project_id";
@@ -755,16 +783,12 @@ export async function deleteProjectFromCloud(projectId: string): Promise<void> {
 }
 
 export async function deleteUserFromCloud(userId: string): Promise<void> {
+  hydratedUsers.delete(userId);
   if (!isCloudSyncEnabled()) return;
-  try {
-    await ensureCloudSchema();
-    await getPool().query("DELETE FROM users WHERE id = $1", [userId]);
-  } catch (err) {
-    console.warn(
-      "[BriefReady:CloudSync] deleteUserFromCloud failed:",
-      err instanceof Error ? err.message : err
-    );
-  }
+  await ensureCloudSchema();
+  await getPool().query("DELETE FROM projects WHERE owner_id::text = $1", [
+    userId,
+  ]);
 }
 
 export async function hydrateUserFromCloud(
@@ -792,7 +816,7 @@ export async function hydrateUserFromCloud(
           .all(userId) as Array<{ id: string }>;
         if (localProjects.length > 0) {
           const pgProjRes = await client.query<{ id: string }>(
-            "SELECT id FROM projects WHERE owner_id = $1",
+            "SELECT id FROM projects WHERE owner_id::text = $1",
             [userId]
           );
           const pgSet = new Set(pgProjRes.rows.map((r) => r.id));
@@ -805,7 +829,7 @@ export async function hydrateUserFromCloud(
 
         // 2. Pull all projects + child rows owned by this user from Postgres
         const projRes = await client.query<Record<string, unknown>>(
-          "SELECT * FROM projects WHERE owner_id = $1",
+          "SELECT * FROM projects WHERE owner_id::text = $1",
           [userId]
         );
         const pgProjects = projRes.rows;
@@ -816,20 +840,16 @@ export async function hydrateUserFromCloud(
 
         const projectIds = pgProjects.map((p) => String(p.id));
         const p = getPool();
-        const [userRes, ...tableResults] = await Promise.all([
-          p.query<Record<string, unknown>>(
-            "SELECT * FROM users WHERE id = $1",
-            [userId]
-          ),
-          ...TABLE_SPECS.map((spec) =>
+        const tableResults = await Promise.all(
+          TABLE_SPECS.map((spec) =>
             spec.table === "projects"
               ? Promise.resolve({ rows: pgProjects })
               : p.query<Record<string, unknown>>(
                   `SELECT * FROM ${spec.table} WHERE project_id = ANY($1::text[])`,
                   [projectIds]
                 )
-          ),
-        ]);
+          )
+        );
 
         const tableData = new Map<string, Array<Record<string, unknown>>>();
         TABLE_SPECS.forEach((spec, idx) => {
@@ -839,13 +859,6 @@ export async function hydrateUserFromCloud(
         // Upsert into local SQLite inside a transaction
         db.exec("BEGIN");
         try {
-          if (userRes.rows.length > 0) {
-            upsertSqliteRows(
-              "users",
-              ["id", "email", "display_name", "password_hash", "is_guest", "created_at"],
-              userRes.rows
-            );
-          }
           for (const spec of TABLE_SPECS) {
             upsertSqliteRows(
               spec.table,
