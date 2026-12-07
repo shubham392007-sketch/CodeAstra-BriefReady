@@ -4,6 +4,7 @@ import { requireUser } from "../auth.js";
 import {
   hasLocalProjectsForUser,
   hydrateUserFromCloud,
+  hydrateWorkspacesForUser,
   triggerProjectCloudSync,
 } from "../cloudSync.js";
 import { getDb } from "../db.js";
@@ -17,7 +18,10 @@ import {
   startProjectAnalysisJob,
 } from "../reasoning/engine.js";
 import { resolveReasoningAdapter } from "../reasoning/router.js";
-import { assertProjectOwnership } from "./projects.js";
+import {
+  assertProjectAccess,
+  listAccessibleProjectsForUser,
+} from "../services/workspaceService.js";
 
 export const analysisRouter = Router({ mergeParams: true });
 analysisRouter.use(requireUser);
@@ -34,16 +38,18 @@ analysisRouter.use((req, res, next) => {
 });
 
 analysisRouter.get("/latest", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "read");
+  if (!access) return;
+  const project = access.project;
 
   const latest = getLatestAnalysisForProject(project.id);
   res.json({ result: latest });
 });
 
 analysisRouter.get("/history", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "read");
+  if (!access) return;
+  const project = access.project;
 
   const db = getDb();
   const rows = db
@@ -57,8 +63,9 @@ analysisRouter.get("/history", (req: Request, res: Response) => {
 });
 
 analysisRouter.post("/run", async (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
 
   const confirmReplace = Boolean(req.body?.confirm_replace_approved);
   const runAsync =
@@ -91,14 +98,15 @@ analysisRouter.post("/run", async (req: Request, res: Response) => {
 });
 
 analysisRouter.get("/jobs/active", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
-  res.json({ job: getActiveAnalysisJob(project.id) });
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "read");
+  if (!access) return;
+  res.json({ job: getActiveAnalysisJob(access.project.id) });
 });
 
 analysisRouter.get("/jobs/:jobId", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "read");
+  if (!access) return;
+  const project = access.project;
   const job = getAnalysisJob(project.id, req.params.jobId) as
     | { status?: string }
     | null;
@@ -112,8 +120,9 @@ analysisRouter.get("/jobs/:jobId", (req: Request, res: Response) => {
 });
 
 analysisRouter.post("/jobs/:jobId/cancel", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
   const job = cancelAnalysisJob(project.id, req.params.jobId);
   if (!job) {
     res.status(404).json({ error: "Analysis job not found." });
@@ -125,8 +134,9 @@ analysisRouter.post("/jobs/:jobId/cancel", (req: Request, res: Response) => {
 analysisRouter.get(
   "/requirements/:reqId/revisions",
   (req: Request, res: Response) => {
-    const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-    if (!project) return;
+    const access = assertProjectAccess(req.params.id, req.user!.id, res, "read");
+    if (!access) return;
+    const project = access.project;
 
     const db = getDb();
     const row = db
@@ -172,8 +182,9 @@ analysisRouter.get(
 );
 
 analysisRouter.patch("/requirements/:reqId", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
 
   const db = getDb();
   const existing = db
@@ -418,8 +429,9 @@ function formatClarRow(row: Record<string, unknown>) {
 analysisRouter.get(
   "/clarifications/:clarId/revisions",
   (req: Request, res: Response) => {
-    const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-    if (!project) return;
+    const access = assertProjectAccess(req.params.id, req.user!.id, res, "read");
+    if (!access) return;
+    const project = access.project;
     const db = getDb();
     const clar = db
       .prepare(
@@ -467,8 +479,9 @@ analysisRouter.get(
 analysisRouter.patch(
   "/clarifications/:clarId",
   (req: Request, res: Response) => {
-    const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-    if (!project) return;
+    const access = assertProjectAccess(req.params.id, req.user!.id, res, "edit");
+    if (!access) return;
+    const project = access.project;
 
     const db = getDb();
     const existing = db
@@ -702,8 +715,9 @@ analysisRouter.patch(
 analysisRouter.post(
   "/clarifications/:clarId/analyze-response",
   async (req: Request, res: Response) => {
-    const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-    if (!project) return;
+    const access = assertProjectAccess(req.params.id, req.user!.id, res, "edit");
+    if (!access) return;
+    const project = access.project;
 
     const db = getDb();
     const clar = db
@@ -784,8 +798,9 @@ analysisRouter.post(
 analysisRouter.post(
   "/clarifications/:clarId/apply-proposal",
   (req: Request, res: Response) => {
-    const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-    if (!project) return;
+    const access = assertProjectAccess(req.params.id, req.user!.id, res, "edit");
+    if (!access) return;
+    const project = access.project;
 
     const db = getDb();
     const clar = db
@@ -950,8 +965,9 @@ analysisRouter.post(
 );
 
 analysisRouter.put("/brief", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
 
   const db = getDb();
   const latest = db
@@ -996,12 +1012,21 @@ export const globalHistoryRouter = Router();
 globalHistoryRouter.use(requireUser);
 
 globalHistoryRouter.get("/", async (req: Request, res: Response) => {
+  await hydrateWorkspacesForUser(req.user!.id).catch(() => undefined);
   if (!hasLocalProjectsForUser(req.user!.id)) {
     await hydrateUserFromCloud(req.user!.id);
   } else {
     void hydrateUserFromCloud(req.user!.id);
   }
+  const accessibleIds = listAccessibleProjectsForUser(req.user!.id).map(
+    (entry) => entry.project.id
+  );
+  if (accessibleIds.length === 0) {
+    res.json({ history: [] });
+    return;
+  }
   const db = getDb();
+  const placeholders = accessibleIds.map(() => "?").join(", ");
   const rows = db
     .prepare(
       `SELECT a.id, a.project_id, p.name as project_name, a.version_number,
@@ -1012,10 +1037,10 @@ globalHistoryRouter.get("/", async (req: Request, res: Response) => {
               (SELECT COUNT(*) FROM requirements r WHERE r.analysis_id = a.id AND r.rejected = 0 AND r.status = 'conflicting') as conflicting_count
        FROM analyses a
        JOIN projects p ON p.id = a.project_id
-       WHERE p.owner_id = ?
+       WHERE p.id IN (${placeholders})
        ORDER BY a.created_at DESC`
     )
-    .all(req.user!.id);
+    .all(...accessibleIds);
 
   res.json({ history: rows });
 });

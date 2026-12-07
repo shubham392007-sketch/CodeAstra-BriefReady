@@ -96,9 +96,89 @@ export async function ensureCloudSchema(): Promise<void> {
       const client = await connectWithFallback();
       try {
         await client.query(`
+          CREATE TABLE IF NOT EXISTS workspaces (
+            id TEXT PRIMARY KEY,
+            owner_id UUID NOT NULL UNIQUE REFERENCES auth.users(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            max_members INTEGER NOT NULL DEFAULT 25,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_pg_workspaces_owner ON workspaces(owner_id);
+
+          CREATE TABLE IF NOT EXISTS workspace_members (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+            email TEXT NOT NULL DEFAULT '',
+            display_name TEXT NOT NULL DEFAULT '',
+            avatar_url TEXT,
+            role TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active',
+            project_scope TEXT NOT NULL DEFAULT 'selected',
+            invited_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+            joined_at TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (workspace_id, user_id)
+          );
+
+          CREATE TABLE IF NOT EXISTS workspace_invitations (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            invited_by UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+            inviter_name TEXT NOT NULL DEFAULT '',
+            email TEXT NOT NULL,
+            role TEXT NOT NULL,
+            project_scope TEXT NOT NULL DEFAULT 'selected',
+            project_assignments_json TEXT NOT NULL DEFAULT '[]',
+            message TEXT NOT NULL DEFAULT '',
+            token_hash TEXT NOT NULL UNIQUE,
+            status TEXT NOT NULL DEFAULT 'pending',
+            delivery_status TEXT NOT NULL DEFAULT 'pending',
+            delivery_error TEXT,
+            email_message_id TEXT,
+            expires_at TEXT NOT NULL,
+            sent_at TEXT,
+            accepted_at TEXT,
+            accepted_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+            revoked_at TEXT,
+            revoked_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS workspace_project_access (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            project_id TEXT NOT NULL,
+            member_id TEXT NOT NULL REFERENCES workspace_members(id) ON DELETE CASCADE,
+            user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+            permission TEXT NOT NULL,
+            granted_by UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (project_id, user_id)
+          );
+
+          CREATE TABLE IF NOT EXISTS workspace_activity (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            actor_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+            actor_name TEXT NOT NULL DEFAULT '',
+            actor_email TEXT NOT NULL DEFAULT '',
+            action TEXT NOT NULL,
+            target_user_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+            target_email TEXT,
+            project_id TEXT,
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL
+          );
+
           CREATE TABLE IF NOT EXISTS projects (
             id TEXT PRIMARY KEY,
             owner_id TEXT NOT NULL,
+            workspace_id TEXT REFERENCES workspaces(id) ON DELETE SET NULL,
             name TEXT NOT NULL,
             client_name TEXT,
             category TEXT,
@@ -107,7 +187,9 @@ export async function ensureCloudSchema(): Promise<void> {
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
           );
+          ALTER TABLE projects ADD COLUMN IF NOT EXISTS workspace_id TEXT REFERENCES workspaces(id) ON DELETE SET NULL;
           CREATE INDEX IF NOT EXISTS idx_pg_projects_owner ON projects(owner_id);
+          CREATE INDEX IF NOT EXISTS idx_pg_projects_workspace ON projects(workspace_id);
 
           CREATE TABLE IF NOT EXISTS project_processing_config (
             id TEXT PRIMARY KEY,
@@ -602,6 +684,7 @@ const TABLE_SPECS: Array<{ table: string; columns: string[] }> = [
     columns: [
       "id",
       "owner_id",
+      "workspace_id",
       "name",
       "client_name",
       "category",
@@ -974,6 +1057,11 @@ export async function deleteUserFromCloud(userId: string): Promise<void> {
   if (!isCloudSyncEnabled()) return;
   await ensureCloudSchema();
   const p = getPool();
+  await p.query("DELETE FROM workspace_project_access WHERE user_id::text = $1 OR granted_by::text = $1", [userId]);
+  await p.query("DELETE FROM workspace_activity WHERE actor_id::text = $1", [userId]);
+  await p.query("DELETE FROM workspace_invitations WHERE invited_by::text = $1", [userId]);
+  await p.query("DELETE FROM workspace_members WHERE user_id::text = $1", [userId]);
+  await p.query("DELETE FROM workspaces WHERE owner_id::text = $1", [userId]);
   await p.query("DELETE FROM projects WHERE owner_id::text = $1", [userId]);
   await p.query("DELETE FROM client_project_activity WHERE actor_id::text = $1", [userId]);
   await p.query("DELETE FROM client_projects WHERE client_id::text = $1", [userId]);
@@ -1052,9 +1140,25 @@ export async function hydrateUserFromCloud(
           }
         }
 
-        // 2. Pull all projects + child rows owned by this user from Postgres
+        // 2. Pull all projects + child rows owned by OR shared with this user from Postgres
         const projRes = await client.query<Record<string, unknown>>(
-          "SELECT * FROM projects WHERE owner_id::text = $1",
+          `SELECT DISTINCT p.*
+           FROM projects p
+           LEFT JOIN workspaces w
+             ON (w.id = p.workspace_id OR (p.workspace_id IS NULL AND w.owner_id::text = p.owner_id::text))
+           LEFT JOIN workspace_members wm
+             ON wm.workspace_id = w.id AND wm.user_id::text = $1 AND wm.status = 'active'
+           LEFT JOIN workspace_project_access wpa
+             ON wpa.project_id = p.id AND wpa.user_id::text = $1
+           WHERE p.owner_id::text = $1
+              OR (
+                wm.id IS NOT NULL
+                AND (
+                  wm.role = 'owner'
+                  OR wm.project_scope = 'all'
+                  OR (wm.project_scope = 'selected' AND wpa.id IS NOT NULL)
+                )
+              )`,
           [userId]
         );
         const pgProjects = projRes.rows;
@@ -1201,13 +1305,13 @@ export async function hydrateMarketplaceFromCloud(force = false): Promise<void> 
     try {
       await ensureCloudSchema();
       const client = await connectWithFallback();
-      let tableResults: Array<{ rows: Array<Record<string, unknown>> }>;
+      const tableResults: Array<{ rows: Array<Record<string, unknown>> }> = [];
       try {
-        tableResults = await Promise.all(
-          MARKETPLACE_SPECS.map((spec) =>
-            client.query<Record<string, unknown>>(`SELECT * FROM ${spec.table}`)
-          )
-        );
+        for (const spec of MARKETPLACE_SPECS) {
+          tableResults.push(
+            await client.query<Record<string, unknown>>(`SELECT * FROM ${spec.table}`)
+          );
+        }
       } finally {
         client.release();
       }
@@ -1231,4 +1335,228 @@ export async function hydrateMarketplaceFromCloud(force = false): Promise<void> 
     }
   })();
   return marketplaceHydration;
+}
+
+const WORKSPACE_SPECS: Array<{ table: string; columns: string[]; whereCol: string }> = [
+  {
+    table: "workspaces",
+    whereCol: "id",
+    columns: ["id", "owner_id", "name", "max_members", "created_at", "updated_at"],
+  },
+  {
+    table: "workspace_members",
+    whereCol: "workspace_id",
+    columns: [
+      "id",
+      "workspace_id",
+      "user_id",
+      "email",
+      "display_name",
+      "avatar_url",
+      "role",
+      "status",
+      "project_scope",
+      "invited_by",
+      "joined_at",
+      "created_at",
+      "updated_at",
+    ],
+  },
+  {
+    table: "workspace_invitations",
+    whereCol: "workspace_id",
+    columns: [
+      "id",
+      "workspace_id",
+      "invited_by",
+      "inviter_name",
+      "email",
+      "role",
+      "project_scope",
+      "project_assignments_json",
+      "message",
+      "token_hash",
+      "status",
+      "delivery_status",
+      "delivery_error",
+      "email_message_id",
+      "expires_at",
+      "sent_at",
+      "accepted_at",
+      "accepted_by",
+      "revoked_at",
+      "revoked_by",
+      "created_at",
+      "updated_at",
+    ],
+  },
+  {
+    table: "workspace_project_access",
+    whereCol: "workspace_id",
+    columns: [
+      "id",
+      "workspace_id",
+      "project_id",
+      "member_id",
+      "user_id",
+      "permission",
+      "granted_by",
+      "created_at",
+      "updated_at",
+    ],
+  },
+  {
+    table: "workspace_activity",
+    whereCol: "workspace_id",
+    columns: [
+      "id",
+      "workspace_id",
+      "actor_id",
+      "actor_name",
+      "actor_email",
+      "action",
+      "target_user_id",
+      "target_email",
+      "project_id",
+      "metadata_json",
+      "created_at",
+    ],
+  },
+];
+
+export async function syncWorkspaceToCloud(workspaceId: string): Promise<void> {
+  if (!isCloudSyncEnabled()) return;
+  try {
+    await ensureCloudSchema();
+    const db = getDb();
+    const ws = db
+      .prepare("SELECT * FROM workspaces WHERE id = ?")
+      .get(workspaceId) as Record<string, unknown> | undefined;
+    if (!ws) return;
+
+    const client = await connectWithFallback();
+    try {
+      await client.query("BEGIN");
+      for (const spec of WORKSPACE_SPECS) {
+        const rows = db
+          .prepare(`SELECT * FROM ${spec.table} WHERE ${spec.whereCol} = ?`)
+          .all(workspaceId) as Array<Record<string, unknown>>;
+
+        if (spec.table === "workspace_project_access") {
+          const ids = rows.map((r) => String(r.id));
+          if (ids.length === 0) {
+            await client.query(
+              "DELETE FROM workspace_project_access WHERE workspace_id = $1",
+              [workspaceId]
+            );
+          } else {
+            await client.query(
+              "DELETE FROM workspace_project_access WHERE workspace_id = $1 AND NOT (id = ANY($2::text[]))",
+              [workspaceId, ids]
+            );
+          }
+        }
+        await upsertPgRows(client, spec.table, spec.columns, rows);
+      }
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    console.warn(
+      "[BriefReady:CloudSync] syncWorkspaceToCloud failed:",
+      err instanceof Error ? err.message : err
+    );
+  }
+}
+
+export async function hydrateWorkspacesForUser(userId: string): Promise<void> {
+  if (!isCloudSyncEnabled()) return;
+  try {
+    await ensureCloudSchema();
+    const client = await connectWithFallback();
+    try {
+      const wsRes = await client.query<{ id: string }>(
+        `SELECT DISTINCT w.id
+         FROM workspaces w
+         LEFT JOIN workspace_members wm ON wm.workspace_id = w.id
+         WHERE w.owner_id::text = $1
+            OR (wm.user_id::text = $1 AND wm.status = 'active')`,
+        [userId]
+      );
+      const wsIds = wsRes.rows.map((r) => r.id);
+      if (wsIds.length === 0) return;
+
+      const results: Array<{ rows: Array<Record<string, unknown>> }> = [];
+      for (const spec of WORKSPACE_SPECS) {
+        results.push(
+          await client.query<Record<string, unknown>>(
+            `SELECT * FROM ${spec.table} WHERE ${spec.whereCol} = ANY($1::text[])`,
+            [wsIds]
+          )
+        );
+      }
+
+      const db = getDb();
+      db.exec("BEGIN");
+      try {
+        for (const [idx, spec] of WORKSPACE_SPECS.entries()) {
+          upsertSqliteRows(spec.table, spec.columns, results[idx].rows);
+        }
+        db.exec("COMMIT");
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    console.warn(
+      "[BriefReady:CloudSync] hydrateWorkspacesForUser failed:",
+      err instanceof Error ? err.message : err
+    );
+  }
+}
+
+export async function hydrateInvitationByTokenHashFromCloud(
+  tokenHash: string
+): Promise<void> {
+  if (!isCloudSyncEnabled()) return;
+  try {
+    await ensureCloudSchema();
+    const client = await connectWithFallback();
+    try {
+      const invRes = await client.query<Record<string, unknown>>(
+        "SELECT * FROM workspace_invitations WHERE token_hash = $1 LIMIT 1",
+        [tokenHash]
+      );
+      const inv = invRes.rows[0];
+      if (!inv) return;
+      const wsRes = await client.query<Record<string, unknown>>(
+        "SELECT * FROM workspaces WHERE id = $1 LIMIT 1",
+        [inv.workspace_id]
+      );
+      const db = getDb();
+      db.exec("BEGIN");
+      try {
+        upsertSqliteRows("workspaces", WORKSPACE_SPECS[0].columns, wsRes.rows);
+        upsertSqliteRows("workspace_invitations", WORKSPACE_SPECS[2].columns, [inv]);
+        db.exec("COMMIT");
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    console.warn(
+      "[BriefReady:CloudSync] hydrateInvitationByTokenHashFromCloud failed:",
+      err instanceof Error ? err.message : err
+    );
+  }
 }

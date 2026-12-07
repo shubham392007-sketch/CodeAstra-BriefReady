@@ -18,7 +18,7 @@ import {
   isSupabaseConfigured,
   uploadPrivateStorageObject,
 } from "../supabase.js";
-import { assertProjectOwnership } from "./projects.js";
+import { assertProjectAccess } from "../services/workspaceService.js";
 
 export const sourcesRouter = Router({ mergeParams: true });
 sourcesRouter.use(requireUser);
@@ -163,8 +163,9 @@ function getProjectMode(projectId: string): {
 }
 
 sourcesRouter.get("/", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "read");
+  if (!access) return;
+  const project = access.project;
 
   const db = getDb();
   const rows = db
@@ -177,8 +178,9 @@ sourcesRouter.get("/", (req: Request, res: Response) => {
 });
 
 sourcesRouter.post("/message", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
 
   const { content, source_label, sender_name } = req.body ?? {};
   if (typeof content !== "string" || content.trim().length === 0) {
@@ -262,8 +264,9 @@ sourcesRouter.post("/message", (req: Request, res: Response) => {
 });
 
 sourcesRouter.post("/upload", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
 
   upload.array("files", 10)(req, res, async (err) => {
     if (err) {
@@ -298,7 +301,7 @@ sourcesRouter.post("/upload", (req: Request, res: Response) => {
           if (useSupabaseStorage) {
             storageBucket = BUCKET_ORIGINALS;
             storageObjectPath = buildOriginalObjectPath(
-              req.user!.id,
+              project.owner_id,
               project.id,
               sourceId,
               file.originalname
@@ -432,8 +435,9 @@ sourcesRouter.post("/upload", (req: Request, res: Response) => {
 });
 
 sourcesRouter.get("/:sourceId/file", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "read");
+  if (!access) return;
+  const project = access.project;
 
   const db = getDb();
   const row = db
@@ -461,8 +465,9 @@ sourcesRouter.get("/:sourceId/file", (req: Request, res: Response) => {
 });
 
 sourcesRouter.post("/:sourceId/retry", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
 
   const db = getDb();
   const row = db
@@ -510,8 +515,9 @@ sourcesRouter.post("/:sourceId/retry", (req: Request, res: Response) => {
 });
 
 sourcesRouter.get("/:sourceId/details", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "read");
+  if (!access) return;
+  const project = access.project;
 
   const db = getDb();
   const row = db
@@ -554,8 +560,9 @@ sourcesRouter.get("/:sourceId/details", (req: Request, res: Response) => {
 sourcesRouter.get(
   "/:sourceId/signed-url",
   async (req: Request, res: Response) => {
-    const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-    if (!project) return;
+    const access = assertProjectAccess(req.params.id, req.user!.id, res, "read");
+    if (!access) return;
+    const project = access.project;
     const db = getDb();
     const row = db
       .prepare(
@@ -587,8 +594,9 @@ sourcesRouter.get(
 );
 
 sourcesRouter.delete("/:sourceId", async (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
 
   const db = getDb();
   const row = db

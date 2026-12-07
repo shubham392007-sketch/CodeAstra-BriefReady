@@ -6,7 +6,9 @@ import {
   deleteProjectFromCloud,
   hasLocalProjectsForUser,
   hydrateUserFromCloud,
+  hydrateWorkspacesForUser,
   syncProjectToCloud,
+  syncWorkspaceToCloud,
   triggerProjectCloudSync,
 } from "../cloudSync.js";
 import { decryptSecret, encryptSecret } from "../crypto.js";
@@ -21,24 +23,18 @@ import {
   testSarvamConnection,
 } from "../providers.js";
 import {
+  assertProjectAccess,
+  ensureOwnerWorkspace,
+  listAccessibleProjectsForUser,
+  type ProjectRow,
+} from "../services/workspaceService.js";
+import {
   deletePrivateStorageObjects,
   isSupabaseConfigured,
 } from "../supabase.js";
 
 export const projectsRouter = Router();
 projectsRouter.use(requireUser);
-
-interface ProjectRow {
-  id: string;
-  owner_id: string;
-  name: string;
-  client_name: string | null;
-  category: string | null;
-  description: string | null;
-  status_label: string;
-  created_at: string;
-  updated_at: string;
-}
 
 interface ConfigRow {
   id: string;
@@ -80,38 +76,22 @@ export function assertProjectOwnership(
   userId: string,
   res: Response
 ): ProjectRow | null {
-  const db = getDb();
-  const project = db
-    .prepare("SELECT * FROM projects WHERE id = ?")
-    .get(projectId) as ProjectRow | undefined;
-
-  if (!project) {
-    res.status(404).json({ error: "Project not found." });
-    return null;
-  }
-
-  if (project.owner_id !== userId) {
-    res
-      .status(403)
-      .json({ error: "Forbidden: you do not own this project." });
-    return null;
-  }
-
-  return project;
+  const access = assertProjectAccess(projectId, userId, res, "read");
+  return access ? access.project : null;
 }
 
 projectsRouter.get("/", async (req: Request, res: Response) => {
+  await hydrateWorkspacesForUser(req.user!.id).catch(() => undefined);
   if (!hasLocalProjectsForUser(req.user!.id)) {
     await hydrateUserFromCloud(req.user!.id);
   } else {
     void hydrateUserFromCloud(req.user!.id);
   }
+  const ownedWs = ensureOwnerWorkspace(req.user!);
+  void syncWorkspaceToCloud(ownedWs.id).catch(() => undefined);
+
   const db = getDb();
-  const projects = db
-    .prepare(
-      "SELECT * FROM projects WHERE owner_id = ? ORDER BY updated_at DESC"
-    )
-    .all(req.user!.id) as unknown as ProjectRow[];
+  const accessible = listAccessibleProjectsForUser(req.user!.id);
 
   const configStmt = db.prepare(
     "SELECT * FROM project_processing_config WHERE project_id = ?"
@@ -120,7 +100,7 @@ projectsRouter.get("/", async (req: Request, res: Response) => {
     "SELECT COUNT(*) as total FROM source_documents WHERE project_id = ?"
   );
 
-  const items = projects.map((p) => {
+  const items = accessible.map(({ project: p, access }) => {
     const cfg = configStmt.get(p.id) as ConfigRow | undefined;
     const countRow = countStmt.get(p.id) as { total: number } | undefined;
     return {
@@ -128,6 +108,10 @@ projectsRouter.get("/", async (req: Request, res: Response) => {
       source_count: countRow?.total ?? 0,
       processing_config: cfg ? sanitizeConfig(cfg) : null,
       progress_counts: computeProjectProgressCounts(p.id),
+      access_role: access.workspaceRole,
+      project_permission: access.projectPermission,
+      is_shared: !access.isOwner,
+      workspace_name: access.workspaceName,
     };
   });
 
@@ -196,14 +180,16 @@ projectsRouter.post("/", async (req: Request, res: Response) => {
     initialStatus = check.status;
   }
 
+  const ownerWs = ensureOwnerWorkspace(req.user!);
   db.exec("BEGIN");
   try {
     db.prepare(
-      `INSERT INTO projects (id, owner_id, name, client_name, category, description, status_label, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'Needs Input', ?, ?)`
+      `INSERT INTO projects (id, owner_id, workspace_id, name, client_name, category, description, status_label, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'Needs Input', ?, ?)`
     ).run(
       projectId,
       req.user!.id,
+      ownerWs.id,
       name.trim(),
       typeof client_name === "string" && client_name.trim()
         ? client_name.trim()
@@ -250,6 +236,7 @@ projectsRouter.post("/", async (req: Request, res: Response) => {
     .prepare("SELECT * FROM project_processing_config WHERE id = ?")
     .get(configId) as unknown as ConfigRow;
 
+  await syncWorkspaceToCloud(ownerWs.id).catch(() => undefined);
   await syncProjectToCloud(projectId);
 
   res.status(201).json({
@@ -257,6 +244,10 @@ projectsRouter.post("/", async (req: Request, res: Response) => {
       ...created,
       source_count: 0,
       processing_config: sanitizeConfig(cfg),
+      access_role: "owner",
+      project_permission: "editor",
+      is_shared: false,
+      workspace_name: ownerWs.name,
     },
   });
 });
@@ -267,10 +258,12 @@ projectsRouter.get("/:id", async (req: Request, res: Response) => {
     .prepare("SELECT id FROM projects WHERE id = ?")
     .get(req.params.id);
   if (!localCheck) {
+    await hydrateWorkspacesForUser(req.user!.id).catch(() => undefined);
     await hydrateUserFromCloud(req.user!.id, true);
   }
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "read");
+  if (!access) return;
+  const project = access.project;
   const cfg = db
     .prepare("SELECT * FROM project_processing_config WHERE project_id = ?")
     .get(project.id) as ConfigRow | undefined;
@@ -284,13 +277,18 @@ projectsRouter.get("/:id", async (req: Request, res: Response) => {
       source_count: countRow?.total ?? 0,
       processing_config: cfg ? sanitizeConfig(cfg) : null,
       progress_counts: computeProjectProgressCounts(project.id),
+      access_role: access.workspaceRole,
+      project_permission: access.projectPermission,
+      is_shared: !access.isOwner,
+      workspace_name: access.workspaceName,
     },
   });
 });
 
 projectsRouter.patch("/:id", async (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
 
   const { name, client_name, category, description } = req.body ?? {};
   const nextName =
@@ -328,8 +326,9 @@ projectsRouter.patch("/:id", async (req: Request, res: Response) => {
 });
 
 projectsRouter.delete("/:id", async (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "owner");
+  if (!access) return;
+  const project = access.project;
 
   const db = getDb();
   const sources = db
@@ -387,8 +386,9 @@ projectsRouter.delete("/:id", async (req: Request, res: Response) => {
 });
 
 projectsRouter.put("/:id/config", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "config");
+  if (!access) return;
+  const project = access.project;
 
   const { processing_mode, sarvam_api_key, clear_api_key, ollama_base_url, model_identifier } =
     req.body ?? {};
@@ -507,8 +507,9 @@ projectsRouter.put("/:id/config", (req: Request, res: Response) => {
 });
 
 projectsRouter.post("/:id/config/test", async (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "config");
+  if (!access) return;
+  const project = access.project;
 
   const db = getDb();
   const cfg = db

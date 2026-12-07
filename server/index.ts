@@ -8,10 +8,12 @@ import { getDb, STORAGE_DIR } from "./db.js";
 import { analysisRouter, globalHistoryRouter } from "./routes/analysis.js";
 import { briefsRouter } from "./routes/briefs.js";
 import { clientRouter } from "./routes/client.js";
+import { invitationsRouter } from "./routes/invitations.js";
 import { marketplaceRouter } from "./routes/marketplace.js";
 import { projectsRouter } from "./routes/projects.js";
 import { ragRouter } from "./routes/rag.js";
 import { sourcesRouter } from "./routes/sources.js";
+import { workspacesRouter } from "./routes/workspaces.js";
 import {
   BUCKET_GENERATED,
   BUCKET_ORIGINALS,
@@ -328,6 +330,19 @@ export function createApp() {
         db.prepare("DELETE FROM marketplace_profiles WHERE user_id = ?").run(
           user.id
         );
+        db.prepare(
+          "DELETE FROM workspace_project_access WHERE user_id = ? OR granted_by = ?"
+        ).run(user.id, user.id);
+        db.prepare("DELETE FROM workspace_activity WHERE actor_id = ?").run(
+          user.id
+        );
+        db.prepare("DELETE FROM workspace_invitations WHERE invited_by = ?").run(
+          user.id
+        );
+        db.prepare("DELETE FROM workspace_members WHERE user_id = ?").run(
+          user.id
+        );
+        db.prepare("DELETE FROM workspaces WHERE owner_id = ?").run(user.id);
         db.prepare("DELETE FROM source_documents WHERE owner_id = ?").run(
           user.id
         );
@@ -366,6 +381,8 @@ export function createApp() {
     }
   );
 
+  app.use("/api/workspaces", workspacesRouter);
+  app.use("/api/invitations", invitationsRouter);
   app.use("/api/projects", requireUser, requireFreelancer, projectsRouter);
   app.use("/api/client", clientRouter);
   app.use("/api/marketplace", marketplaceRouter);

@@ -23,7 +23,7 @@ import {
   isSupabaseConfigured,
   uploadPrivateStorageObject,
 } from "../supabase.js";
-import { assertProjectOwnership } from "./projects.js";
+import { assertProjectAccess } from "../services/workspaceService.js";
 
 export const briefsRouter = Router({ mergeParams: true });
 briefsRouter.use(requireUser);
@@ -40,14 +40,15 @@ briefsRouter.use((req, res, next) => {
 });
 
 briefsRouter.get("/", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
-  res.json(getFullBriefState(project.id));
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "read");
+  if (!access) return;
+  res.json(getFullBriefState(access.project.id));
 });
 
 briefsRouter.post("/generate", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
   try {
     const preserveManual =
       req.body?.preserve_manual_edits === undefined
@@ -76,8 +77,9 @@ briefsRouter.post("/generate", (req: Request, res: Response) => {
 briefsRouter.post(
   "/sections/:sectionId/regenerate",
   (req: Request, res: Response) => {
-    const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-    if (!project) return;
+    const access = assertProjectAccess(req.params.id, req.user!.id, res, "edit");
+    if (!access) return;
+    const project = access.project;
     try {
       const state = regenerateSingleBriefSection({
         projectId: project.id,
@@ -95,8 +97,9 @@ briefsRouter.post(
 );
 
 briefsRouter.put("/", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
 
   const current = getFullBriefState(project.id);
   if (!current.brief) {
@@ -229,8 +232,9 @@ briefsRouter.put("/", (req: Request, res: Response) => {
 });
 
 briefsRouter.post("/versions", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
   const current = getFullBriefState(project.id);
   if (!current.brief) {
     res.status(404).json({ error: "No brief draft found." });
@@ -288,8 +292,9 @@ briefsRouter.post("/versions", (req: Request, res: Response) => {
 briefsRouter.post(
   "/versions/:versionId/restore",
   (req: Request, res: Response) => {
-    const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-    if (!project) return;
+    const access = assertProjectAccess(req.params.id, req.user!.id, res, "edit");
+    if (!access) return;
+    const project = access.project;
     const db = getDb();
     const targetVer = db
       .prepare("SELECT * FROM brief_versions WHERE id = ? AND project_id = ?")
@@ -360,8 +365,9 @@ briefsRouter.post(
 );
 
 briefsRouter.post("/checklist", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
   const state = getFullBriefState(project.id);
   if (!state.brief) {
     res.status(404).json({ error: "Generate a brief first." });
@@ -398,8 +404,9 @@ briefsRouter.post("/checklist", (req: Request, res: Response) => {
 });
 
 briefsRouter.patch("/checklist/:itemId", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
   const db = getDb();
   const existing = db
     .prepare(
@@ -440,8 +447,9 @@ briefsRouter.patch("/checklist/:itemId", (req: Request, res: Response) => {
 });
 
 briefsRouter.delete("/checklist/:itemId", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
   const db = getDb();
   db.prepare(
     "DELETE FROM brief_checklist_items WHERE id = ? AND project_id = ?"
@@ -450,8 +458,9 @@ briefsRouter.delete("/checklist/:itemId", (req: Request, res: Response) => {
 });
 
 briefsRouter.post("/exports", async (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(req.params.id, req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
   const format = String(req.body?.format || "").toLowerCase() as ExportFormat;
   if (!["pdf", "docx", "md", "txt"].includes(format)) {
     res
@@ -479,7 +488,7 @@ briefsRouter.post("/exports", async (req: Request, res: Response) => {
           txt: "text/plain",
         };
         const objectPath = buildGeneratedObjectPath(
-          req.user.id,
+          project.owner_id,
           project.id,
           exportRecord.brief_id,
           `v${exportRecord.version_number}`,
@@ -509,8 +518,9 @@ briefsRouter.post("/exports", async (req: Request, res: Response) => {
 briefsRouter.get(
   "/exports/:exportId/signed-url",
   async (req: Request, res: Response) => {
-    const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-    if (!project) return;
+    const access = assertProjectAccess(req.params.id, req.user!.id, res, "read");
+    if (!access) return;
+    const project = access.project;
     const db = getDb();
     const record = db
       .prepare(
@@ -544,8 +554,9 @@ briefsRouter.get(
 briefsRouter.get(
   "/exports/:exportId/download",
   (req: Request, res: Response) => {
-    const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-    if (!project) return;
+    const access = assertProjectAccess(req.params.id, req.user!.id, res, "read");
+    if (!access) return;
+    const project = access.project;
     const db = getDb();
     const record = db
       .prepare(
