@@ -1,11 +1,21 @@
 import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowLeft, ExternalLink, Plus, Sparkles, Trash2, UserRound } from "lucide-react";
+import { ExternalLink, Plus, Sparkles, Trash2, UserRound } from "lucide-react";
 import { AppShell } from "@/components/app/AppShell";
 import { useAuth } from "@/context/AuthContext";
 import { Field } from "@/pages/app/MarketplacePage";
 import type { MarketplaceProfile } from "@/lib/api";
 import { getMarketplaceProfile, saveMarketplaceProfile } from "@/lib/api";
+
+function isSafeHttpUrl(raw: string): boolean {
+  if (!raw.trim()) return false;
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
 
 const blankProfile: MarketplaceProfile = {
   userId: "",
@@ -80,15 +90,10 @@ export const MarketplaceProfilePage: React.FC = () => {
 
   return (
     <AppShell
-      activeSection="marketplace"
-      pageTitle="ENHANCE YOUR PROFILE"
-      pageDescription="Build a professional profile clients can review after you apply to their listing."
-      breadcrumbLabel="Enhance profile"
-      primaryAction={
-        <Link to="/app/marketplace" className="br-btn br-btn-mor px-4 py-2.5">
-          <ArrowLeft size={15} /> Marketplace
-        </Link>
-      }
+      activeSection="freelancer-profile"
+      pageTitle="MY FREELANCER PROFILE"
+      pageDescription="Manage your professional profile, portfolio links, and client sharing preferences."
+      breadcrumbLabel="My Freelancer Profile"
     >
       {loading ? (
         <div className="h-64 animate-pulse rounded-xl border-2 border-ink/15 bg-cream-2" />
@@ -200,7 +205,7 @@ export const MarketplaceProfilePage: React.FC = () => {
               ["Instagram", profile.instagramUrl],
               ["GitHub", profile.githubUrl],
               ...profile.portfolioLinks.map((item) => [item.label, item.url]),
-            ].filter(([, url]) => url).map(([label, url]) => <a key={url} href={url} target="_blank" rel="noreferrer" className="mt-2 flex items-center gap-1.5 font-ui text-xs font-semibold underline"><ExternalLink size={12} />{label}</a>)}
+            ].filter(([, url]) => isSafeHttpUrl(url)).map(([label, url]) => <a key={url} href={url} target="_blank" rel="noreferrer" className="mt-2 flex items-center gap-1.5 font-ui text-xs font-semibold underline"><ExternalLink size={12} />{label}</a>)}
             <div className="mt-5 border-t border-ink/15 pt-4"><p className="font-mono text-[9px] font-bold uppercase text-ink/55">Client profile visibility</p><p className="mt-1 font-ui text-xs text-ink/70">{profile.allowClientViewProfile ? "Visible only to clients whose listings you apply to." : "Hidden from clients until you enable sharing."}</p><p className="mt-3 font-mono text-[9px] font-bold uppercase text-ink/55">BriefReady project sharing</p><p className="mt-1 font-ui text-xs text-ink/70">{profile.showBriefReadyProjects ? "Your previous BriefReady projects are also shared after you apply." : "Your previous BriefReady projects stay private."}</p></div>
           </aside>
         </div>

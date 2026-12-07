@@ -4,9 +4,9 @@ import {
   ChevronRight,
   Ellipsis,
   HelpCircle,
-  LogIn,
   LogOut,
   Menu,
+  Settings,
   ShieldCheck,
   Sparkles,
   X,
@@ -16,6 +16,7 @@ import type { AppSectionId } from "@/components/app/navigationConfig";
 import { PaperClipObj } from "@/components/brand/FreelancerObjects";
 import { fetchSessionUser } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
+import { POST_AUTH_NEXT_STORAGE_KEY } from "@/lib/routeGuardHelpers";
 import type { RealProject, WorkspaceUser } from "@/data/appTypes";
 import { cn } from "@/lib/utils";
 
@@ -46,7 +47,8 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
-  const { user: authUser, signOut } = useAuth();
+  const [logoutError, setLogoutError] = useState<string | null>(null);
+  const { user: authUser, profile, signOut } = useAuth();
   const [user, setUser] = useState<WorkspaceUser | null>(null);
 
   const { pathname } = useLocation();
@@ -88,18 +90,29 @@ export const AppShell: React.FC<AppShellProps> = ({
   const effectiveProjectId = project?.id ?? rememberedProjectId;
 
   const handleLogout = async () => {
+    setLogoutError(null);
     try {
-      window.sessionStorage.removeItem(ACTIVE_PROJECT_KEY);
-    } catch {
-      // ignore storage errors
+      await signOut();
+      try {
+        window.sessionStorage.removeItem(ACTIVE_PROJECT_KEY);
+        window.sessionStorage.removeItem(POST_AUTH_NEXT_STORAGE_KEY);
+      } catch {
+        // ignore storage errors
+      }
+      setUser(null);
+      setProfileOpen(false);
+      navigate("/login", { replace: true });
+    } catch (err) {
+      setLogoutError(
+        err instanceof Error
+          ? err.message
+          : "Sign out failed. Please try again."
+      );
     }
-    await signOut().catch(() => undefined);
-    setUser(null);
-    setProfileOpen(false);
-    navigate("/login", { replace: true });
   };
 
   const effectiveDisplayName =
+    profile?.full_name ||
     user?.displayName ||
     (typeof authUser?.user_metadata?.full_name === "string" &&
     authUser.user_metadata.full_name.trim()
@@ -228,6 +241,10 @@ export const AppShell: React.FC<AppShellProps> = ({
               </span>
             )}
 
+            <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full border-[1.5px] border-ink bg-haldi/45 px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-wider text-ink">
+              FREELANCER ACCOUNT
+            </span>
+
             <button
               type="button"
               onClick={() => setHelpOpen(true)}
@@ -276,33 +293,38 @@ export const AppShell: React.FC<AppShellProps> = ({
                     <div className="mt-2 space-y-1">
                       {Boolean(authUser || user) && (
                         <Link
-                          to="/app/marketplace/profile"
+                          to="/app/profile"
                           onClick={() => setProfileOpen(false)}
                           className="flex items-center gap-2 rounded-md px-2.5 py-1.5 font-ui text-xs font-semibold text-ink hover:bg-haldi"
                         >
                           <Sparkles size={13} />
-                          <span>Enhance profile</span>
+                          <span>Freelancer Profile</span>
                         </Link>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setProfileOpen(false);
-                          void handleLogout();
-                        }}
-                        className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left font-ui text-xs font-semibold text-ink hover:bg-haldi"
+                      <Link
+                        to="/app/settings"
+                        onClick={() => setProfileOpen(false)}
+                        className="flex items-center gap-2 rounded-md px-2.5 py-1.5 font-ui text-xs font-semibold text-ink hover:bg-haldi"
                       >
-                        <LogIn size={13} />
-                        <span>Sign In / Switch Account</span>
-                      </button>
+                        <Settings size={13} />
+                        <span>Account Settings</span>
+                      </Link>
                       <button
                         type="button"
-                        onClick={handleLogout}
+                        onClick={() => void handleLogout()}
                         className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left font-ui text-xs font-semibold text-ink hover:bg-haldi"
                       >
                         <LogOut size={13} />
                         <span>Sign Out</span>
                       </button>
+                      {logoutError && (
+                        <p
+                          role="alert"
+                          className="rounded border border-ink bg-[#FFD9C2] px-2 py-1 font-ui text-[11px] font-bold text-ink"
+                        >
+                          {logoutError}
+                        </p>
+                      )}
                       <Link
                         to="/"
                         onClick={() => setProfileOpen(false)}

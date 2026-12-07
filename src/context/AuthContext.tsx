@@ -66,13 +66,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
     typeof createAuthSessionController
   > | null>(null);
 
-  if (!controllerRef.current) {
-    controllerRef.current = createAuthSessionController({
-      client: supabase,
-      onSnapshot: setSnapshot,
-    });
-  }
-
   useEffect(() => {
     const controller = createAuthSessionController({
       client: supabase,

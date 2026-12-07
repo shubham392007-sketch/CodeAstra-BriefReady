@@ -6,9 +6,13 @@ import {
   AuthErrorCard,
   AuthLoadingScreen,
 } from "@/components/auth/AuthStatusStates";
+import { completeOAuthRoleApi } from "@/lib/api";
 import { exchangePkceCodeForSession } from "@/lib/supabaseAuth";
 import {
+  INTENDED_SIGNUP_ROLE_STORAGE_KEY,
   POST_AUTH_NEXT_STORAGE_KEY,
+  getDefaultDashboardForRole,
+  isPathAllowedForRole,
   parseAuthCallbackUrl,
   sanitizeReturnToPath,
 } from "@/lib/routeGuardHelpers";
@@ -22,6 +26,7 @@ export const AuthCallbackPage: React.FC = () => {
   const {
     loading,
     isAuthenticated,
+    profile,
     authStatus,
     authError,
     passwordRecoveryActive,
@@ -33,8 +38,9 @@ export const AuthCallbackPage: React.FC = () => {
   const [exchanging, setExchanging] = useState(true);
   const [isRecoveryCallback, setIsRecoveryCallback] = useState(false);
   const startedRef = useRef(false);
+  const oauthRoleHandledRef = useRef(false);
 
-  const resolvePostAuthDestination = (): string => {
+  const resolvePostAuthDestination = (role?: string | null): string => {
     const parsed = parseAuthCallbackUrl(location.search, location.hash);
     let storedNext: string | null = null;
     try {
@@ -43,7 +49,12 @@ export const AuthCallbackPage: React.FC = () => {
     } catch {
       // ignore storage errors
     }
-    return sanitizeReturnToPath(parsed.next || storedNext, "/app/dashboard");
+    const fallback = getDefaultDashboardForRole(role);
+    const candidate = sanitizeReturnToPath(parsed.next || storedNext, fallback);
+    if (role && !isPathAllowedForRole(candidate, role)) {
+      return fallback;
+    }
+    return candidate;
   };
 
   useEffect(() => {
@@ -119,7 +130,38 @@ export const AuthCallbackPage: React.FC = () => {
     }
 
     if (isAuthenticated) {
-      navigate(resolvePostAuthDestination(), { replace: true });
+      let intendedRole: string | null = null;
+      try {
+        intendedRole = window.sessionStorage.getItem(
+          INTENDED_SIGNUP_ROLE_STORAGE_KEY
+        );
+        window.sessionStorage.removeItem(INTENDED_SIGNUP_ROLE_STORAGE_KEY);
+      } catch {
+        // ignore storage errors
+      }
+
+      if (
+        intendedRole === "client" &&
+        profile?.role === "freelancer" &&
+        !oauthRoleHandledRef.current
+      ) {
+        oauthRoleHandledRef.current = true;
+        void (async () => {
+          try {
+            const res = await completeOAuthRoleApi("client");
+            const refreshed = await refreshProfile();
+            const finalRole = refreshed?.role ?? res.role ?? profile.role;
+            navigate(resolvePostAuthDestination(finalRole), { replace: true });
+          } catch {
+            navigate(resolvePostAuthDestination(profile?.role), {
+              replace: true,
+            });
+          }
+        })();
+        return;
+      }
+
+      navigate(resolvePostAuthDestination(profile?.role), { replace: true });
       return;
     }
 
@@ -137,6 +179,8 @@ export const AuthCallbackPage: React.FC = () => {
     loading,
     navigate,
     passwordRecoveryActive,
+    profile?.role,
+    refreshProfile,
   ]);
 
   if (exchanging || loading || authStatus === "hydrating_profile") {

@@ -7,7 +7,6 @@ import {
   MessageCircle,
   Search,
   SlidersHorizontal,
-  UserRound,
   X,
 } from "lucide-react";
 import { AppShell } from "@/components/app/AppShell";
@@ -75,10 +74,7 @@ export const MarketplacePage: React.FC = () => {
       pageDescription="Find your next collaboration, or share a project with the BriefReady community."
       breadcrumbLabel="Marketplace"
       primaryAction={isAuthenticated ? (
-        <>
-          <Link to="/app/marketplace/profile" className="br-btn br-btn-mor px-4 py-2.5"><UserRound size={15} /><span>My profile</span></Link>
-          <button type="button" onClick={() => setCreateOpen(true)} className="br-btn br-btn-haldi px-4 py-2.5"><FilePlus2 size={15} /><span>Post a project</span></button>
-        </>
+        <button type="button" onClick={() => setCreateOpen(true)} className="br-btn br-btn-haldi px-4 py-2.5"><FilePlus2 size={15} /><span>Post a project</span></button>
       ) : undefined}
     >
       {!authLoading && !isAuthenticated ? (
@@ -200,8 +196,8 @@ const CreateListingModal: React.FC<{ onClose: () => void; onCreated: () => void 
           <Field label="Skills · comma separated"><input value={form.skills} onChange={(e) => set("skills", e.target.value)} placeholder="React, Node.js, UX" /></Field>
           <div className="sm:col-span-2"><Field label="Short summary"><input required maxLength={260} value={form.summary} onChange={(e) => set("summary", e.target.value)} placeholder="A clear one-line project introduction" /></Field></div>
           <div className="sm:col-span-2"><Field label="Project requirements"><textarea required rows={5} maxLength={12000} value={form.description} onChange={(e) => set("description", e.target.value)} placeholder="Goals, deliverables, must-haves, and any context that helps someone pitch." /></Field></div>
-          <Field label="Attachments · up to 5 files"><input type="file" multiple onChange={(e) => setFiles(Array.from(e.target.files ?? []).slice(0, 5))} className="text-xs" /></Field>
-          <p className="self-end pb-2 font-mono text-[9px] uppercase text-ink/55">10 MB max per file</p>
+          <Field label="Attachments · up to 5 files"><input type="file" multiple accept=".pdf,.docx,.txt,.png,.jpg,.jpeg" onChange={(e) => setFiles(Array.from(e.target.files ?? []).slice(0, 5))} className="text-xs" /></Field>
+          <p className="self-end pb-2 font-mono text-[9px] uppercase text-ink/55">PDF, DOCX, TXT, PNG, JPG · 10 MB max per file</p>
         </div>
         {error && <p role="alert" className="mt-3 rounded-md border border-ink bg-tint-conflicting p-2 font-ui text-xs font-semibold">{error}</p>}
         <div className="mt-5 flex justify-end gap-2"><button type="button" onClick={onClose} className="br-btn bg-white px-4 py-2.5">Cancel</button><button disabled={busy} className="br-btn br-btn-haldi px-5 py-2.5">{busy ? "Posting…" : "Publish listing"}</button></div>

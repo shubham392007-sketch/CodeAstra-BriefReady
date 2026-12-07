@@ -6,6 +6,8 @@ import {
   subscribeToAuthState,
 } from "./supabaseAuth";
 
+export type UserRole = "freelancer" | "client";
+
 export interface FreelancerProfile {
   id: string;
   email: string;
@@ -18,6 +20,8 @@ export interface FreelancerProfile {
   created_at: string;
   updated_at: string;
 }
+
+export type UserProfile = FreelancerProfile;
 
 export type AuthErrorKind =
   | "account_suspended"
@@ -83,7 +87,7 @@ export const defaultProfileFetcher: ProfileFetcher = async (
   };
 };
 
-export function validateFreelancerProfile(
+export function validateUserProfile(
   profile: FreelancerProfile | null
 ): { valid: true; profile: FreelancerProfile } | { valid: false; error: AuthErrorState } {
   if (!profile) {
@@ -92,7 +96,7 @@ export function validateFreelancerProfile(
       error: {
         kind: "profile_missing",
         message:
-          "Your freelancer profile is missing or not yet provisioned. Please contact support or sign out.",
+          "Your BriefReady profile is missing or not yet provisioned. Please contact support or sign out.",
         retryable: false,
       },
     };
@@ -103,7 +107,7 @@ export function validateFreelancerProfile(
       error: {
         kind: "account_suspended",
         message:
-          "This BriefReady freelancer account has been suspended and cannot access the workspace.",
+          "This BriefReady account has been suspended and cannot access the workspace.",
         retryable: false,
       },
     };
@@ -113,19 +117,17 @@ export function validateFreelancerProfile(
       valid: false,
       error: {
         kind: "account_deleted",
-        message:
-          "This BriefReady freelancer account has been deleted.",
+        message: "This BriefReady account has been deleted.",
         retryable: false,
       },
     };
   }
-  if (profile.role !== "freelancer") {
+  if (profile.role !== "freelancer" && profile.role !== "client") {
     return {
       valid: false,
       error: {
         kind: "invalid_role",
-        message:
-          "Access is restricted to active BriefReady freelancer accounts.",
+        message: "Access is restricted to active BriefReady accounts.",
         retryable: false,
       },
     };
@@ -142,6 +144,8 @@ export function validateFreelancerProfile(
   }
   return { valid: true, profile };
 }
+
+export const validateFreelancerProfile = validateUserProfile;
 
 export function createAuthSessionController(options: {
   client: SupabaseClient | null;

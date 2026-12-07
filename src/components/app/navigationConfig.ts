@@ -14,6 +14,7 @@ import {
   MessageSquareQuote,
   Settings,
   Sparkles,
+  UserRound,
   Users,
 } from "lucide-react";
 
@@ -32,6 +33,7 @@ export type AppSectionId =
   | "versions"
   | "team"
   | "marketplace"
+  | "freelancer-profile"
   | "settings";
 
 export interface NavItemConfig {
@@ -157,6 +159,12 @@ export const APP_NAVIGATION_CONFIG: NavGroupConfig[] = [
         label: "Marketplace",
         icon: BriefcaseBusiness,
         buildPath: () => "/app/marketplace",
+      },
+      {
+        id: "freelancer-profile",
+        label: "My Freelancer Profile",
+        icon: UserRound,
+        buildPath: () => "/app/profile",
       },
       {
         id: "team",

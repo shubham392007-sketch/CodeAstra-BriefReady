@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { motion, useMotionValue, useReducedMotion, useSpring } from "framer-motion";
 import {
+  BriefcaseBusiness,
+  Building2,
   ArrowRight,
   KeyRound,
   Lock,
@@ -34,7 +36,10 @@ import {
   validateAuthForm,
 } from "@/lib/authFormValidation";
 import {
+  INTENDED_SIGNUP_ROLE_STORAGE_KEY,
   POST_AUTH_NEXT_STORAGE_KEY,
+  getDefaultDashboardForRole,
+  isPathAllowedForRole,
   sanitizeReturnToPath,
 } from "@/lib/routeGuardHelpers";
 import {
@@ -92,13 +97,29 @@ const GitHubIcon: React.FC = () => (
 export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { isAuthenticated, loading: authLoading, authError } = useAuth();
+  const { isAuthenticated, loading: authLoading, profile, authError } = useAuth();
   const shouldReduce = useReducedMotion();
 
+  const searchParams = useMemo(
+    () => new URLSearchParams(location.search),
+    [location.search]
+  );
+
+  const explicitNextParam = searchParams.get("next");
   const postAuthDestination = useMemo(() => {
-    const params = new URLSearchParams(location.search);
-    return sanitizeReturnToPath(params.get("next"), "/app/dashboard");
-  }, [location.search]);
+    const fallback = getDefaultDashboardForRole(profile?.role);
+    const candidate = sanitizeReturnToPath(explicitNextParam, fallback);
+    if (profile?.role && !isPathAllowedForRole(candidate, profile.role)) {
+      return fallback;
+    }
+    return candidate;
+  }, [explicitNextParam, profile?.role]);
+
+  const initialAccountType =
+    searchParams.get("type") === "client" ? "client" : "freelancer";
+  const [accountType, setAccountType] = useState<"freelancer" | "client">(
+    initialAccountType
+  );
 
   const pointerX = useMotionValue(0);
   const pointerY = useMotionValue(0);
@@ -132,6 +153,9 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
     setNotice(null);
     setPendingVerifyEmail(null);
     setFocusedField(null);
+    if (mode === "signup") {
+      setAccountType(searchParams.get("type") === "client" ? "client" : "freelancer");
+    }
 
     if (mode === "verify" && typeof window !== "undefined") {
       const searchParams = new URLSearchParams(window.location.search);
@@ -194,10 +218,22 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
 
     try {
       try {
-        window.sessionStorage.setItem(
-          POST_AUTH_NEXT_STORAGE_KEY,
-          postAuthDestination
-        );
+        if (explicitNextParam) {
+          window.sessionStorage.setItem(
+            POST_AUTH_NEXT_STORAGE_KEY,
+            postAuthDestination
+          );
+        } else {
+          window.sessionStorage.removeItem(POST_AUTH_NEXT_STORAGE_KEY);
+        }
+        if (mode === "signup" && accountType === "client") {
+          window.sessionStorage.setItem(
+            INTENDED_SIGNUP_ROLE_STORAGE_KEY,
+            "client"
+          );
+        } else {
+          window.sessionStorage.removeItem(INTENDED_SIGNUP_ROLE_STORAGE_KEY);
+        }
       } catch {
         // ignore storage errors
       }
@@ -244,6 +280,7 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
           email,
           password,
           fullName,
+          accountType,
         });
 
         if (data.alreadyRegistered) {
@@ -254,16 +291,18 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
         }
 
         if (data.session) {
-          navigate(postAuthDestination, { replace: true });
+          navigate(
+            accountType === "client" ? "/client/dashboard" : postAuthDestination,
+            { replace: true }
+          );
           return;
         }
         setPendingVerifyEmail(email.trim());
         setNotice(
-          "Account created! Check your email inbox (and spam folder) to verify your freelancer account before signing in."
+          `Account created! Check your email inbox (and spam folder) to verify your ${accountType} account before signing in.`
         );
       } else if (mode === "login") {
         await signInWithEmailPassword({ email, password });
-        navigate(postAuthDestination, { replace: true });
       } else if (mode === "forgot") {
         await sendPasswordRecoveryEmail(email);
         setNotice(
@@ -278,7 +317,10 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
         });
         if (updateErr) throw updateErr;
         setNotice("Password updated! Redirecting to your workspace...");
-        window.setTimeout(() => navigate("/app/dashboard"), 1200);
+        window.setTimeout(
+          () => navigate(getDefaultDashboardForRole(profile?.role)),
+          1200
+        );
       }
     } catch (err) {
       setError(
@@ -294,19 +336,28 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
     { badge: string; stamp: string; heading: string; subtitle: string }
   > = {
     login: {
-      badge: "FREELANCER WORKSPACE",
+      badge: "BRIEFREADY WORKSPACE",
       stamp: "PRIVATE RLS",
       heading: "Welcome back.",
       subtitle:
-        "Your projects, requirements and evidence-backed briefs are right where you left them.",
+        "Sign in to open your Freelancer Studio or Client Hiring Workspace.",
     },
-    signup: {
-      badge: "FREELANCER WORKSPACE",
-      stamp: "NEW STUDIO",
-      heading: "Let's get your workspace ready.",
-      subtitle:
-        "Create your private space for turning client requests into clear project briefs.",
-    },
+    signup:
+      accountType === "client"
+        ? {
+            badge: "CLIENT WORKSPACE",
+            stamp: "HIRING PORTAL",
+            heading: "Launch your client hiring studio.",
+            subtitle:
+              "Publish opportunities, discover vetted BriefReady freelancers, evaluate applications, and manage projects.",
+          }
+        : {
+            badge: "FREELANCER WORKSPACE",
+            stamp: "NEW STUDIO",
+            heading: "Let's get your workspace ready.",
+            subtitle:
+              "Create your private space for turning client requests into clear project briefs.",
+          },
     forgot: {
       badge: "ACCOUNT RECOVERY",
       stamp: "RESET LINK",
@@ -319,14 +370,14 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
       stamp: "NEW PASSWORD",
       heading: "Set a fresh password.",
       subtitle:
-        "Choose a strong new password for your BriefReady freelancer account.",
+        "Choose a strong new password for your BriefReady account.",
     },
     verify: {
       badge: "EMAIL VERIFICATION",
       stamp: "CONFIRMED",
       heading: "Email verification.",
       subtitle:
-        "Confirm your email address to activate your BriefReady freelancer workspace.",
+        "Confirm your email address to activate your BriefReady workspace.",
     },
   };
 
@@ -469,7 +520,11 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
                     </div>
                   )}
                   <Link
-                    to={isAuthenticated ? "/app/dashboard" : "/login"}
+                    to={
+                      isAuthenticated
+                        ? getDefaultDashboardForRole(profile?.role)
+                        : "/login"
+                    }
                     className="br-btn br-btn-haldi w-full justify-center py-3"
                   >
                     <span>
@@ -480,6 +535,48 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
                 </div>
               ) : (
                 <div className="mt-5 space-y-4">
+                  {mode === "signup" && (
+                    <div className="space-y-1.5">
+                      <p className="font-mono text-[10px] font-bold uppercase tracking-wider text-ink/65">
+                        Choose your workspace
+                      </p>
+                      <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Account workspace type">
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={accountType === "freelancer"}
+                          disabled={submitting}
+                          onClick={() => setAccountType("freelancer")}
+                          className={cn(
+                            "flex items-center justify-center gap-2 rounded-lg border-2 border-ink px-3 py-2.5 font-ui text-xs font-bold transition-all",
+                            accountType === "freelancer"
+                              ? "bg-haldi text-ink shadow-sticker"
+                              : "bg-cream text-ink/75 hover:bg-white"
+                          )}
+                        >
+                          <BriefcaseBusiness size={14} />
+                          <span>Freelancer</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={accountType === "client"}
+                          disabled={submitting}
+                          onClick={() => setAccountType("client")}
+                          className={cn(
+                            "flex items-center justify-center gap-2 rounded-lg border-2 border-ink px-3 py-2.5 font-ui text-xs font-bold transition-all",
+                            accountType === "client"
+                              ? "bg-mor text-ink shadow-sticker"
+                              : "bg-cream text-ink/75 hover:bg-white"
+                          )}
+                        >
+                          <Building2 size={14} />
+                          <span>Client</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {(mode === "login" || mode === "signup") && (
                     <>
                       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -663,7 +760,9 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
                         : mode === "login"
                           ? "Sign In"
                           : mode === "signup"
-                            ? "Create Freelancer Account"
+                            ? accountType === "client"
+                              ? "Create Client Account"
+                              : "Create Freelancer Account"
                             : mode === "forgot"
                               ? "Send Reset Link"
                               : "Update Password"}

@@ -1,4 +1,4 @@
-import type { AuthErrorState, AuthStatus } from "./authSessionManager";
+import type { AuthErrorState, AuthStatus, UserRole } from "./authSessionManager";
 
 const AUTH_FLOW_PREFIXES = [
   "/login",
@@ -10,6 +10,25 @@ const AUTH_FLOW_PREFIXES = [
 ];
 
 export const POST_AUTH_NEXT_STORAGE_KEY = "briefready_post_auth_next";
+export const INTENDED_SIGNUP_ROLE_STORAGE_KEY = "briefready_intended_signup_role";
+
+export function getDefaultDashboardForRole(role?: string | null): string {
+  return role === "client" ? "/client/dashboard" : "/app/dashboard";
+}
+
+export function isPathAllowedForRole(
+  pathname: string,
+  role?: string | null
+): boolean {
+  if (!role) return false;
+  if (pathname.startsWith("/client")) {
+    return role === "client";
+  }
+  if (pathname.startsWith("/app")) {
+    return role === "freelancer";
+  }
+  return true;
+}
 
 /**
  * Validates that a post-authentication redirect path is a safe internal path.
@@ -67,7 +86,8 @@ export type RouteAccessDecision =
   | "loading"
   | "redirect_login"
   | "account_error"
-  | "service_error";
+  | "service_error"
+  | "wrong_role";
 
 export function evaluateRouteAccess(state: {
   loading: boolean;
@@ -76,6 +96,8 @@ export function evaluateRouteAccess(state: {
   authError: AuthErrorState | null;
   configured: boolean;
   passwordRecoveryActive?: boolean;
+  allowedRoles?: UserRole[];
+  userRole?: string | null;
 }): RouteAccessDecision {
   if (!state.configured) {
     return "redirect_login";
@@ -97,6 +119,13 @@ export function evaluateRouteAccess(state: {
     return "redirect_login";
   }
   if (state.isAuthenticated) {
+    if (
+      state.allowedRoles &&
+      state.allowedRoles.length > 0 &&
+      (!state.userRole || !state.allowedRoles.includes(state.userRole as UserRole))
+    ) {
+      return "wrong_role";
+    }
     return "allow";
   }
   return "redirect_login";

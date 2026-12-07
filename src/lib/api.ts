@@ -107,7 +107,8 @@ const executeAuthenticated = createAuthenticatedExecutor({
     }
     if (
       typeof window !== "undefined" &&
-      window.location.pathname.startsWith("/app")
+      (window.location.pathname.startsWith("/app") ||
+        window.location.pathname.startsWith("/client"))
     ) {
       window.location.replace("/login");
     }
@@ -860,6 +861,17 @@ export async function deleteFreelancerAccountApi(): Promise<void> {
   }
 }
 
+export const deleteAccountApi = deleteFreelancerAccountApi;
+
+export async function completeOAuthRoleApi(
+  intendedRole: "client"
+): Promise<{ applied: boolean; role: "freelancer" | "client" }> {
+  return apiJson("/api/auth/complete-oauth-role", {
+    method: "POST",
+    body: JSON.stringify({ intendedRole }),
+  });
+}
+
 export async function listMarketplaceListings(query = "", type = ""): Promise<MarketplaceListing[]> {
   const params = new URLSearchParams();
   if (query.trim()) params.set("q", query.trim());
@@ -988,20 +1000,655 @@ export async function sendMarketplaceMessage(id: string, body: string): Promise<
 }
 
 export async function downloadMarketplaceAttachment(id: string, name: string): Promise<void> {
-  const headers: Record<string, string> = {};
-  if (supabase) {
-    const { data } = await supabase.auth.getSession();
-    if (data.session?.access_token) headers.Authorization = `Bearer ${data.session.access_token}`;
+  const response = await authenticatedFetch(
+    `/api/marketplace/attachments/${encodeURIComponent(id)}`,
+    { method: "GET" }
+  );
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as { error?: unknown };
+    throw mapHttpError(response.status, body);
   }
-  const response = await fetch(`/api/marketplace/attachments/${encodeURIComponent(id)}`, {
-    credentials: "include",
-    headers,
+  const blob = await response.blob();
+  const filename = extractFilenameFromHeader(
+    response.headers.get("content-disposition"),
+    name
+  );
+  triggerBlobDownload(blob, filename);
+}
+
+// ============================================================================
+// CLIENT WORKSPACE TYPES & API
+// ============================================================================
+
+export type OpportunityLifecycleStatus = "draft" | "open" | "paused" | "closed";
+export type ClientProjectStatus =
+  | "pending_start"
+  | "active"
+  | "on_hold"
+  | "completed"
+  | "cancelled";
+
+export interface ClientOpportunity extends MarketplaceListing {
+  category: string;
+  budgetType: "fixed" | "hourly" | "range" | string;
+  budgetMin: number | null;
+  budgetMax: number | null;
+  currency: string;
+  deadline: string | null;
+  experienceLevel: string;
+  workMode: "remote" | "onsite" | "hybrid" | string;
+  lifecycleStatus: OpportunityLifecycleStatus;
+  pendingCount: number;
+}
+
+export interface ApplicationStatusHistoryEntry {
+  status: string;
+  changedBy: string;
+  changedAt: string;
+  note?: string;
+}
+
+export interface ClientApplicationItem extends MarketplaceApplication {
+  isShortlisted: boolean;
+  shortlistedAt: string | null;
+  clientFeedback: string;
+  statusHistory: ApplicationStatusHistoryEntry[];
+  listingTitle?: string;
+  profile: MarketplaceProfile;
+  matchedSkills: string[];
+  linkedProjectId?: string | null;
+  unreadCount?: number;
+}
+
+export interface ClientProject {
+  id: string;
+  clientId: string;
+  freelancerId: string | null;
+  freelancerName: string | null;
+  listingId: string | null;
+  listingTitle: string | null;
+  applicationId: string | null;
+  title: string;
+  summary: string;
+  requirements: string;
+  status: ClientProjectStatus;
+  startDate: string | null;
+  expectedDeadline: string | null;
+  budget: string;
+  timeline: string;
+  lastActivityAt: string;
+  lastActivityTitle: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ClientProjectActivityItem {
+  id: string;
+  clientProjectId: string;
+  actorId: string;
+  actorName: string;
+  actorRole: string;
+  eventType: string;
+  title: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface ClientConversationSummary {
+  applicationId: string;
+  listingId: string;
+  listingTitle: string;
+  freelancerId: string;
+  freelancerName: string;
+  applicationStatus: MarketplaceApplication["status"];
+  isShortlisted: boolean;
+  lastMessage: string | null;
+  lastMessageAt: string;
+  lastSenderId: string | null;
+  messageCount: number;
+  unreadCount: number;
+}
+
+export interface ClientDashboardData {
+  metrics: {
+    totalOpportunities: number;
+    activeOpportunities: number;
+    draftOpportunities: number;
+    pausedOpportunities: number;
+    closedOpportunities: number;
+    totalApplicationsReceived: number;
+    pendingReviewApplications: number;
+    shortlistedFreelancers: number;
+    activeProjects: number;
+    unreadConversations: number;
+  };
+  recentApplications: ClientApplicationItem[];
+  activeOpportunities: ClientOpportunity[];
+  activeProjects: ClientProject[];
+  recentConversations: Array<{
+    applicationId: string;
+    listingId: string;
+    listingTitle: string;
+    freelancerId: string;
+    freelancerName: string;
+    applicationStatus: string;
+    lastMessage: string | null;
+    lastMessageAt: string;
+    unreadCount: number;
+  }>;
+  nextActions: Array<{
+    id: string;
+    label: string;
+    description: string;
+    count: number;
+    to: string;
+  }>;
+}
+
+export interface DiscoverableFreelancer extends MarketplaceProfile {
+  isShortlisted: boolean;
+  existingApplicationId: string | null;
+  updatedAt?: string;
+}
+
+export interface ClientProfileData {
+  userId: string;
+  email: string;
+  role: string;
+  authProvider: string;
+  accountStatus: string;
+  fullName: string;
+  organizationName: string;
+  clientType: "individual" | "startup" | "agency" | "enterprise" | "nonprofit" | string;
+  industry: string;
+  location: string;
+  description: string;
+  website: string;
+  contactPreferences: {
+    preferredChannel: "in_app" | "email" | string;
+    showLocation: boolean;
+    timezone: string;
+    contactEmail: string;
+  };
+  createdAt: string;
+  updatedAt: string;
+}
+
+export async function getClientDashboard(): Promise<ClientDashboardData> {
+  return apiJson("/api/client/dashboard");
+}
+
+export async function listClientOpportunities(params?: {
+  q?: string;
+  status?: string;
+  category?: string;
+  sort?: string;
+  page?: number;
+  limit?: number;
+}): Promise<{
+  opportunities: ClientOpportunity[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  countsByStatus: {
+    all: number;
+    draft: number;
+    open: number;
+    paused: number;
+    closed: number;
+  };
+}> {
+  const qs = new URLSearchParams();
+  if (params?.q?.trim()) qs.set("q", params.q.trim());
+  if (params?.status) qs.set("status", params.status);
+  if (params?.category) qs.set("category", params.category);
+  if (params?.sort) qs.set("sort", params.sort);
+  if (params?.page) qs.set("page", String(params.page));
+  if (params?.limit) qs.set("limit", String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return apiJson(`/api/client/opportunities${suffix}`);
+}
+
+export async function createClientOpportunity(payload: {
+  title: string;
+  summary: string;
+  description: string;
+  skills: string[];
+  projectType: string;
+  category?: string;
+  budgetType?: "fixed" | "hourly" | "range";
+  budgetMin?: number | null;
+  budgetMax?: number | null;
+  currency?: string;
+  budget?: string;
+  timeline: string;
+  deadline?: string;
+  experienceLevel?: string;
+  workMode?: "remote" | "onsite" | "hybrid";
+  location?: string;
+  lifecycleStatus?: "draft" | "open";
+  attachments?: File[];
+}): Promise<ClientOpportunity> {
+  const form = new FormData();
+  form.set("title", payload.title);
+  form.set("summary", payload.summary);
+  form.set("description", payload.description);
+  form.set("skills", JSON.stringify(payload.skills));
+  form.set("project_type", payload.projectType);
+  if (payload.category) form.set("category", payload.category);
+  if (payload.budgetType) form.set("budget_type", payload.budgetType);
+  if (payload.budgetMin !== undefined && payload.budgetMin !== null) {
+    form.set("budget_min", String(payload.budgetMin));
+  }
+  if (payload.budgetMax !== undefined && payload.budgetMax !== null) {
+    form.set("budget_max", String(payload.budgetMax));
+  }
+  if (payload.currency) form.set("currency", payload.currency);
+  if (payload.budget) form.set("budget", payload.budget);
+  form.set("timeline", payload.timeline);
+  if (payload.deadline) form.set("deadline", payload.deadline);
+  if (payload.experienceLevel) form.set("experience_level", payload.experienceLevel);
+  if (payload.workMode) form.set("work_mode", payload.workMode);
+  if (payload.location !== undefined) form.set("location", payload.location);
+  form.set("lifecycle_status", payload.lifecycleStatus ?? "open");
+  (payload.attachments ?? []).forEach((file) => form.append("attachments", file));
+  const data = await apiJson<{ opportunity: ClientOpportunity }>("/api/client/opportunities", {
+    method: "POST",
+    body: form,
   });
-  if (!response.ok) throw new Error("Could not download this attachment.");
-  const url = URL.createObjectURL(await response.blob());
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = name;
-  link.click();
-  URL.revokeObjectURL(url);
+  return data.opportunity;
+}
+
+export async function getClientOpportunity(id: string): Promise<{
+  opportunity: ClientOpportunity;
+  applications: ClientApplicationItem[];
+  stats: {
+    totalApplications: number;
+    pendingCount: number;
+    shortlistedCount: number;
+    changesRequestedCount: number;
+    acceptedCount: number;
+    declinedCount: number;
+    conversationCount: number;
+  };
+}> {
+  return apiJson(`/api/client/opportunities/${encodeURIComponent(id)}`);
+}
+
+export async function updateClientOpportunity(
+  id: string,
+  payload: Partial<{
+    title: string;
+    summary: string;
+    description: string;
+    skills: string[];
+    projectType: string;
+    category: string;
+    budgetType: string;
+    budgetMin: number | null;
+    budgetMax: number | null;
+    currency: string;
+    budget: string;
+    timeline: string;
+    deadline: string | null;
+    experienceLevel: string;
+    workMode: string;
+    location: string | null;
+    lifecycleStatus: OpportunityLifecycleStatus;
+  }>
+): Promise<ClientOpportunity> {
+  const data = await apiJson<{ opportunity: ClientOpportunity }>(
+    `/api/client/opportunities/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }
+  );
+  return data.opportunity;
+}
+
+export async function uploadClientOpportunityAttachments(
+  id: string,
+  files: File[]
+): Promise<ClientOpportunity> {
+  const form = new FormData();
+  files.forEach((f) => form.append("attachments", f));
+  const data = await apiJson<{ opportunity: ClientOpportunity }>(
+    `/api/client/opportunities/${encodeURIComponent(id)}/attachments`,
+    { method: "POST", body: form }
+  );
+  return data.opportunity;
+}
+
+export async function deleteClientOpportunityAttachment(
+  id: string,
+  attachmentId: string
+): Promise<ClientOpportunity> {
+  const data = await apiJson<{ opportunity: ClientOpportunity }>(
+    `/api/client/opportunities/${encodeURIComponent(id)}/attachments/${encodeURIComponent(attachmentId)}`,
+    { method: "DELETE" }
+  );
+  return data.opportunity;
+}
+
+export async function deleteClientOpportunity(id: string): Promise<void> {
+  await apiJson(`/api/client/opportunities/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function listClientFreelancers(params?: {
+  q?: string;
+  skill?: string;
+  specialization?: string;
+  experience?: string;
+  availability?: string;
+  location?: string;
+  hasSharedProjects?: boolean;
+  sort?: string;
+  page?: number;
+  limit?: number;
+}): Promise<{
+  freelancers: DiscoverableFreelancer[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  filterOptions: {
+    specializations: string[];
+    skills: string[];
+    availabilities: string[];
+    locations: string[];
+  };
+}> {
+  const qs = new URLSearchParams();
+  if (params?.q?.trim()) qs.set("q", params.q.trim());
+  if (params?.skill?.trim()) qs.set("skill", params.skill.trim());
+  if (params?.specialization?.trim()) qs.set("specialization", params.specialization.trim());
+  if (params?.experience?.trim()) qs.set("experience", params.experience.trim());
+  if (params?.availability?.trim()) qs.set("availability", params.availability.trim());
+  if (params?.location?.trim()) qs.set("location", params.location.trim());
+  if (params?.hasSharedProjects) qs.set("hasSharedProjects", "true");
+  if (params?.sort) qs.set("sort", params.sort);
+  if (params?.page) qs.set("page", String(params.page));
+  if (params?.limit) qs.set("limit", String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return apiJson(`/api/client/freelancers${suffix}`);
+}
+
+export async function getClientFreelancerDetail(id: string): Promise<{
+  profile: MarketplaceProfile;
+  isShortlisted: boolean;
+  shortlistNote: string;
+  existingApplications: Array<{
+    id: string;
+    listingId: string;
+    listingTitle: string;
+    status: string;
+    createdAt: string;
+  }>;
+  invitations: Array<{
+    id: string;
+    listingId: string;
+    listingTitle: string;
+    message: string;
+    status: string;
+    createdAt: string;
+  }>;
+}> {
+  return apiJson(`/api/client/freelancers/${encodeURIComponent(id)}`);
+}
+
+export async function inviteFreelancerToOpportunity(
+  freelancerId: string,
+  payload: { listingId: string; message?: string }
+): Promise<{
+  invitation: {
+    id: string;
+    listingId: string;
+    listingTitle: string;
+    status: string;
+    createdAt: string;
+  };
+}> {
+  return apiJson(`/api/client/freelancers/${encodeURIComponent(freelancerId)}/invite`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function listClientShortlisted(): Promise<{
+  shortlisted: Array<{
+    id: string;
+    freelancerId: string;
+    listingId: string | null;
+    listingTitle: string | null;
+    applicationId: string | null;
+    applicationStatus: string | null;
+    note: string;
+    createdAt: string;
+    profile: MarketplaceProfile;
+  }>;
+}> {
+  return apiJson("/api/client/shortlisted");
+}
+
+export async function shortlistFreelancerApi(payload: {
+  freelancerId: string;
+  listingId?: string | null;
+  applicationId?: string | null;
+  note?: string;
+}): Promise<void> {
+  await apiJson("/api/client/shortlisted", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function removeShortlistedFreelancerApi(freelancerId: string): Promise<void> {
+  await apiJson(`/api/client/shortlisted/${encodeURIComponent(freelancerId)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function listClientApplications(params?: {
+  status?: string;
+  listingId?: string;
+  q?: string;
+  sort?: string;
+}): Promise<{
+  applications: ClientApplicationItem[];
+  counts: {
+    all: number;
+    pending: number;
+    shortlisted: number;
+    changes_requested: number;
+    accepted: number;
+    declined: number;
+  };
+}> {
+  const qs = new URLSearchParams();
+  if (params?.status) qs.set("status", params.status);
+  if (params?.listingId) qs.set("listingId", params.listingId);
+  if (params?.q?.trim()) qs.set("q", params.q.trim());
+  if (params?.sort) qs.set("sort", params.sort);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return apiJson(`/api/client/applications${suffix}`);
+}
+
+export async function getClientApplicationDetail(id: string): Promise<{
+  application: ClientApplicationItem;
+  listing: ClientOpportunity;
+  profile: MarketplaceProfile;
+  matchedSkills: string[];
+  messages: MarketplaceMessage[];
+  linkedProject: ClientProject | null;
+}> {
+  return apiJson(`/api/client/applications/${encodeURIComponent(id)}`);
+}
+
+export async function reviewClientApplication(
+  id: string,
+  payload: {
+    status?: "changes_requested" | "accepted" | "declined";
+    isShortlisted?: boolean;
+    feedback?: string;
+    createProject?: boolean;
+  }
+): Promise<{
+  application: ClientApplicationItem;
+  project: ClientProject | null;
+}> {
+  return apiJson(`/api/client/applications/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function listClientProjects(params?: {
+  status?: string;
+  q?: string;
+}): Promise<{
+  projects: ClientProject[];
+  counts: {
+    all: number;
+    pending_start: number;
+    active: number;
+    on_hold: number;
+    completed: number;
+    cancelled: number;
+  };
+}> {
+  const qs = new URLSearchParams();
+  if (params?.status) qs.set("status", params.status);
+  if (params?.q?.trim()) qs.set("q", params.q.trim());
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return apiJson(`/api/client/projects${suffix}`);
+}
+
+export async function createClientProject(payload: {
+  title: string;
+  summary?: string;
+  requirements?: string;
+  status?: ClientProjectStatus;
+  startDate?: string;
+  expectedDeadline?: string;
+  budget?: string;
+  timeline?: string;
+  listingId?: string;
+  applicationId?: string;
+  freelancerId?: string;
+}): Promise<ClientProject> {
+  const data = await apiJson<{ project: ClientProject }>("/api/client/projects", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return data.project;
+}
+
+export async function getClientProjectDetail(id: string): Promise<{
+  project: ClientProject;
+  freelancerProfile: MarketplaceProfile | null;
+  listing: ClientOpportunity | null;
+  application: ClientApplicationItem | null;
+  attachments: Array<{ id: string; name: string; mimeType: string; size: number }>;
+  activity: ClientProjectActivityItem[];
+}> {
+  return apiJson(`/api/client/projects/${encodeURIComponent(id)}`);
+}
+
+export async function updateClientProject(
+  id: string,
+  payload: Partial<{
+    title: string;
+    summary: string;
+    requirements: string;
+    status: ClientProjectStatus;
+    statusNote: string;
+    startDate: string | null;
+    expectedDeadline: string | null;
+    budget: string;
+    timeline: string;
+  }>
+): Promise<ClientProject> {
+  const data = await apiJson<{ project: ClientProject }>(
+    `/api/client/projects/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }
+  );
+  return data.project;
+}
+
+export async function addClientProjectActivity(
+  id: string,
+  payload: { title?: string; body: string }
+): Promise<ClientProjectActivityItem> {
+  const data = await apiJson<{ activityItem: ClientProjectActivityItem }>(
+    `/api/client/projects/${encodeURIComponent(id)}/activity`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+  return data.activityItem;
+}
+
+export async function listClientConversations(): Promise<ClientConversationSummary[]> {
+  const data = await apiJson<{ conversations: ClientConversationSummary[] }>(
+    "/api/client/conversations"
+  );
+  return data.conversations;
+}
+
+export async function getClientConversationMessages(applicationId: string): Promise<{
+  application: ClientApplicationItem;
+  listing: ClientOpportunity;
+  profile: MarketplaceProfile;
+  linkedProjectId: string | null;
+  messages: MarketplaceMessage[];
+}> {
+  return apiJson(
+    `/api/client/conversations/${encodeURIComponent(applicationId)}/messages`
+  );
+}
+
+export async function sendClientConversationMessage(
+  applicationId: string,
+  body: string
+): Promise<MarketplaceMessage> {
+  const data = await apiJson<{ message: MarketplaceMessage }>(
+    `/api/client/conversations/${encodeURIComponent(applicationId)}/messages`,
+    {
+      method: "POST",
+      body: JSON.stringify({ body }),
+    }
+  );
+  return data.message;
+}
+
+export async function getClientProfileApi(): Promise<ClientProfileData> {
+  const data = await apiJson<{ profile: ClientProfileData }>("/api/client/profile");
+  return data.profile;
+}
+
+export async function saveClientProfileApi(
+  payload: Partial<ClientProfileData>
+): Promise<ClientProfileData> {
+  const data = await apiJson<{ profile: ClientProfileData }>("/api/client/profile", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+  return data.profile;
+}
+
+export async function listAssignedClientProjects(): Promise<
+  Array<ClientProject & { clientName: string }>
+> {
+  const data = await apiJson<{
+    projects: Array<ClientProject & { clientName: string }>;
+  }>("/api/marketplace/assigned-projects");
+  return data.projects;
 }

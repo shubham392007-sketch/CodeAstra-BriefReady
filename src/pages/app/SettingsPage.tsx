@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Check, LogOut, RotateCcw, Save, Trash2, X } from "lucide-react";
+import { AlertTriangle, Check, LogOut, RotateCcw, Save, Trash2, X } from "lucide-react";
 import { AppShell } from "@/components/app/AppShell";
 import { PreferenceToggle } from "@/components/app/phase2/PreferenceToggle";
 import { SettingsSection } from "@/components/app/phase2/SettingsSection";
@@ -10,26 +10,52 @@ import {
 } from "@/components/app/phase2/SettingsSidebar";
 import { useAuth } from "@/context/AuthContext";
 import { deleteFreelancerAccountApi, fetchSessionUser } from "@/lib/api";
+import { POST_AUTH_NEXT_STORAGE_KEY } from "@/lib/routeGuardHelpers";
 import { supabase } from "@/lib/supabaseClient";
 import type { WorkspaceUser } from "@/data/appTypes";
 
 export const SettingsPage: React.FC = () => {
   const navigate = useNavigate();
-  const { user: supaUser, signOut } = useAuth();
+  const { user: supaUser, profile, refreshProfile, signOut } = useAuth();
   const [activeTab, setActiveTab] = useState<SettingsTabId>("profile");
   const [user, setUser] = useState<WorkspaceUser | null>(null);
+  const [profileFullName, setProfileFullName] = useState("");
+  const [profileAvatarUrl, setProfileAvatarUrl] = useState("");
   const [density, setDensity] = useState<"comfortable" | "compact">("comfortable");
   const [notifActivity, setNotifActivity] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [newPassword, setNewPassword] = useState("");
   const [deleteConfirm, setDeleteConfirm] = useState("");
   const [busy, setBusy] = useState(false);
+
+  const showNotice = (msg: string) => {
+    setErrorMessage(null);
+    setNotice(msg);
+  };
+
+  const showError = (msg: string) => {
+    setNotice(null);
+    setErrorMessage(msg);
+  };
 
   useEffect(() => {
     fetchSessionUser()
       .then(setUser)
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    setProfileFullName(
+      profile?.full_name ||
+        (typeof supaUser?.user_metadata?.full_name === "string"
+          ? supaUser.user_metadata.full_name
+          : "") ||
+        user?.displayName ||
+        ""
+    );
+    setProfileAvatarUrl(profile?.avatar_url || "");
+  }, [profile?.avatar_url, profile?.full_name, supaUser, user?.displayName]);
 
   return (
     <AppShell
@@ -45,7 +71,7 @@ export const SettingsPage: React.FC = () => {
             onClick={() => {
               setDensity("comfortable");
               setNotifActivity(true);
-              setNotice("Preferences reset.");
+              showNotice("Preferences reset.");
             }}
             className="br-btn br-btn-ghost px-3.5 py-2"
           >
@@ -54,7 +80,7 @@ export const SettingsPage: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={() => setNotice("Local UI preferences updated.")}
+            onClick={() => showNotice("Local UI preferences updated.")}
             className="br-btn br-btn-haldi px-4 py-2"
           >
             <Save size={14} />
@@ -63,6 +89,25 @@ export const SettingsPage: React.FC = () => {
         </div>
       }
     >
+      {errorMessage && (
+        <div
+          role="alert"
+          className="mb-5 flex items-center justify-between gap-2 rounded-lg border-2 border-ink bg-[#FFD9C2] px-4 py-2.5 font-ui text-xs font-bold text-ink shadow-sticker"
+        >
+          <span className="inline-flex items-center gap-2">
+            <AlertTriangle size={14} />
+            {errorMessage}
+          </span>
+          <button
+            type="button"
+            onClick={() => setErrorMessage(null)}
+            aria-label="Dismiss error"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
       {notice && (
         <div
           role="status"
@@ -100,7 +145,8 @@ export const SettingsPage: React.FC = () => {
                       FULL NAME
                     </p>
                     <p className="mt-1 font-bold text-ink">
-                      {(supaUser?.user_metadata?.full_name as string | undefined) ||
+                      {profile?.full_name ||
+                        (supaUser?.user_metadata?.full_name as string | undefined) ||
                         user?.displayName ||
                         "Loading..."}
                     </p>
@@ -110,7 +156,7 @@ export const SettingsPage: React.FC = () => {
                       EMAIL
                     </p>
                     <p className="mt-1 font-mono font-bold text-ink">
-                      {supaUser?.email || user?.email || "Loading..."}
+                      {profile?.email || supaUser?.email || user?.email || "Loading..."}
                     </p>
                   </div>
                   <div className="rounded-md border border-ink/25 bg-cream p-3">
@@ -118,17 +164,135 @@ export const SettingsPage: React.FC = () => {
                       ACCOUNT TYPE
                     </p>
                     <p className="mt-1 font-mono font-bold uppercase text-ink">
-                      Freelancer
+                      {profile?.role || "Freelancer"} ({profile?.auth_provider || "email"})
                     </p>
                   </div>
                 </div>
 
+                {supabase && supaUser && (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      const cleanName = profileFullName.trim();
+                      const cleanAvatar = profileAvatarUrl.trim();
+                      if (!cleanName) {
+                        showError("Full name cannot be empty.");
+                        return;
+                      }
+                      if (cleanAvatar) {
+                        try {
+                          const parsed = new URL(cleanAvatar);
+                          if (
+                            parsed.protocol !== "https:" &&
+                            parsed.protocol !== "http:"
+                          ) {
+                            showError("Avatar URL must use http or https.");
+                            return;
+                          }
+                        } catch {
+                          showError("Please enter a valid avatar URL.");
+                          return;
+                        }
+                      }
+                      setBusy(true);
+                      try {
+                        const { error: updErr } = await supabase!
+                          .from("profiles")
+                          .update({
+                            full_name: cleanName,
+                            avatar_url: cleanAvatar || null,
+                          })
+                          .eq("id", supaUser.id);
+                        if (updErr) throw updErr;
+                        await refreshProfile();
+                        showNotice("Freelancer profile updated.");
+                      } catch (err) {
+                        showError(
+                          err instanceof Error
+                            ? err.message
+                            : "Profile update failed."
+                        );
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                    className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-12 sm:items-end"
+                  >
+                    <div className="sm:col-span-5">
+                      <label
+                        htmlFor="settings-full-name"
+                        className="block font-mono text-[10px] font-bold uppercase text-ink/60 mb-1"
+                      >
+                        Display Name
+                      </label>
+                      <input
+                        id="settings-full-name"
+                        type="text"
+                        required
+                        value={profileFullName}
+                        onChange={(e) => setProfileFullName(e.target.value)}
+                        disabled={busy}
+                        className="w-full rounded-md border-[1.5px] border-ink bg-cream/40 px-3 py-2 font-ui text-xs text-ink"
+                      />
+                    </div>
+                    <div className="sm:col-span-5">
+                      <label
+                        htmlFor="settings-avatar-url"
+                        className="block font-mono text-[10px] font-bold uppercase text-ink/60 mb-1"
+                      >
+                        Avatar URL (Optional)
+                      </label>
+                      <input
+                        id="settings-avatar-url"
+                        type="url"
+                        value={profileAvatarUrl}
+                        onChange={(e) => setProfileAvatarUrl(e.target.value)}
+                        placeholder="https://..."
+                        disabled={busy}
+                        className="w-full rounded-md border-[1.5px] border-ink bg-cream/40 px-3 py-2 font-ui text-xs text-ink"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <button
+                        type="submit"
+                        disabled={busy}
+                        className="br-btn br-btn-haldi w-full justify-center px-3 py-2 text-xs disabled:opacity-50"
+                      >
+                        <Save size={13} />
+                        <span>Save</span>
+                      </button>
+                    </div>
+                  </form>
+                )}
+
                 <div className="mt-4 flex flex-wrap items-center gap-3">
                   <button
                     type="button"
+                    disabled={busy}
                     onClick={async () => {
-                      await signOut();
-                      navigate("/login");
+                      setBusy(true);
+                      try {
+                        await signOut();
+                        try {
+                          window.sessionStorage.removeItem(
+                            "briefready_active_project_id"
+                          );
+                          window.sessionStorage.removeItem(
+                            POST_AUTH_NEXT_STORAGE_KEY
+                          );
+                        } catch {
+                          // ignore storage errors
+                        }
+                        navigate("/login", { replace: true });
+                      } catch (err) {
+                        showError(
+                          err instanceof Error
+                            ? err.message
+                            : "Sign out failed. Please try again."
+                        );
+                      } finally {
+                        setBusy(false);
+                      }
                     }}
                     className="br-btn br-btn-ghost px-3.5 py-2 text-xs"
                   >
@@ -147,7 +311,7 @@ export const SettingsPage: React.FC = () => {
                     onSubmit={async (e) => {
                       e.preventDefault();
                       if (newPassword.length < 8) {
-                        setNotice("Password must be at least 8 characters.");
+                        showError("Password must be at least 8 characters.");
                         return;
                       }
                       setBusy(true);
@@ -157,9 +321,9 @@ export const SettingsPage: React.FC = () => {
                         });
                         if (error) throw error;
                         setNewPassword("");
-                        setNotice("Password updated successfully.");
+                        showNotice("Password updated successfully.");
                       } catch (err) {
-                        setNotice(
+                        showError(
                           err instanceof Error
                             ? err.message
                             : "Password update failed."
@@ -208,9 +372,19 @@ export const SettingsPage: React.FC = () => {
                       setBusy(true);
                       try {
                         await deleteFreelancerAccountApi();
-                        navigate("/signup");
+                        try {
+                          window.sessionStorage.removeItem(
+                            "briefready_active_project_id"
+                          );
+                          window.sessionStorage.removeItem(
+                            POST_AUTH_NEXT_STORAGE_KEY
+                          );
+                        } catch {
+                          // ignore storage errors
+                        }
+                        navigate("/signup", { replace: true });
                       } catch (err) {
-                        setNotice(
+                        showError(
                           err instanceof Error
                             ? err.message
                             : "Account deletion failed."

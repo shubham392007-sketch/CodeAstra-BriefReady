@@ -161,6 +161,50 @@ const MarketplaceChatPage = lazy(() =>
   import("@/pages/app/MarketplaceChatPage").then((m) => ({ default: m.MarketplaceChatPage }))
 );
 
+// Client Workspace Screens
+const ClientDashboardPage = lazy(() =>
+  import("@/pages/client/ClientDashboardPage").then((m) => ({ default: m.ClientDashboardPage }))
+);
+const ClientOpportunitiesPage = lazy(() =>
+  import("@/pages/client/ClientOpportunitiesPage").then((m) => ({ default: m.ClientOpportunitiesPage }))
+);
+const ClientCreateOpportunityPage = lazy(() =>
+  import("@/pages/client/ClientCreateOpportunityPage").then((m) => ({ default: m.ClientCreateOpportunityPage }))
+);
+const ClientOpportunityDetailPage = lazy(() =>
+  import("@/pages/client/ClientOpportunityDetailPage").then((m) => ({ default: m.ClientOpportunityDetailPage }))
+);
+const ClientFreelancerMarketplacePage = lazy(() =>
+  import("@/pages/client/ClientFreelancerMarketplacePage").then((m) => ({ default: m.ClientFreelancerMarketplacePage }))
+);
+const ClientFreelancerProfilePage = lazy(() =>
+  import("@/pages/client/ClientFreelancerProfilePage").then((m) => ({ default: m.ClientFreelancerProfilePage }))
+);
+const ClientApplicationsPage = lazy(() =>
+  import("@/pages/client/ClientApplicationsPage").then((m) => ({ default: m.ClientApplicationsPage }))
+);
+const ClientApplicationDetailPage = lazy(() =>
+  import("@/pages/client/ClientApplicationDetailPage").then((m) => ({ default: m.ClientApplicationDetailPage }))
+);
+const ClientShortlistedPage = lazy(() =>
+  import("@/pages/client/ClientShortlistedPage").then((m) => ({ default: m.ClientShortlistedPage }))
+);
+const ClientConversationsPage = lazy(() =>
+  import("@/pages/client/ClientConversationsPage").then((m) => ({ default: m.ClientConversationsPage }))
+);
+const ClientProjectsPage = lazy(() =>
+  import("@/pages/client/ClientProjectsPage").then((m) => ({ default: m.ClientProjectsPage }))
+);
+const ClientProjectDetailPage = lazy(() =>
+  import("@/pages/client/ClientProjectDetailPage").then((m) => ({ default: m.ClientProjectDetailPage }))
+);
+const ClientProfilePage = lazy(() =>
+  import("@/pages/client/ClientProfilePage").then((m) => ({ default: m.ClientProfilePage }))
+);
+const ClientSettingsPage = lazy(() =>
+  import("@/pages/client/ClientSettingsPage").then((m) => ({ default: m.ClientSettingsPage }))
+);
+
 const RouteFallback: React.FC = () => (
   <div className="flex min-h-screen items-center justify-center bg-cream font-display text-2xl uppercase text-ink">
     LOADING BRIEFREADY...
@@ -201,41 +245,60 @@ export const App: React.FC = () => {
             <Route path="/refund-policy" element={<RefundPolicyPage />} />
             <Route path="/ai-disclaimer" element={<AiDisclaimerPage />} />
 
-            {/* Freelancer Authentication */}
+            {/* Authentication */}
             <Route path="/login" element={<AuthPage mode="login" />} />
             <Route path="/signup" element={<AuthPage mode="signup" />} />
+            <Route path="/client/signup" element={<Navigate to="/signup?type=client" replace />} />
             <Route path="/auth/callback" element={<AuthCallbackPage />} />
             <Route path="/forgot-password" element={<AuthPage mode="forgot" />} />
             <Route path="/reset-password" element={<AuthPage mode="reset" />} />
             <Route path="/verify-email" element={<AuthPage mode="verify" />} />
 
-            {/* Phase 1 Core Application */}
-            <Route path="/app" element={<Navigate to="/app/dashboard" replace />} />
-            <Route path="/app/dashboard" element={<RequireAuth><DashboardPage /></RequireAuth>} />
-            <Route path="/app/workspace/:id" element={<RequireAuth><WorkspacePage /></RequireAuth>} />
-            <Route path="/app/clarifications/:id" element={<RequireAuth><ClarificationsPage /></RequireAuth>} />
-            <Route path="/app/brief/:id" element={<RequireAuth><BriefStudioPage /></RequireAuth>} />
+            {/* Freelancer Workspace (Role-Protected) */}
+            <Route path="/app" element={<RequireAuth allowedRoles={["freelancer"]}><Navigate to="/app/dashboard" replace /></RequireAuth>} />
+            <Route path="/app/dashboard" element={<RequireAuth allowedRoles={["freelancer"]}><DashboardPage /></RequireAuth>} />
+            <Route path="/app/workspace/:id" element={<RequireAuth allowedRoles={["freelancer"]}><WorkspacePage /></RequireAuth>} />
+            <Route path="/app/clarifications/:id" element={<RequireAuth allowedRoles={["freelancer"]}><ClarificationsPage /></RequireAuth>} />
+            <Route path="/app/brief/:id" element={<RequireAuth allowedRoles={["freelancer"]}><BriefStudioPage /></RequireAuth>} />
 
-            {/* Phase 2 Project Management & Workspace Control */}
-            <Route path="/app/projects" element={<RequireAuth><AllProjectsPage /></RequireAuth>} />
-            <Route path="/app/projects/:id" element={<RequireAuth><ProjectOverviewPage /></RequireAuth>} />
-            <Route path="/app/history" element={<RequireAuth><AnalysisHistoryPage /></RequireAuth>} />
-            <Route path="/app/exports" element={<RequireAuth><ExportCentrePage /></RequireAuth>} />
-            <Route path="/app/settings" element={<RequireAuth><SettingsPage /></RequireAuth>} />
+            <Route path="/app/projects" element={<RequireAuth allowedRoles={["freelancer"]}><AllProjectsPage /></RequireAuth>} />
+            <Route path="/app/projects/:id" element={<RequireAuth allowedRoles={["freelancer"]}><ProjectOverviewPage /></RequireAuth>} />
+            <Route path="/app/history" element={<RequireAuth allowedRoles={["freelancer"]}><AnalysisHistoryPage /></RequireAuth>} />
+            <Route path="/app/exports" element={<RequireAuth allowedRoles={["freelancer"]}><ExportCentrePage /></RequireAuth>} />
+            <Route path="/app/settings" element={<RequireAuth allowedRoles={["freelancer"]}><SettingsPage /></RequireAuth>} />
 
-            {/* Phase 3 Document Studio & Collaboration */}
-            <Route path="/app/documents/:id" element={<RequireAuth><DocumentStudioPage /></RequireAuth>} />
-            <Route path="/app/templates" element={<RequireAuth><TemplateGalleryPage /></RequireAuth>} />
-            <Route path="/app/pdf-editor/:id" element={<RequireAuth><PdfEditorPage /></RequireAuth>} />
+            <Route path="/app/documents/:id" element={<RequireAuth allowedRoles={["freelancer"]}><DocumentStudioPage /></RequireAuth>} />
+            <Route path="/app/templates" element={<RequireAuth allowedRoles={["freelancer"]}><TemplateGalleryPage /></RequireAuth>} />
+            <Route path="/app/pdf-editor/:id" element={<RequireAuth allowedRoles={["freelancer"]}><PdfEditorPage /></RequireAuth>} />
             <Route
               path="/app/documents/:id/versions"
-              element={<RequireAuth><DocumentVersionHistoryPage /></RequireAuth>}
+              element={<RequireAuth allowedRoles={["freelancer"]}><DocumentVersionHistoryPage /></RequireAuth>}
             />
-            <Route path="/app/team" element={<RequireAuth><TeamMembersPage /></RequireAuth>} />
-            <Route path="/app/marketplace" element={<RequireAuth><MarketplacePage /></RequireAuth>} />
-            <Route path="/app/marketplace/profile" element={<RequireAuth><MarketplaceProfilePage /></RequireAuth>} />
-            <Route path="/app/marketplace/chat/:id" element={<RequireAuth><MarketplaceChatPage /></RequireAuth>} />
-            <Route path="/app/marketplace/:id" element={<RequireAuth><MarketplaceListingPage /></RequireAuth>} />
+            <Route path="/app/team" element={<RequireAuth allowedRoles={["freelancer"]}><TeamMembersPage /></RequireAuth>} />
+            <Route path="/app/profile" element={<RequireAuth allowedRoles={["freelancer"]}><MarketplaceProfilePage /></RequireAuth>} />
+            <Route path="/app/marketplace" element={<RequireAuth allowedRoles={["freelancer"]}><MarketplacePage /></RequireAuth>} />
+            <Route path="/app/marketplace/profile" element={<RequireAuth allowedRoles={["freelancer"]}><Navigate to="/app/profile" replace /></RequireAuth>} />
+            <Route path="/app/marketplace/chat/:id" element={<RequireAuth allowedRoles={["freelancer"]}><MarketplaceChatPage /></RequireAuth>} />
+            <Route path="/app/marketplace/:id" element={<RequireAuth allowedRoles={["freelancer"]}><MarketplaceListingPage /></RequireAuth>} />
+
+            {/* Client Workspace (Role-Protected) */}
+            <Route path="/client" element={<RequireAuth allowedRoles={["client"]}><Navigate to="/client/dashboard" replace /></RequireAuth>} />
+            <Route path="/client/dashboard" element={<RequireAuth allowedRoles={["client"]}><ClientDashboardPage /></RequireAuth>} />
+            <Route path="/client/marketplace" element={<RequireAuth allowedRoles={["client"]}><ClientFreelancerMarketplacePage /></RequireAuth>} />
+            <Route path="/client/freelancers/:id" element={<RequireAuth allowedRoles={["client"]}><ClientFreelancerProfilePage /></RequireAuth>} />
+            <Route path="/client/opportunities" element={<RequireAuth allowedRoles={["client"]}><ClientOpportunitiesPage /></RequireAuth>} />
+            <Route path="/client/opportunities/new" element={<RequireAuth allowedRoles={["client"]}><ClientCreateOpportunityPage /></RequireAuth>} />
+            <Route path="/client/opportunities/:id/edit" element={<RequireAuth allowedRoles={["client"]}><ClientCreateOpportunityPage /></RequireAuth>} />
+            <Route path="/client/opportunities/:id" element={<RequireAuth allowedRoles={["client"]}><ClientOpportunityDetailPage /></RequireAuth>} />
+            <Route path="/client/applications" element={<RequireAuth allowedRoles={["client"]}><ClientApplicationsPage /></RequireAuth>} />
+            <Route path="/client/applications/:id" element={<RequireAuth allowedRoles={["client"]}><ClientApplicationDetailPage /></RequireAuth>} />
+            <Route path="/client/shortlisted" element={<RequireAuth allowedRoles={["client"]}><ClientShortlistedPage /></RequireAuth>} />
+            <Route path="/client/conversations" element={<RequireAuth allowedRoles={["client"]}><ClientConversationsPage /></RequireAuth>} />
+            <Route path="/client/conversations/:id" element={<RequireAuth allowedRoles={["client"]}><ClientConversationsPage /></RequireAuth>} />
+            <Route path="/client/projects" element={<RequireAuth allowedRoles={["client"]}><ClientProjectsPage /></RequireAuth>} />
+            <Route path="/client/projects/:id" element={<RequireAuth allowedRoles={["client"]}><ClientProjectDetailPage /></RequireAuth>} />
+            <Route path="/client/profile" element={<RequireAuth allowedRoles={["client"]}><ClientProfilePage /></RequireAuth>} />
+            <Route path="/client/settings" element={<RequireAuth allowedRoles={["client"]}><ClientSettingsPage /></RequireAuth>} />
 
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

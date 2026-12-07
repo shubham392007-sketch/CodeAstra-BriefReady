@@ -5,6 +5,7 @@ export interface WorkspaceUser {
   id: string;
   email: string;
   displayName: string;
+  role?: "freelancer" | "client";
 }
 
 export interface ProjectProcessingConfig {

@@ -126,6 +126,7 @@ export async function signUpWithEmailPassword(
     email: string;
     password: string;
     fullName?: string;
+    accountType?: "freelancer" | "client";
     redirectOptions?: RedirectOriginOptions;
   },
   client?: SupabaseClient | null
@@ -136,14 +137,19 @@ export async function signUpWithEmailPassword(
 }> {
   const sb = requireSupabaseClient(client);
   const emailRedirectTo = getEmailVerifyRedirectUrl(payload.redirectOptions);
+  const metadata: Record<string, string> = {};
+  if (payload.fullName?.trim()) {
+    metadata.full_name = payload.fullName.trim();
+  }
+  if (payload.accountType === "client") {
+    metadata.signup_role = "client";
+  }
   const { data, error } = await sb.auth.signUp({
     email: payload.email.trim(),
     password: payload.password,
     options: {
       emailRedirectTo,
-      data: payload.fullName?.trim()
-        ? { full_name: payload.fullName.trim() }
-        : undefined,
+      data: Object.keys(metadata).length > 0 ? metadata : undefined,
     },
   });
   if (error) {
