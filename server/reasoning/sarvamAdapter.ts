@@ -19,6 +19,58 @@ import type {
   VagueTermItem,
 } from "./types.js";
 
+function sanitizeJsonCandidate(raw: string): string {
+  return raw
+    .replace(/,\s*([}\]])/g, "$1")
+    .replace(/\}\s*\{/g, "},{")
+    .replace(/\]\s*\{/g, "],{");
+}
+
+function repairTruncatedJson(candidate: string): Record<string, unknown> | null {
+  // Trim back to the last complete '}' or ']' and close any open containers
+  let cut = candidate.length;
+  for (let attempts = 0; attempts < 40 && cut > 10; attempts++) {
+    const slice = candidate.slice(0, cut).replace(/,\s*$/, "");
+    // Balance braces/brackets ignoring characters inside double-quoted strings
+    const stack: string[] = [];
+    let inString = false;
+    let escaped = false;
+    for (let i = 0; i < slice.length; i++) {
+      const ch = slice[i];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === "\\") {
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        inString = !inString;
+        continue;
+      }
+      if (inString) continue;
+      if (ch === "{") stack.push("}");
+      else if (ch === "[") stack.push("]");
+      else if ((ch === "}" || ch === "]") && stack.length > 0 && stack[stack.length - 1] === ch) {
+        stack.pop();
+      }
+    }
+    if (!inString) {
+      const closed = sanitizeJsonCandidate(slice + stack.reverse().join(""));
+      try {
+        return JSON.parse(closed) as Record<string, unknown>;
+      } catch {
+        // step back to previous '}'
+      }
+    }
+    const prevBrace = candidate.lastIndexOf("}", cut - 2);
+    if (prevBrace <= 0) break;
+    cut = prevBrace + 1;
+  }
+  return null;
+}
+
 export function extractJsonObject(raw: string): Record<string, unknown> {
   const cleaned = raw
     .replace(/<think>[\s\S]*?<\/think>/gi, "")
@@ -27,14 +79,21 @@ export function extractJsonObject(raw: string): Record<string, unknown> {
     .trim();
 
   const start = cleaned.indexOf("{");
-  const end = cleaned.lastIndexOf("}");
-  if (start === -1 || end === -1 || end <= start) {
+  if (start === -1) {
     throw new Error("Model did not return a JSON object.");
   }
-  const candidate = cleaned
-    .slice(start, end + 1)
-    .replace(/,\s*([}\]])/g, "$1");
-  return JSON.parse(candidate) as Record<string, unknown>;
+  const end = cleaned.lastIndexOf("}");
+  const rawSlice =
+    end > start ? cleaned.slice(start, end + 1) : cleaned.slice(start);
+  const candidate = sanitizeJsonCandidate(rawSlice);
+
+  try {
+    return JSON.parse(candidate) as Record<string, unknown>;
+  } catch (err) {
+    const repaired = repairTruncatedJson(candidate);
+    if (repaired) return repaired;
+    throw err;
+  }
 }
 
 export class SarvamReasoningAdapter implements AIReasoningProvider {

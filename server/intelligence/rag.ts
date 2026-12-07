@@ -153,7 +153,7 @@ export async function searchProjectEvidence(params: {
 
   // Deduplicate identical normalized chunk texts & rank descending
   const seenFingerprints = new Set<string>();
-  const ranked = Array.from(combined.values())
+  const deduped = Array.from(combined.values())
     .sort((a, b) => b.score - a.score)
     .filter((item) => {
       const fp = `${item.source_id}:${item.chunk_text
@@ -163,11 +163,32 @@ export async function searchProjectEvidence(params: {
       if (seenFingerprints.has(fp)) return false;
       seenFingerprints.add(fp);
       return true;
-    })
-    .slice(0, topK);
+    });
+
+  // Ensure multi-source coverage: pick top chunk per source first, then fill remaining topK by score
+  const pickedIds = new Set<string>();
+  const balanced: RagSearchResult[] = [];
+  if (!sourceId && deduped.length > 0) {
+    const seenSources = new Set<string>();
+    for (const item of deduped) {
+      if (balanced.length >= topK) break;
+      if (!seenSources.has(item.source_id)) {
+        seenSources.add(item.source_id);
+        pickedIds.add(item.chunk_id);
+        balanced.push(item);
+      }
+    }
+  }
+  for (const item of deduped) {
+    if (balanced.length >= topK) break;
+    if (!pickedIds.has(item.chunk_id)) {
+      pickedIds.add(item.chunk_id);
+      balanced.push(item);
+    }
+  }
 
   return {
-    results: ranked,
+    results: balanced,
     semantic_available: semanticAvailable,
   };
 }

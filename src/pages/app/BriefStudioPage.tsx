@@ -846,22 +846,25 @@ export const BriefStudioPage: React.FC = () => {
                   )}
 
                   {selectedSection.evidence_refs.length > 0 ? (
-                    <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                    <div className="space-y-2 max-h-72 overflow-y-auto overflow-x-hidden pr-1.5">
                       {selectedSection.evidence_refs.map((ev, i) => (
                         <div
                           key={`${ev.source_id}-${i}`}
-                          className="rounded border border-ink bg-white p-2.5"
+                          className="rounded border border-ink bg-white p-2.5 overflow-hidden"
                         >
-                          <p className="font-ui text-xs italic text-ink">
+                          <p className="font-ui text-xs italic text-ink break-words">
                             &ldquo;{ev.exact_quote}&rdquo;
                           </p>
-                          <div className="mt-1.5 flex items-center justify-between gap-2">
-                            <span className="font-mono text-[10px] font-bold text-ink/70">
+                          <div className="mt-1.5 flex items-center justify-between gap-2 min-w-0">
+                            <span
+                              title={ev.source_label || ev.source_id}
+                              className="min-w-0 flex-1 truncate font-mono text-[10px] font-bold text-ink/70"
+                            >
                               {ev.source_label || ev.source_id}
                             </span>
                             <Link
                               to={`/app/workspace/${project?.id}?source=${encodeURIComponent(ev.source_id)}`}
-                              className="inline-flex items-center gap-1 font-mono text-[10px] font-bold text-ink underline"
+                              className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 font-mono text-[10px] font-bold text-ink underline"
                             >
                               <span>Open Source</span>
                               <ExternalLink size={10} />

@@ -301,8 +301,12 @@ export async function ensureCloudSchema(): Promise<void> {
             open_decisions_json TEXT NOT NULL DEFAULT '[]',
             warnings_json TEXT NOT NULL DEFAULT '[]',
             diff_json TEXT,
+            included_source_ids_json TEXT NOT NULL DEFAULT '[]',
+            source_coverage_json TEXT NOT NULL DEFAULT '[]',
             created_at TEXT NOT NULL
           );
+          ALTER TABLE analyses ADD COLUMN IF NOT EXISTS included_source_ids_json TEXT NOT NULL DEFAULT '[]';
+          ALTER TABLE analyses ADD COLUMN IF NOT EXISTS source_coverage_json TEXT NOT NULL DEFAULT '[]';
 
           CREATE TABLE IF NOT EXISTS requirements (
             id TEXT PRIMARY KEY,
@@ -817,6 +821,8 @@ const TABLE_SPECS: Array<{ table: string; columns: string[] }> = [
       "open_decisions_json",
       "warnings_json",
       "diff_json",
+      "included_source_ids_json",
+      "source_coverage_json",
       "created_at",
     ],
   },

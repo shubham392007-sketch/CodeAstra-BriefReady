@@ -346,8 +346,8 @@ export const AppShell: React.FC<AppShellProps> = ({
         </header>
 
         <main className="mx-auto w-full max-w-[1400px] flex-1 px-4 py-6 sm:px-6 lg:px-8">
-          <div className="mb-6 flex flex-col gap-4 border-b-[1.5px] border-ink/15 pb-5 sm:flex-row sm:items-end sm:justify-between">
-            <div className="min-w-0">
+          <div className="mb-6 flex flex-col gap-4 border-b-[1.5px] border-ink/15 pb-5 md:flex-row md:items-end md:justify-between">
+            <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2 mb-1.5">
                 <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-ink/65">
                   {pathname}
@@ -361,7 +361,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               </p>
             </div>
             {primaryAction && (
-              <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2.5 md:justify-end">
                 {primaryAction}
               </div>
             )}

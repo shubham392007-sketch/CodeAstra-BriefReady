@@ -20,7 +20,11 @@ import type {
   AnalysisJobStatus,
   GenerationDiagnostics,
 } from "./types.js";
-import { validateAndGuardAnalysis } from "./validator.js";
+import {
+  mergeValidatedAnalyses,
+  validateAndGuardAnalysis,
+  type ValidatedAnalysisOutput,
+} from "./validator.js";
 import { resolveReasoningAdapter } from "./router.js";
 
 const activeJobAbortControllers = new Map<string, AbortController>();
@@ -274,22 +278,80 @@ export async function runProjectAnalysis(params: {
     throw new Error("Project processing configuration not found.");
   }
 
-  const sources = db
-    .prepare(
-      "SELECT id, source_label, source_type, raw_text FROM source_documents WHERE project_id = ? ORDER BY uploaded_at ASC"
-    )
-    .all(projectId) as Array<{
-    id: string;
-    source_label: string;
-    source_type: string;
-    raw_text: string | null;
-  }>;
+  const loadProjectSourcesSnapshot = () =>
+    db
+      .prepare(
+        `SELECT sd.id, sd.source_label, sd.source_type,
+                sd.processing_status, sd.extraction_status, sd.error_status,
+                COALESCE(NULLIF(sd.raw_text, ''), se.extracted_text) AS raw_text
+         FROM source_documents sd
+         LEFT JOIN source_extractions se ON se.source_id = sd.id
+         WHERE sd.project_id = ?
+         ORDER BY sd.uploaded_at ASC`
+      )
+      .all(projectId) as Array<{
+      id: string;
+      source_label: string;
+      source_type: string;
+      processing_status: string;
+      extraction_status: string;
+      error_status: string | null;
+      raw_text: string | null;
+    }>;
 
-  if (sources.length === 0) {
+  let rawSources = loadProjectSourcesSnapshot();
+  if (rawSources.length === 0) {
     throw new Error(
       "Add at least one client message or document before running requirement analysis."
     );
   }
+
+  // Wait for any active background source extraction/indexing jobs to settle (max 60s)
+  const ACTIVE_SOURCE_STATES = new Set([
+    "Queued",
+    "Extracting",
+    "Normalizing",
+    "Indexing",
+  ]);
+  const waitDeadline = Date.now() + 60_000;
+  while (
+    rawSources.some((s) => ACTIVE_SOURCE_STATES.has(s.processing_status)) &&
+    Date.now() < waitDeadline
+  ) {
+    if (signal?.aborted) {
+      throw new Error("Analysis was cancelled.");
+    }
+    await new Promise((r) => setTimeout(r, 300));
+    rawSources = loadProjectSourcesSnapshot();
+  }
+
+  const stillActive = rawSources.filter((s) =>
+    ACTIVE_SOURCE_STATES.has(s.processing_status)
+  );
+  if (stillActive.length > 0) {
+    throw new Error(
+      `Source "${stillActive[0].source_label}" is still ${stillActive[0].processing_status}. Wait for extraction to finish before running analysis.`
+    );
+  }
+
+  const failedSources = rawSources.filter(
+    (s) => s.processing_status === "Failed" || s.extraction_status === "Failed"
+  );
+  if (failedSources.length > 0) {
+    const first = failedSources[0];
+    throw new Error(
+      `Source "${first.source_label}" failed extraction${
+        first.error_status ? `: ${first.error_status}` : "."
+      } Retry or remove the failed source before running analysis.`
+    );
+  }
+
+  const sources = rawSources.map((s) => ({
+    id: s.id,
+    source_label: s.source_label,
+    source_type: s.source_type,
+    raw_text: s.raw_text,
+  }));
 
   const evidenceRows = db
     .prepare(
@@ -313,6 +375,17 @@ export async function runProjectAnalysis(params: {
       unknown
     >,
   }));
+
+  const emptySources = sources.filter(
+    (s) =>
+      (!s.raw_text || !s.raw_text.trim()) &&
+      !evidenceUnits.some((ev) => ev.source_id === s.id)
+  );
+  if (emptySources.length > 0) {
+    throw new Error(
+      `Source "${emptySources[0].source_label}" has no extracted text content. Retry extraction or remove it before analyzing.`
+    );
+  }
 
   updateJobRow(jobId, { status: "retrieving_evidence" });
   const ragOut = await searchProjectEvidence({
@@ -384,20 +457,170 @@ export async function runProjectAnalysis(params: {
   };
 
   let genDiagnostics: GenerationDiagnostics | null = null;
+  let recoveryAttempts = 0;
   updateJobRow(jobId, { status: "analyzing" });
-  const rawPayload = await adapter.analyze_requirements(input, {
-    signal,
-    onDiagnostics: (d) => {
-      genDiagnostics = d;
-    },
-  });
 
-  if (signal?.aborted) {
-    throw new Error("Analysis was cancelled.");
+  const totalEvidenceChars =
+    evidenceUnits.reduce((acc, ev) => acc + ev.exact_quote.length, 0) ||
+    sources.reduce((acc, s) => acc + (s.raw_text?.length ?? 0), 0);
+
+  const totalEvidenceUnits = evidenceUnits.length;
+  let validated: ValidatedAnalysisOutput;
+
+  if (totalEvidenceChars <= 3_500 && totalEvidenceUnits <= 30) {
+    const rawPayload = await adapter.analyze_requirements(input, {
+      signal,
+      onDiagnostics: (d) => {
+        genDiagnostics = d;
+      },
+    });
+    if (signal?.aborted) {
+      throw new Error("Analysis was cancelled.");
+    }
+    updateJobRow(jobId, { status: "validating" });
+    validated = validateAndGuardAnalysis(rawPayload, input);
+  } else {
+    // Hierarchical chunking across sources and within large documents (<=30 units / <=3500 chars per call)
+    const batches: Array<{
+      sources: typeof sources;
+      evidenceUnits: typeof evidenceUnits;
+    }> = [];
+    let curSources: typeof sources = [];
+    let curUnits: typeof evidenceUnits = [];
+    let curChars = 0;
+
+    for (const s of sources) {
+      const sUnits = evidenceUnits.filter((u) => u.source_id === s.id);
+      if (sUnits.length === 0) {
+        const sChars = s.raw_text?.length ?? 0;
+        if (curSources.length > 0 && curChars + sChars > 3_500) {
+          batches.push({ sources: curSources, evidenceUnits: curUnits });
+          curSources = [];
+          curUnits = [];
+          curChars = 0;
+        }
+        curSources.push(s);
+        curChars += sChars;
+        continue;
+      }
+
+      for (const u of sUnits) {
+        if (
+          curUnits.length > 0 &&
+          (curUnits.length >= 30 || curChars + u.exact_quote.length > 3_500)
+        ) {
+          batches.push({ sources: curSources, evidenceUnits: curUnits });
+          curSources = [];
+          curUnits = [];
+          curChars = 0;
+        }
+        if (!curSources.some((cs) => cs.id === s.id)) {
+          curSources.push(s);
+        }
+        curUnits.push(u);
+        curChars += u.exact_quote.length;
+      }
+    }
+    if (curSources.length > 0 || curUnits.length > 0) {
+      batches.push({ sources: curSources, evidenceUnits: curUnits });
+    }
+
+    const batchValidated: ValidatedAnalysisOutput[] = [];
+    for (const batch of batches) {
+      if (signal?.aborted) throw new Error("Analysis was cancelled.");
+      const batchInput: AnalysisContextInput = {
+        ...input,
+        sources: batch.sources,
+        evidenceUnits: batch.evidenceUnits,
+        ragPassages: input.ragPassages.filter((p) =>
+          batch.sources.some((s) => s.id === p.source_id)
+        ),
+      };
+      const rawBatch = await adapter.analyze_requirements(batchInput, {
+        signal,
+        onDiagnostics: (d) => {
+          genDiagnostics = d;
+        },
+      });
+      batchValidated.push(validateAndGuardAnalysis(rawBatch, batchInput));
+    }
+    updateJobRow(jobId, { status: "validating" });
+    validated = mergeValidatedAnalyses(batchValidated);
   }
 
-  updateJobRow(jobId, { status: "validating" });
-  const validated = validateAndGuardAnalysis(rawPayload, input);
+  // Coverage & empty-output recovery: ensure every eligible source is represented
+  const getCoveredSourceIds = (v: ValidatedAnalysisOutput) => {
+    const set = new Set<string>();
+    for (const req of v.requirements) {
+      for (const ev of req.evidence) {
+        if (ev.source_id) set.add(ev.source_id);
+      }
+    }
+    return set;
+  };
+
+  let coveredSources = getCoveredSourceIds(validated);
+  const uncoveredSources = sources.filter(
+    (s) =>
+      !coveredSources.has(s.id) &&
+      (evidenceUnits.some((u) => u.source_id === s.id) ||
+        Boolean(s.raw_text?.trim()))
+  );
+
+  if (
+    (validated.requirements.length === 0 || uncoveredSources.length > 0) &&
+    !signal?.aborted
+  ) {
+    const targets =
+      validated.requirements.length === 0 ? sources : uncoveredSources;
+    const recoveredBatches: ValidatedAnalysisOutput[] =
+      validated.requirements.length > 0 ? [validated] : [];
+
+    for (const targetSrc of targets) {
+      if (signal?.aborted) throw new Error("Analysis was cancelled.");
+      recoveryAttempts += 1;
+      const targetUnits = evidenceUnits.filter(
+        (u) => u.source_id === targetSrc.id
+      );
+      const recInput: AnalysisContextInput = {
+        ...input,
+        sources: [targetSrc],
+        evidenceUnits: targetUnits,
+        ragPassages: input.ragPassages.filter(
+          (p) => p.source_id === targetSrc.id
+        ),
+      };
+      const recRaw = await adapter.analyze_requirements(recInput, { signal });
+      recoveredBatches.push(validateAndGuardAnalysis(recRaw, recInput));
+    }
+
+    if (recoveredBatches.length > 0) {
+      validated = mergeValidatedAnalyses(recoveredBatches);
+      coveredSources = getCoveredSourceIds(validated);
+    }
+  }
+
+  if (validated.requirements.length === 0) {
+    throw new Error(
+      "AI analysis did not extract any structured requirements from the project sources. Please retry."
+    );
+  }
+
+  const includedSourceIds = sources.map((s) => s.id);
+  const sourceCoverage = sources.map((s) => {
+    const totalUnits = evidenceUnits.filter((u) => u.source_id === s.id).length;
+    const citedReqs = validated.requirements.filter((r) =>
+      r.evidence.some((e) => e.source_id === s.id)
+    ).length;
+    return {
+      source_id: s.id,
+      source_label: s.source_label,
+      source_type: s.source_type,
+      evidence_units: totalUnits,
+      cited_requirements: citedReqs,
+      covered: citedReqs > 0 || coveredSources.has(s.id),
+    };
+  });
 
   updateJobRow(jobId, { status: "generating_clarifications" });
   const clarStage = await generateValidatedClarifications({
@@ -463,8 +686,8 @@ export async function runProjectAnalysis(params: {
       `INSERT INTO analyses (
         id, project_id, version_number, provider, model_identifier, summary,
         vague_terms_json, missing_info_json, conflicts_json, open_decisions_json,
-        warnings_json, diff_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        warnings_json, diff_json, included_source_ids_json, source_coverage_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       analysisId,
       project.id,
@@ -478,6 +701,8 @@ export async function runProjectAnalysis(params: {
       JSON.stringify(validated.open_decisions),
       JSON.stringify(validated.analysis_warnings),
       diff ? JSON.stringify(diff) : null,
+      JSON.stringify(includedSourceIds),
+      JSON.stringify(sourceCoverage),
       now
     );
 
@@ -605,7 +830,7 @@ export async function runProjectAnalysis(params: {
     ).length,
     clarification_count_before: clarStage.countBeforeValidation,
     clarification_count_after: clarStage.countAfterValidation,
-    recovery_attempts: clarStage.recoveryAttempts,
+    recovery_attempts: recoveryAttempts + clarStage.recoveryAttempts,
     final_status: "completed",
   };
   console.info("[BriefReady:Analysis]", JSON.stringify(diagnosticsSummary));
@@ -709,6 +934,8 @@ export function getLatestAnalysisForProject(projectId: string) {
         open_decisions_json: string;
         warnings_json: string;
         diff_json: string | null;
+        included_source_ids_json?: string;
+        source_coverage_json?: string;
         created_at: string;
       }
     | undefined;
@@ -746,6 +973,10 @@ export function getLatestAnalysisForProject(projectId: string) {
       open_decisions: JSON.parse(analysis.open_decisions_json),
       warnings: JSON.parse(analysis.warnings_json),
       diff: analysis.diff_json ? JSON.parse(analysis.diff_json) : null,
+      included_source_ids: JSON.parse(
+        analysis.included_source_ids_json || "[]"
+      ),
+      source_coverage: JSON.parse(analysis.source_coverage_json || "[]"),
       created_at: analysis.created_at,
     },
     requirements: reqs.map((r) => ({

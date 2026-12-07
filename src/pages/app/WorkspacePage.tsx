@@ -486,26 +486,18 @@ export const WorkspacePage: React.FC = () => {
             </span>
           </button>
           <Link
-            to={`/app/clarifications/${project.id}`}
-            className="br-btn br-btn-mor px-4 py-2.5"
-          >
-            <MessageSquareQuote size={14} />
-            <span>
-              Clarifications ({counts?.open_clarifications ?? 0})
-            </span>
-          </Link>
-          <Link
             to={
               analysisBundle && (counts?.open_clarifications ?? 0) === 0
                 ? `/app/brief/${project.id}`
                 : `/app/clarifications/${project.id}`
             }
-            className="br-btn br-btn-dark px-4 py-2.5"
+            className="br-btn br-btn-mor px-4 py-2.5"
           >
+            <MessageSquareQuote size={14} />
             <span>
               {analysisBundle && (counts?.open_clarifications ?? 0) === 0
                 ? "Next: Brief Studio"
-                : "Next: Clarification Centre"}
+                : `Next: Clarifications (${counts?.open_clarifications ?? 0})`}
             </span>
             <ArrowRight size={14} />
           </Link>

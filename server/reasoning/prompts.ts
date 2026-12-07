@@ -6,12 +6,14 @@ CORE PRINCIPLE:
 "Extract what is stated. Expose what is uncertain. Never invent what is missing."
 
 STRICT RULES:
-1. Only mark a requirement "confirmed" when an explicit, unambiguous statement in the provided sources supports it, and cite the exact quotation verbatim with its exact evidence_id and source_id.
-2. Never invent requirements, features, deadlines, budgets, page lists, or client decisions. Do NOT assume a website needs a homepage, contact page, admin panel, or payment gateway unless explicitly stated.
-3. Mark ambiguous, subjective, or underspecified statements (e.g., "modern", "quickly", "soon", "launch before the festival", "content will be sorted later", "user-friendly", "simple") as "unclear", never "confirmed".
-4. When two or more statements contradict each other (e.g., "5 pages" vs "3 pages", or conflicting dates/features across sources), mark them as "conflicting" (do NOT collapse conflicts into "unclear") and include BOTH statements with their evidence_id and source_id.
-5. For "missing" requirements (important decisions not stated in the sources, such as exact launch date, content ownership/assets, budget, hosting), keep "evidence" as an empty array [] — NEVER fabricate a quotation.
-6. Return ONLY valid minified single-line JSON (no pretty-printing, no indentation, no newlines) matching the exact schema below. Keep descriptions, rationales, and explanations concise (1 sentence each).
+1. Analyze ALL provided project sources together as one consolidated project. Extract EVERY distinct actionable requirement, business rule, operational constraint, workflow, integration, and missing decision across all sources. Do NOT let a single vague word (like "simple") suppress other requirements.
+2. Only mark a requirement "confirmed" when an explicit, unambiguous statement in the provided sources supports it, and cite the exact quotation verbatim with its exact evidence_id and source_id.
+3. If multiple sources describe or add details to the same requirement, consolidate them into ONE requirement and include ALL contributing evidence items (each with its exact evidence_id and source_id).
+4. Never invent requirements, features, deadlines, budgets, page lists, or client decisions. Do NOT assume a website needs a homepage, contact page, admin panel, or payment gateway unless explicitly stated.
+5. Mark ambiguous, subjective, or underspecified statements (e.g., "modern", "quickly", "soon", "launch before the festival", "content will be sorted later", "user-friendly", "simple") as "unclear", never "confirmed".
+6. When two or more statements contradict each other across sources or within a source (e.g., "5 pages" vs "3 pages", "pay at shop" vs "pay online while booking", or conflicting dates/features), mark them as "conflicting" (do NOT collapse conflicts into "unclear") and include BOTH statements with their evidence_id and source_id.
+7. For "missing" requirements (important decisions explicitly noted as undecided or not stated in the sources, such as exact launch date, content ownership/assets, budget, hosting), keep "evidence" as an empty array [] — NEVER fabricate a quotation.
+8. Return ONLY valid minified single-line JSON (no pretty-printing, no indentation, no newlines) matching the exact schema below. Keep descriptions, rationales, and explanations concise (1 sentence each).
 
 JSON SCHEMA:
 {
@@ -85,35 +87,35 @@ JSON SCHEMA:
 }`;
 
 export function buildAnalysisUserPrompt(input: AnalysisContextInput): string {
+  const unitsBySource = new Map<string, typeof input.evidenceUnits>();
+  for (const ev of input.evidenceUnits) {
+    const arr = unitsBySource.get(ev.source_id) ?? [];
+    arr.push(ev);
+    unitsBySource.set(ev.source_id, arr);
+  }
+
+  const formatLoc = (loc: Record<string, unknown>): string => {
+    const parts: string[] = [];
+    if (loc.page_number != null) parts.push(`p${loc.page_number}`);
+    if (loc.paragraph_number != null) parts.push(`para${loc.paragraph_number}`);
+    if (loc.line_start != null) parts.push(`L${loc.line_start}`);
+    return parts.length > 0 ? parts.join("/") : String(loc.content_type || "text");
+  };
+
   const sourcesText = input.sources
-    .map(
-      (s) =>
-        `SOURCE ${s.id} (${s.source_label} · ${s.source_type}):\n${
-          s.raw_text || "[Extracted into evidence units below]"
-        }`
-    )
+    .map((s) => {
+      const units = unitsBySource.get(s.id) ?? [];
+      if (units.length > 0) {
+        const unitLines = units
+          .map((ev) => `[${ev.id}] (${formatLoc(ev.location_metadata)}): "${ev.exact_quote}"`)
+          .join("\n");
+        return `SOURCE ${s.id} (${s.source_label} · ${s.source_type}):\n${unitLines}`;
+      }
+      return `SOURCE ${s.id} (${s.source_label} · ${s.source_type}):\n${
+        s.raw_text || "[No extracted text]"
+      }`;
+    })
     .join("\n\n---\n\n");
-
-  const evidenceText = input.evidenceUnits
-    .map(
-      (ev) =>
-        `- [${ev.id}] (source=${ev.source_id}, loc=${JSON.stringify(
-          ev.location_metadata
-        )}): "${ev.exact_quote}"`
-    )
-    .join("\n");
-
-  const ragText =
-    input.ragPassages.length > 0
-      ? input.ragPassages
-          .map(
-            (r) =>
-              `- (source=${r.source_id}, evidence=${r.evidence_ids.join(
-                ","
-              )}): ${r.chunk_text}`
-          )
-          .join("\n")
-      : "None";
 
   const existingText =
     input.existingApprovedRequirements &&
@@ -130,16 +132,10 @@ DESCRIPTION: ${input.projectDescription || "Not specified"}
 EXISTING USER-APPROVED REQUIREMENTS:
 ${existingText}
 
-ALL PROJECT SOURCES:
+ALL PROJECT SOURCES (${input.sources.length} total — cite the exact [ev_...] and SOURCE src_... IDs shown below):
 ${sourcesText}
 
-EVIDENCE UNITS (USE THESE EXACT evidence_id AND source_id VALUES):
-${evidenceText}
-
-RETRIEVED RAG PASSAGES:
-${ragText}
-
-Analyze all sources together now and output the strict JSON object.`;
+Analyze ALL ${input.sources.length} sources together, consolidate related requirements with all supporting evidence IDs, detect any cross-source conflicts, and output the strict JSON object.`;
 }
 
 

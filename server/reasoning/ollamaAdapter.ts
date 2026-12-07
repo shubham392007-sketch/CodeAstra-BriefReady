@@ -74,6 +74,7 @@ export class OllamaReasoningAdapter implements AIReasoningProvider {
       options: {
         temperature: 0.1,
         num_ctx: 8192,
+        num_predict: 6144,
       },
       messages: [
         { role: "system", content: systemPrompt },
