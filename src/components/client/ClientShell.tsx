@@ -1,0 +1,327 @@
+import React, { useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import {
+  Building2,
+  ChevronRight,
+  Ellipsis,
+  HelpCircle,
+  LogOut,
+  Menu,
+  Settings,
+  ShieldCheck,
+  X,
+} from "lucide-react";
+import { ClientSidebar } from "@/components/client/ClientSidebar";
+import type { ClientSectionId } from "@/components/client/clientNavigationConfig";
+import { useAuth } from "@/context/AuthContext";
+import { POST_AUTH_NEXT_STORAGE_KEY } from "@/lib/routeGuardHelpers";
+import { cn } from "@/lib/utils";
+
+interface ClientShellProps {
+  activeSection: ClientSectionId;
+  pageTitle: string;
+  pageDescription: string;
+  breadcrumbLabel: string;
+  primaryAction?: React.ReactNode;
+  children: React.ReactNode;
+}
+
+export const ClientShell: React.FC<ClientShellProps> = ({
+  activeSection,
+  pageTitle,
+  pageDescription,
+  breadcrumbLabel,
+  primaryAction,
+  children,
+}) => {
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [logoutError, setLogoutError] = useState<string | null>(null);
+  const { user: authUser, profile, signOut } = useAuth();
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
+
+  const effectiveDisplayName =
+    profile?.full_name ||
+    (typeof authUser?.user_metadata?.full_name === "string" &&
+    authUser.user_metadata.full_name.trim()
+      ? authUser.user_metadata.full_name.trim()
+      : authUser?.email?.split("@")[0]) ||
+    "Client";
+
+  const effectiveEmail = profile?.email || authUser?.email || "Session active";
+
+  const initials =
+    effectiveDisplayName
+      .split(/\s+/)
+      .map((s) => s[0])
+      .join("")
+      .slice(0, 2)
+      .toUpperCase() || "CL";
+
+  const handleLogout = async () => {
+    setLogoutError(null);
+    try {
+      await signOut();
+      try {
+        window.sessionStorage.removeItem(POST_AUTH_NEXT_STORAGE_KEY);
+      } catch {
+        // ignore storage errors
+      }
+      setProfileOpen(false);
+      navigate("/login", { replace: true });
+    } catch (err) {
+      setLogoutError(
+        err instanceof Error ? err.message : "Sign out failed. Please try again."
+      );
+    }
+  };
+
+  return (
+    <div className="relative z-[1] flex min-h-screen w-full text-ink">
+      <aside
+        className={cn(
+          "hidden md:flex shrink-0 flex-col border-r-2 border-ink bg-cream-2/95 transition-[width] duration-200 sticky top-0 h-screen",
+          sidebarCollapsed ? "w-[74px]" : "w-[262px]"
+        )}
+      >
+        <ClientSidebar
+          activeSection={activeSection}
+          collapsed={sidebarCollapsed}
+          onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
+        />
+      </aside>
+
+      {mobileNavOpen && (
+        <div
+          className="fixed inset-0 z-50 flex md:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Client navigation"
+        >
+          <div
+            className="fixed inset-0 bg-ink/45"
+            onClick={() => setMobileNavOpen(false)}
+          />
+          <aside className="relative z-10 flex h-full w-[274px] flex-col border-r-2 border-ink bg-cream-2 shadow-card">
+            <ClientSidebar
+              activeSection={activeSection}
+              collapsed={false}
+              isMobile
+              onCloseMobile={() => setMobileNavOpen(false)}
+            />
+          </aside>
+        </div>
+      )}
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-30 flex h-[64px] items-center justify-between gap-3 border-b-2 border-ink bg-cream/95 px-4 sm:px-6 lg:px-8">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label="Open navigation menu"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border-2 border-ink bg-mor text-ink shadow-sticker md:hidden"
+            >
+              <Menu size={18} />
+            </button>
+
+            <nav
+              aria-label="Breadcrumb"
+              className="flex min-w-0 items-center gap-1.5 font-ui text-xs sm:text-[13px]"
+            >
+              <Link
+                to="/client/dashboard"
+                className="font-semibold text-ink/70 hover:text-ink transition-colors truncate"
+              >
+                Client Workspace
+              </Link>
+              <ChevronRight
+                size={14}
+                className="shrink-0 text-ink/45"
+                aria-hidden="true"
+              />
+              <span className="font-bold text-ink truncate">
+                {breadcrumbLabel}
+              </span>
+            </nav>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+            <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full border-[1.5px] border-ink bg-mor/35 px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-wider text-ink">
+              CLIENT ACCOUNT
+            </span>
+
+            <button
+              type="button"
+              onClick={() => setHelpOpen(true)}
+              aria-label="About BriefReady Client Workspace"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-full border-[1.5px] border-ink bg-cream text-ink hover:bg-mor transition-colors"
+            >
+              <HelpCircle size={17} />
+            </button>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setProfileOpen((v) => !v)}
+                aria-label="Open client account menu"
+                aria-expanded={profileOpen}
+                aria-haspopup="menu"
+                className="inline-flex items-center gap-2 rounded-full border-[1.5px] border-ink bg-cream-2 pl-1 pr-2.5 py-1 hover:bg-mor/60 transition-colors"
+              >
+                <span className="inline-flex h-7 w-7 items-center justify-center rounded-full border-[1.5px] border-ink bg-haldi font-ui text-xs font-bold text-ink">
+                  {initials}
+                </span>
+                <span className="hidden lg:inline font-ui text-xs font-bold text-ink">
+                  {effectiveDisplayName}
+                </span>
+                <Ellipsis size={18} className="text-ink/70" />
+              </button>
+
+              {profileOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-10"
+                    onClick={() => setProfileOpen(false)}
+                  />
+                  <div
+                    role="menu"
+                    className="absolute right-0 z-20 mt-2 w-64 rounded-lg border-2 border-ink bg-cream p-3 shadow-card"
+                  >
+                    <div className="border-b border-ink/15 pb-2.5">
+                      <p className="font-ui text-xs font-bold text-ink">
+                        {effectiveDisplayName}
+                      </p>
+                      <p className="font-mono text-[10px] text-ink/70 truncate">
+                        {effectiveEmail}
+                      </p>
+                    </div>
+                    <div className="mt-2 space-y-1">
+                      <Link
+                        to="/client/profile"
+                        onClick={() => setProfileOpen(false)}
+                        className="flex items-center gap-2 rounded-md px-2.5 py-1.5 font-ui text-xs font-semibold text-ink hover:bg-mor/45"
+                      >
+                        <Building2 size={13} />
+                        <span>Client Profile</span>
+                      </Link>
+                      <Link
+                        to="/client/settings"
+                        onClick={() => setProfileOpen(false)}
+                        className="flex items-center gap-2 rounded-md px-2.5 py-1.5 font-ui text-xs font-semibold text-ink hover:bg-mor/45"
+                      >
+                        <Settings size={13} />
+                        <span>Account Settings</span>
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() => void handleLogout()}
+                        className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left font-ui text-xs font-semibold text-ink hover:bg-haldi"
+                      >
+                        <LogOut size={13} />
+                        <span>Sign Out</span>
+                      </button>
+                      {logoutError && (
+                        <p
+                          role="alert"
+                          className="rounded border border-ink bg-[#FFD9C2] px-2 py-1 font-ui text-[11px] font-bold text-ink"
+                        >
+                          {logoutError}
+                        </p>
+                      )}
+                      <Link
+                        to="/"
+                        onClick={() => setProfileOpen(false)}
+                        className="block rounded-md px-2.5 py-1.5 font-ui text-xs font-semibold text-ink/80 hover:bg-cream-2"
+                      >
+                        Exit to Marketing Website
+                      </Link>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </header>
+
+        <main className="mx-auto w-full max-w-[1400px] flex-1 px-4 py-6 sm:px-6 lg:px-8">
+          <div className="mb-6 flex flex-col gap-4 border-b-[1.5px] border-ink/15 pb-5 sm:flex-row sm:items-end sm:justify-between">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2 mb-1.5">
+                <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-ink/65">
+                  {pathname}
+                </span>
+              </div>
+              <h1 className="font-display text-3xl sm:text-4xl uppercase leading-none tracking-tight text-ink">
+                {pageTitle}
+              </h1>
+              <p className="mt-1.5 max-w-[720px] font-ui text-sm font-medium text-ink/80">
+                {pageDescription}
+              </p>
+            </div>
+            {primaryAction && (
+              <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+                {primaryAction}
+              </div>
+            )}
+          </div>
+
+          {children}
+        </main>
+      </div>
+
+      {helpOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="client-help-modal-title"
+        >
+          <div className="relative w-full max-w-lg rounded-lg border-2 border-ink bg-cream p-6 shadow-card">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <span className="inline-flex items-center gap-1.5 rounded-[6px] border-[1.5px] border-ink bg-mor px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-ink">
+                  <ShieldCheck size={12} /> CLIENT WORKSPACE
+                </span>
+                <h2
+                  id="client-help-modal-title"
+                  className="mt-2 font-display text-2xl uppercase text-ink"
+                >
+                  HIRING ON BRIEFREADY
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHelpOpen(false)}
+                aria-label="Close help modal"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border-[1.5px] border-ink bg-cream-2 hover:bg-haldi"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="mt-4 space-y-3 font-ui text-sm text-ink/85">
+              <p className="rounded-md border-[1.5px] border-ink bg-cream-2 p-3 font-semibold text-ink">
+                Publish clear project requirements, browse opt-in freelancers, review proposals, and manage accepted projects in one place.
+              </p>
+              <p className="text-xs text-ink/80">
+                Only freelancers who opt in to sharing their profile appear in the Freelancer Marketplace, and private conversations are strictly scoped to applications on your opportunities.
+              </p>
+            </div>
+            <div className="mt-5 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setHelpOpen(false)}
+                className="br-btn br-btn-haldi px-5 py-2.5"
+              >
+                Got It
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
