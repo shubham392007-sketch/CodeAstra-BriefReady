@@ -10,6 +10,7 @@ import {
   MessageCircle,
   Send,
   UserRound,
+  X,
 } from "lucide-react";
 import { AppShell } from "@/components/app/AppShell";
 import { Field, StatusPill } from "@/pages/app/MarketplacePage";
@@ -20,6 +21,7 @@ import {
   fetchSessionUser,
   getMarketplaceListing,
   setMarketplaceListingStatus,
+  updateMarketplaceListing,
   updateMarketplaceApplication,
 } from "@/lib/api";
 
@@ -38,6 +40,7 @@ export const MarketplaceListingPage: React.FC = () => {
   const [changes, setChanges] = useState("");
   const [saving, setSaving] = useState(false);
   const [busyApplication, setBusyApplication] = useState("");
+  const [editing, setEditing] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true); setError("");
@@ -95,7 +98,7 @@ export const MarketplaceListingPage: React.FC = () => {
               <div className="mt-6"><p className="font-mono text-[10px] font-bold uppercase tracking-widest text-ink/55">Project requirements</p><div className="mt-2 whitespace-pre-wrap font-ui text-sm leading-7 text-ink/85">{listing.description}</div></div>
               <div className="mt-6"><p className="font-mono text-[10px] font-bold uppercase tracking-widest text-ink/55">Skills &amp; experience</p><div className="mt-2 flex flex-wrap gap-2">{listing.skills.map((skill) => <span key={skill} className="rounded-full border-[1.5px] border-ink bg-cream px-3 py-1.5 font-mono text-[10px] font-bold uppercase">{skill}</span>)}</div></div>
               {listing.attachments.length > 0 && <div className="mt-6"><p className="font-mono text-[10px] font-bold uppercase tracking-widest text-ink/55">Project files</p><div className="mt-2 flex flex-wrap gap-2">{listing.attachments.map((file) => <button key={file.id} type="button" onClick={() => void downloadMarketplaceAttachment(file.id, file.name).catch((err) => setError(err.message))} className="inline-flex max-w-full items-center gap-2 rounded-md border-[1.5px] border-ink bg-white px-3 py-2 font-ui text-xs font-semibold hover:bg-haldi"><FileText size={14} className="shrink-0" /><span className="truncate">{file.name}</span><Download size={13} /></button>)}</div></div>}
-              {isOwner && <button type="button" disabled={saving} onClick={() => void toggleListing()} className="br-btn mt-7 bg-white px-4 py-2.5">{listing.status === "open" ? "Close listing" : "Reopen listing"}</button>}
+              {isOwner && <div className="mt-7 flex flex-wrap gap-2"><button type="button" onClick={() => setEditing(true)} className="br-btn br-btn-mor px-4 py-2.5">Edit project details</button><button type="button" disabled={saving} onClick={() => void toggleListing()} className="br-btn bg-white px-4 py-2.5">{listing.status === "open" ? "Close listing" : "Reopen listing"}</button></div>}
             </section>
 
             {isOwner ? (
@@ -126,8 +129,23 @@ export const MarketplaceListingPage: React.FC = () => {
           {error && <p role="alert" className="fixed bottom-4 right-4 z-50 max-w-sm rounded-lg border-2 border-ink bg-tint-conflicting px-4 py-3 font-ui text-sm shadow-card">{error}</p>}
         </div>
       ) : null}
+      {editing && listing && <EditListingModal listing={listing} onClose={() => setEditing(false)} onSaved={(next) => { setListing(next); setEditing(false); }} />}
     </AppShell>
   );
+};
+
+const EditListingModal: React.FC<{ listing: MarketplaceListing; onClose: () => void; onSaved: (listing: MarketplaceListing) => void }> = ({ listing, onClose, onSaved }) => {
+  const [form, setForm] = useState({ title: listing.title, summary: listing.summary, description: listing.description, skills: listing.skills.join(", "), projectType: listing.projectType, budget: listing.budget, timeline: listing.timeline, location: listing.location ?? "" });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const set = (key: keyof typeof form, value: string) => setForm((old) => ({ ...old, [key]: value }));
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault(); setBusy(true); setError("");
+    try { const next = await updateMarketplaceListing(listing.id, { ...form, skills: form.skills.split(",").map((item) => item.trim()).filter(Boolean) }); onSaved(next); }
+    catch (err) { setError(err instanceof Error ? err.message : "Could not save the listing."); }
+    finally { setBusy(false); }
+  };
+  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/55 p-3 sm:p-6" role="dialog" aria-modal="true" aria-labelledby="edit-marketplace-title"><form onSubmit={submit} className="relative max-h-[94vh] w-full max-w-2xl overflow-y-auto rounded-xl border-2 border-ink bg-cream p-5 shadow-card sm:p-7"><button type="button" onClick={onClose} aria-label="Close" className="absolute right-4 top-4 rounded-full border-2 border-ink bg-cream-2 p-1.5"><X size={15} /></button><p className="font-mono text-[10px] font-bold uppercase tracking-widest text-ink/55">Client controls</p><h2 id="edit-marketplace-title" className="mt-1 font-display text-3xl uppercase">Edit project details</h2><div className="mt-5 grid gap-3 sm:grid-cols-2"><Field label="Project title"><input required maxLength={120} value={form.title} onChange={(e) => set("title", e.target.value)} /></Field><Field label="Project type"><select value={form.projectType} onChange={(e) => set("projectType", e.target.value)}>{["Software development", "Design & creative", "Writing & content", "Marketing", "Data & AI", "Business & operations", "Other"].map((item) => <option key={item}>{item}</option>)}</select></Field><Field label="Budget"><input required value={form.budget} onChange={(e) => set("budget", e.target.value)} /></Field><Field label="Timeline"><input required value={form.timeline} onChange={(e) => set("timeline", e.target.value)} /></Field><Field label="Location (optional)"><input value={form.location} onChange={(e) => set("location", e.target.value)} /></Field><Field label="Skills · comma separated"><input value={form.skills} onChange={(e) => set("skills", e.target.value)} /></Field><div className="sm:col-span-2"><Field label="Short summary"><input required maxLength={260} value={form.summary} onChange={(e) => set("summary", e.target.value)} /></Field></div><div className="sm:col-span-2"><Field label="Project requirements"><textarea required rows={6} maxLength={12000} value={form.description} onChange={(e) => set("description", e.target.value)} /></Field></div></div>{error && <p role="alert" className="mt-3 rounded-md border border-ink bg-tint-conflicting p-2 font-ui text-xs font-semibold">{error}</p>}<div className="mt-5 flex justify-end gap-2"><button type="button" onClick={onClose} className="br-btn bg-white px-4 py-2.5">Cancel</button><button disabled={busy} className="br-btn br-btn-haldi px-5 py-2.5">{busy ? "Saving…" : "Save changes"}</button></div></form></div>;
 };
 
 const ApplicantCard: React.FC<{ application: ApplicationWithProfile; busy: boolean; onUpdate: (status: MarketplaceApplication["status"]) => void }> = ({ application, busy, onUpdate }) => {
@@ -136,9 +154,13 @@ const ApplicantCard: React.FC<{ application: ApplicationWithProfile; busy: boole
     <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="font-display text-xl uppercase">{profile.displayName}</h3><div className="mt-1"><StatusPill status={application.status} /></div></div><Link to={`/app/marketplace/chat/${application.id}`} className="br-btn br-btn-haldi px-3 py-2"><MessageCircle size={14} />Message</Link></div>
     <p className="mt-3 whitespace-pre-wrap font-ui text-sm leading-relaxed text-ink/75">{application.proposal}</p>
     {application.proposedChanges && <p className="mt-3 rounded-md border border-ink/20 bg-cream p-3 font-ui text-xs"><strong>Suggested changes: </strong>{application.proposedChanges}</p>}
-    <div className="mt-4 rounded-lg border border-ink/20 bg-cream p-3"><p className="font-mono text-[9px] font-bold uppercase tracking-widest text-ink/55">Professional profile</p>{profile.bio && <p className="mt-2 whitespace-pre-wrap font-ui text-xs leading-relaxed">{profile.bio}</p>}
+    <div className="mt-4 rounded-lg border border-ink/20 bg-cream p-3"><p className="font-mono text-[9px] font-bold uppercase tracking-widest text-ink/55">Professional profile</p>{profile.allowClientViewProfile ? <>
+      {profile.headline && <p className="mt-2 font-ui text-sm font-bold">{profile.headline}</p>}
+      <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 font-ui text-xs text-ink/70">{profile.role && <span><strong>Role:</strong> {profile.role}</span>}{profile.experience && <span><strong>Experience:</strong> {profile.experience}</span>}{profile.availability && <span><strong>Availability:</strong> {profile.availability}</span>}{profile.location && <span><strong>Location:</strong> {profile.location}</span>}</div>
+      {profile.bio && <p className="mt-2 whitespace-pre-wrap font-ui text-xs leading-relaxed">{profile.bio}</p>}
       <div className="mt-2 flex flex-wrap gap-1.5">{profile.skills.map((skill) => <span key={skill} className="rounded-full border border-ink/35 bg-white px-2 py-1 font-mono text-[9px] font-bold uppercase">{skill}</span>)}</div>
-      <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2">{profile.githubUrl && <a href={profile.githubUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-ui text-xs font-semibold underline"><ExternalLink size={12} />GitHub</a>}{profile.portfolioLinks.map((link) => <a key={link.url} href={link.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-ui text-xs font-semibold underline"><ExternalLink size={12} />{link.label}</a>)}</div>
+      <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2">{profile.linkedinUrl && <a href={profile.linkedinUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-ui text-xs font-semibold underline"><ExternalLink size={12} />LinkedIn</a>}{profile.instagramUrl && <a href={profile.instagramUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-ui text-xs font-semibold underline"><ExternalLink size={12} />Instagram</a>}{profile.githubUrl && <a href={profile.githubUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-ui text-xs font-semibold underline"><ExternalLink size={12} />GitHub</a>}{profile.portfolioLinks.map((link) => <a key={link.url} href={link.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-ui text-xs font-semibold underline"><ExternalLink size={12} />{link.label}</a>)}</div>
+    </> : <p className="mt-2 font-ui text-xs leading-relaxed text-ink/65">This applicant has not enabled profile sharing. Their proposal and any separately shared BriefReady projects are shown here.</p>}
       {profile.showBriefReadyProjects && profile.briefReadyProjects.length > 0 && <div className="mt-3 border-t border-ink/15 pt-3"><p className="font-mono text-[9px] font-bold uppercase tracking-widest text-ink/55">Shared BriefReady work</p><ul className="mt-2 space-y-2">{profile.briefReadyProjects.map((project) => <li key={project.id}><p className="font-ui text-xs font-bold">{project.name}{project.category ? ` · ${project.category}` : ""}</p>{project.description && <p className="mt-0.5 line-clamp-2 font-ui text-[11px] text-ink/65">{project.description}</p>}</li>)}</ul></div>}
     </div>
     {application.status !== "accepted" && application.status !== "declined" && <div className="mt-4 flex flex-wrap gap-2"><button disabled={busy} type="button" onClick={() => onUpdate("changes_requested")} className="br-btn bg-white px-3 py-2 text-[10px]">Request changes</button><button disabled={busy} type="button" onClick={() => onUpdate("accepted")} className="br-btn br-btn-neem px-3 py-2 text-[10px]">Accept</button><button disabled={busy} type="button" onClick={() => onUpdate("declined")} className="br-btn bg-tint-conflicting px-3 py-2 text-[10px]">Decline</button></div>}

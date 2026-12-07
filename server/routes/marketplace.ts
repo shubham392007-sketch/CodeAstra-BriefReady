@@ -5,6 +5,15 @@ import { Router, type Request, type Response, type NextFunction } from "express"
 import multer from "multer";
 import { requireUser } from "../auth.js";
 import { getDb, STORAGE_DIR } from "../db.js";
+import { hydrateMarketplaceFromCloud, hydrateUserFromCloud, isCloudSyncEnabled, syncMarketplaceToCloud } from "../cloudSync.js";
+import {
+  BUCKET_ORIGINALS,
+  buildOriginalObjectPath,
+  createPrivateSignedUrl,
+  deletePrivateStorageObjects,
+  isSupabaseConfigured,
+  uploadPrivateStorageObject,
+} from "../supabase.js";
 
 export const marketplaceRouter = Router();
 const uploadDir = path.resolve(path.dirname(STORAGE_DIR), "marketplace");
@@ -24,10 +33,21 @@ const routeId = (req: Request): string => {
   return typeof value === "string" ? value : "";
 };
 
-marketplaceRouter.use(requireUser, (req, res, next) => {
+marketplaceRouter.use(requireUser, async (req, res, next) => {
   if (req.user?.isGuest) {
     res.status(401).json({ error: "Sign in to use the Marketplace." });
     return;
+  }
+  await Promise.all([
+    hydrateMarketplaceFromCloud(),
+    hydrateUserFromCloud(req.user!.id),
+  ]).catch(() => undefined);
+  if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
+    res.once("finish", () => {
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        void syncMarketplaceToCloud();
+      }
+    });
   }
   next();
 });
@@ -65,11 +85,19 @@ function profileFor(userId: string) {
     .get(userId) as
     | {
         user_id: string;
+        headline: string;
+        role: string;
+        experience: string;
+        availability: string;
+        location: string;
         bio: string;
         skills_json: string;
         github_url: string;
+        linkedin_url: string;
+        instagram_url: string;
         portfolio_links_json: string;
         show_briefready_projects: number;
+        allow_client_view_profile: number;
         updated_at: string;
       }
     | undefined;
@@ -78,11 +106,19 @@ function profileFor(userId: string) {
     .get(userId) as { display_name: string } | undefined;
   const profile = row ?? {
     user_id: userId,
+    headline: "",
+    role: "",
+    experience: "",
+    availability: "",
+    location: "",
     bio: "",
     skills_json: "[]",
     github_url: "",
+    linkedin_url: "",
+    instagram_url: "",
     portfolio_links_json: "[]",
     show_briefready_projects: 0,
+    allow_client_view_profile: 0,
     updated_at: "",
   };
   const projects = profile.show_briefready_projects
@@ -100,15 +136,42 @@ function profileFor(userId: string) {
   return {
     userId,
     displayName: user?.display_name ?? "BriefReady member",
+    headline: profile.headline,
+    role: profile.role,
+    experience: profile.experience,
+    availability: profile.availability,
+    location: profile.location,
     bio: profile.bio,
     skills: parseJson<string[]>(profile.skills_json, []),
     githubUrl: profile.github_url,
+    linkedinUrl: profile.linkedin_url,
+    instagramUrl: profile.instagram_url,
     portfolioLinks: parseJson<Array<{ label: string; url: string }>>(
       profile.portfolio_links_json,
       []
     ),
+    allowClientViewProfile: Boolean(profile.allow_client_view_profile),
     showBriefReadyProjects: Boolean(profile.show_briefready_projects),
     briefReadyProjects: projects,
+  };
+}
+
+function profileForClient(userId: string) {
+  const profile = profileFor(userId);
+  if (profile.allowClientViewProfile) return profile;
+  return {
+    ...profile,
+    headline: "",
+    role: "",
+    experience: "",
+    availability: "",
+    location: "",
+    bio: "",
+    skills: [],
+    githubUrl: "",
+    linkedinUrl: "",
+    instagramUrl: "",
+    portfolioLinks: [],
   };
 }
 
@@ -268,32 +331,68 @@ marketplaceRouter.get("/mine", (req: Request, res: Response) => {
   });
 });
 
-marketplaceRouter.post("/listings", upload.array("attachments", 5), (req: Request, res: Response) => {
+marketplaceRouter.post("/listings", upload.array("attachments", 5), async (req: Request, res: Response) => {
   const { title, summary, description, project_type, budget, timeline, location } = req.body ?? {};
   const skills = jsonArray(req.body?.skills);
+  const files = (req.files ?? []) as Express.Multer.File[];
+  const cleanupUploads = () => files.forEach((file) => fs.rmSync(file.path, { force: true }));
   if (![title, summary, description, project_type, budget, timeline].every((value) => typeof value === "string" && value.trim())) {
+    cleanupUploads();
     res.status(400).json({ error: "Complete the title, summary, project brief, project type, budget, and timeline." });
     return;
   }
   if (title.trim().length > 120 || summary.trim().length > 260 || description.trim().length > 12000) {
+    cleanupUploads();
     res.status(400).json({ error: "Some project details are longer than allowed." });
     return;
   }
   const db = getDb();
   const id = `mkt_${crypto.randomUUID()}`;
   const now = new Date().toISOString();
+  if (files.length > 0 && isCloudSyncEnabled() && !isSupabaseConfigured()) {
+    cleanupUploads();
+    res.status(503).json({ error: "Configure Supabase Storage to share project attachments across app servers." });
+    return;
+  }
+  const preparedFiles: Array<{ file: Express.Multer.File; id: string; objectPath: string | null }> = [];
+  try {
+    for (const file of files) {
+      const attachmentId = `att_${crypto.randomUUID()}`;
+      const objectPath = isSupabaseConfigured()
+        ? buildOriginalObjectPath(req.user!.id, id, attachmentId, file.originalname)
+        : null;
+      if (objectPath) {
+        await uploadPrivateStorageObject({
+          accessToken: req.user!.accessToken,
+          bucket: BUCKET_ORIGINALS,
+          objectPath,
+          buffer: fs.readFileSync(file.path),
+          contentType: file.mimetype || "application/octet-stream",
+        });
+      }
+      preparedFiles.push({ file, id: attachmentId, objectPath });
+    }
+  } catch (err) {
+    const uploaded = preparedFiles.map((item) => item.objectPath).filter((value): value is string => Boolean(value));
+    if (uploaded.length) {
+      await deletePrivateStorageObjects({ accessToken: req.user!.accessToken, bucket: BUCKET_ORIGINALS, paths: uploaded }).catch(() => undefined);
+    }
+    cleanupUploads();
+    res.status(503).json({ error: err instanceof Error ? err.message : "Could not store project attachments." });
+    return;
+  }
   db.prepare(
     `INSERT INTO marketplace_listings
       (id, owner_id, title, summary, description, skills_json, project_type, budget, timeline, location, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(id, req.user!.id, title.trim(), summary.trim(), description.trim(), JSON.stringify(skills), project_type.trim(), budget.trim(), timeline.trim(), typeof location === "string" ? location.trim().slice(0, 120) || null : null, now, now);
-  const files = (req.files ?? []) as Express.Multer.File[];
   const insertFile = db.prepare(
-    `INSERT INTO marketplace_attachments (id, listing_id, original_name, stored_name, mime_type, file_size, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO marketplace_attachments (id, listing_id, original_name, stored_name, mime_type, file_size, storage_bucket, storage_object_path, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
-  for (const file of files) {
-    insertFile.run(`att_${crypto.randomUUID()}`, id, path.basename(file.originalname), file.filename, file.mimetype, file.size, now);
+  for (const item of preparedFiles) {
+    const { file } = item;
+    insertFile.run(item.id, id, path.basename(file.originalname), file.filename, file.mimetype, file.size, item.objectPath ? BUCKET_ORIGINALS : null, item.objectPath, now);
   }
   res.status(201).json({ listing: serializeListing(listingById(id)!) });
 });
@@ -322,7 +421,7 @@ marketplaceRouter.get("/listings/:id", (req: Request, res: Response) => {
         )
         .all(row.id) as Parameters<typeof serializeApplication>[0][]).map((app) => ({
         ...serializeApplication(app),
-        profile: profileFor(app.applicant_id),
+        profile: profileForClient(app.applicant_id),
       }))
     : [];
   res.json({
@@ -343,25 +442,40 @@ marketplaceRouter.patch("/listings/:id", (req: Request, res: Response) => {
     res.status(403).json({ error: "Only the listing owner can manage it." });
     return;
   }
-  const { status } = req.body ?? {};
-  if (status !== "open" && status !== "closed") {
-    res.status(400).json({ error: "Choose open or closed." });
-    return;
+  const body = req.body ?? {};
+  if (body.status !== undefined) {
+    if (body.status !== "open" && body.status !== "closed") {
+      res.status(400).json({ error: "Choose open or closed." });
+      return;
+    }
+    getDb()
+      .prepare("UPDATE marketplace_listings SET status = ?, updated_at = ? WHERE id = ?")
+      .run(body.status, new Date().toISOString(), row.id);
+  } else {
+    const { title, summary, description, projectType, budget, timeline, location } = body;
+    if (![title, summary, description, projectType, budget, timeline].every((value) => typeof value === "string" && value.trim())) {
+      res.status(400).json({ error: "Complete all required project details before saving." });
+      return;
+    }
+    if (title.trim().length > 120 || summary.trim().length > 260 || description.trim().length > 12000) {
+      res.status(400).json({ error: "Some project details are longer than allowed." });
+      return;
+    }
+    getDb()
+      .prepare(`UPDATE marketplace_listings SET title = ?, summary = ?, description = ?, skills_json = ?, project_type = ?, budget = ?, timeline = ?, location = ?, updated_at = ? WHERE id = ?`)
+      .run(title.trim(), summary.trim(), description.trim(), JSON.stringify(jsonArray(body.skills)), projectType.trim(), budget.trim(), timeline.trim(), typeof location === "string" ? location.trim().slice(0, 120) || null : null, new Date().toISOString(), row.id);
   }
-  getDb()
-    .prepare("UPDATE marketplace_listings SET status = ?, updated_at = ? WHERE id = ?")
-    .run(status, new Date().toISOString(), row.id);
   res.json({ listing: serializeListing(listingById(row.id)!) });
 });
 
-marketplaceRouter.get("/attachments/:id", (req: Request, res: Response) => {
+marketplaceRouter.get("/attachments/:id", async (req: Request, res: Response) => {
   const item = getDb()
     .prepare(
       `SELECT a.*, l.status, l.owner_id FROM marketplace_attachments a
        JOIN marketplace_listings l ON l.id = a.listing_id WHERE a.id = ?`
     )
     .get(routeId(req)) as
-    | { stored_name: string; original_name: string; listing_id: string; owner_id: string; status: string }
+    | { stored_name: string; original_name: string; listing_id: string; owner_id: string; status: string; storage_bucket: string | null; storage_object_path: string | null }
     | undefined;
   if (!item) {
     res.status(404).json({ error: "Attachment not found." });
@@ -374,6 +488,19 @@ marketplaceRouter.get("/attachments/:id", (req: Request, res: Response) => {
     res.status(404).json({ error: "Attachment not found." });
     return;
   }
+  if (item.storage_bucket && item.storage_object_path) {
+    try {
+      const url = await createPrivateSignedUrl({
+        accessToken: req.user!.accessToken,
+        bucket: item.storage_bucket,
+        objectPath: item.storage_object_path,
+      });
+      res.redirect(302, url);
+    } catch {
+      res.status(503).json({ error: "Could not retrieve this project attachment." });
+    }
+    return;
+  }
   res.download(path.join(uploadDir, item.stored_name), item.original_name);
 });
 
@@ -382,7 +509,19 @@ marketplaceRouter.get("/profile", (req: Request, res: Response) => {
 });
 
 marketplaceRouter.put("/profile", (req: Request, res: Response) => {
-  const { bio, githubUrl, showBriefReadyProjects } = req.body ?? {};
+  const {
+    headline,
+    role,
+    experience,
+    availability,
+    location,
+    bio,
+    githubUrl,
+    linkedinUrl,
+    instagramUrl,
+    showBriefReadyProjects,
+    allowClientViewProfile,
+  } = req.body ?? {};
   const safeUrl = (value: unknown) => {
     if (typeof value !== "string" || !value.trim()) return "";
     try {
@@ -401,18 +540,32 @@ marketplaceRouter.put("/profile", (req: Request, res: Response) => {
     .filter((item: { url: string }) => item.url);
   const db = getDb();
   db.prepare(
-    `INSERT INTO marketplace_profiles (user_id, bio, skills_json, github_url, portfolio_links_json, show_briefready_projects, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(user_id) DO UPDATE SET bio=excluded.bio, skills_json=excluded.skills_json,
-       github_url=excluded.github_url, portfolio_links_json=excluded.portfolio_links_json,
-       show_briefready_projects=excluded.show_briefready_projects, updated_at=excluded.updated_at`
+    `INSERT INTO marketplace_profiles
+       (user_id, headline, role, experience, availability, location, bio, skills_json, github_url, linkedin_url,
+        instagram_url, portfolio_links_json, show_briefready_projects, allow_client_view_profile, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET headline=excluded.headline, role=excluded.role,
+       experience=excluded.experience, availability=excluded.availability, location=excluded.location,
+       bio=excluded.bio, skills_json=excluded.skills_json, github_url=excluded.github_url,
+       linkedin_url=excluded.linkedin_url, instagram_url=excluded.instagram_url,
+       portfolio_links_json=excluded.portfolio_links_json,
+       show_briefready_projects=excluded.show_briefready_projects,
+       allow_client_view_profile=excluded.allow_client_view_profile, updated_at=excluded.updated_at`
   ).run(
     req.user!.id,
+    typeof headline === "string" ? headline.trim().slice(0, 120) : "",
+    typeof role === "string" ? role.trim().slice(0, 100) : "",
+    typeof experience === "string" ? experience.trim().slice(0, 100) : "",
+    typeof availability === "string" ? availability.trim().slice(0, 120) : "",
+    typeof location === "string" ? location.trim().slice(0, 120) : "",
     typeof bio === "string" ? bio.trim().slice(0, 1200) : "",
     JSON.stringify(jsonArray(req.body?.skills)),
     safeUrl(githubUrl),
+    safeUrl(linkedinUrl),
+    safeUrl(instagramUrl),
     JSON.stringify(portfolioLinks),
     showBriefReadyProjects ? 1 : 0,
+    allowClientViewProfile ? 1 : 0,
     new Date().toISOString()
   );
   res.json({ profile: profileFor(req.user!.id) });
@@ -498,7 +651,9 @@ marketplaceRouter.get("/applications/:id", (req: Request, res: Response) => {
   res.json({
     application: serializeApplication({ ...app, display_name: user.display_name }),
     listing: serializeListing(listing),
-    profile: profileFor(app.applicant_id),
+    profile: app.applicant_id === req.user!.id
+      ? profileFor(app.applicant_id)
+      : profileForClient(app.applicant_id),
     viewerIsApplicant: app.applicant_id === req.user!.id,
   });
 });

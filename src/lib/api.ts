@@ -56,10 +56,18 @@ export interface MarketplaceApplication {
 export interface MarketplaceProfile {
   userId: string;
   displayName: string;
+  headline: string;
+  role: string;
+  experience: string;
+  availability: string;
+  location: string;
   bio: string;
   skills: string[];
   githubUrl: string;
+  linkedinUrl: string;
+  instagramUrl: string;
   portfolioLinks: Array<{ label: string; url: string }>;
+  allowClientViewProfile: boolean;
   showBriefReadyProjects: boolean;
   briefReadyProjects: Array<{ id: string; name: string; category: string | null; description: string | null }>;
 }
@@ -855,6 +863,23 @@ export async function setMarketplaceListingStatus(id: string, status: "open" | "
   const data = await apiJson<{ listing: MarketplaceListing }>(`/api/marketplace/listings/${encodeURIComponent(id)}`, {
     method: "PATCH",
     body: JSON.stringify({ status }),
+  });
+  return data.listing;
+}
+
+export async function updateMarketplaceListing(id: string, payload: {
+  title: string;
+  summary: string;
+  description: string;
+  skills: string[];
+  projectType: string;
+  budget: string;
+  timeline: string;
+  location: string;
+}): Promise<MarketplaceListing> {
+  const data = await apiJson<{ listing: MarketplaceListing }>(`/api/marketplace/listings/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
   });
   return data.listing;
 }
