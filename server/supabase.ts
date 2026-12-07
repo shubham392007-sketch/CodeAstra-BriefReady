@@ -140,14 +140,15 @@ export function getSupabaseAdminClient(): SupabaseClient {
 }
 
 export type AuthProviderName = "email" | "google" | "github";
+export type UserRole = "freelancer" | "client";
 
 export interface VerifiedSupabaseUser {
   id: string;
   email: string;
   displayName: string;
   avatarUrl: string | null;
-  role: "freelancer";
-  accountType: "freelancer";
+  role: UserRole;
+  accountType: UserRole;
   authProvider: AuthProviderName;
   onboardingCompleted: boolean;
   accountStatus: "active" | "suspended" | "deleted";
@@ -236,7 +237,7 @@ export async function verifySupabaseAccessToken(
     Date.now() < cached.expiresAtMs &&
     Date.now() < expMs &&
     cached.user.accountStatus === "active" &&
-    cached.user.role === "freelancer"
+    (cached.user.role === "freelancer" || cached.user.role === "client")
   ) {
     return cached.user;
   }
@@ -267,28 +268,34 @@ export async function verifySupabaseAccessToken(
     .eq("id", authUser.id)
     .maybeSingle();
 
-  if (!profileErr && profile) {
-    if (profile.account_status !== "active" || profile.role !== "freelancer") {
-      return null;
-    }
-    if (typeof profile.full_name === "string" && profile.full_name.trim()) {
-      displayName = profile.full_name.trim();
-    }
-    if (typeof profile.avatar_url === "string" && profile.avatar_url.trim()) {
-      avatarUrl = profile.avatar_url.trim();
-    }
-    authProvider = normalizeProvider(profile.auth_provider);
-    onboardingCompleted = Boolean(profile.onboarding_completed);
-    accountStatus = profile.account_status;
+  if (profileErr || !profile) {
+    return null;
   }
+
+  if (
+    profile.account_status !== "active" ||
+    (profile.role !== "freelancer" && profile.role !== "client")
+  ) {
+    return null;
+  }
+  const role: UserRole = profile.role;
+  if (typeof profile.full_name === "string" && profile.full_name.trim()) {
+    displayName = profile.full_name.trim();
+  }
+  if (typeof profile.avatar_url === "string" && profile.avatar_url.trim()) {
+    avatarUrl = profile.avatar_url.trim();
+  }
+  authProvider = normalizeProvider(profile.auth_provider);
+  onboardingCompleted = Boolean(profile.onboarding_completed);
+  accountStatus = profile.account_status;
 
   const verified: VerifiedSupabaseUser = {
     id: authUser.id,
-    email: email || (typeof profile?.email === "string" ? profile.email : ""),
+    email: email || (typeof profile.email === "string" ? profile.email : ""),
     displayName,
     avatarUrl,
-    role: "freelancer",
-    accountType: "freelancer",
+    role,
+    accountType: role,
     authProvider,
     onboardingCompleted,
     accountStatus,

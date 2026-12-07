@@ -20,6 +20,10 @@ import {
   testOllamaConnection,
   testSarvamConnection,
 } from "../providers.js";
+import {
+  deletePrivateStorageObjects,
+  isSupabaseConfigured,
+} from "../supabase.js";
 
 export const projectsRouter = Router();
 projectsRouter.use(requireUser);
@@ -329,15 +333,53 @@ projectsRouter.delete("/:id", async (req: Request, res: Response) => {
 
   const db = getDb();
   const sources = db
-    .prepare("SELECT storage_path FROM source_documents WHERE project_id = ?")
-    .all(project.id) as Array<{ storage_path: string | null }>;
+    .prepare(
+      "SELECT storage_path, storage_bucket, storage_object_path FROM source_documents WHERE project_id = ?"
+    )
+    .all(project.id) as Array<{
+    storage_path: string | null;
+    storage_bucket: string | null;
+    storage_object_path: string | null;
+  }>;
+  const exports = db
+    .prepare(
+      "SELECT file_path, storage_bucket, storage_object_path FROM brief_exports WHERE project_id = ?"
+    )
+    .all(project.id) as Array<{
+    file_path: string | null;
+    storage_bucket: string | null;
+    storage_object_path: string | null;
+  }>;
 
   db.prepare("DELETE FROM projects WHERE id = ?").run(project.id);
   await deleteProjectFromCloud(project.id);
 
+  if (isSupabaseConfigured()) {
+    const byBucket = new Map<string, string[]>();
+    for (const item of [...sources, ...exports]) {
+      if (!item.storage_bucket || !item.storage_object_path) continue;
+      byBucket.set(item.storage_bucket, [
+        ...(byBucket.get(item.storage_bucket) ?? []),
+        item.storage_object_path,
+      ]);
+    }
+    for (const [bucket, paths] of byBucket) {
+      await deletePrivateStorageObjects({
+        accessToken: req.user?.accessToken,
+        bucket,
+        paths,
+      }).catch(() => undefined);
+    }
+  }
+
   for (const s of sources) {
     if (s.storage_path && fs.existsSync(s.storage_path)) {
       fs.unlinkSync(s.storage_path);
+    }
+  }
+  for (const exp of exports) {
+    if (exp.file_path && fs.existsSync(exp.file_path)) {
+      fs.unlinkSync(exp.file_path);
     }
   }
 

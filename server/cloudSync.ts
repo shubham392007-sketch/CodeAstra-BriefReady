@@ -356,7 +356,7 @@ export async function ensureCloudSchema(): Promise<void> {
           );
 
           CREATE TABLE IF NOT EXISTS marketplace_profiles (
-            user_id TEXT PRIMARY KEY,
+            user_id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
             display_name TEXT NOT NULL DEFAULT '',
             headline TEXT NOT NULL DEFAULT '',
             role TEXT NOT NULL DEFAULT '',
@@ -382,10 +382,11 @@ export async function ensureCloudSchema(): Promise<void> {
           ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS linkedin_url TEXT NOT NULL DEFAULT '';
           ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS instagram_url TEXT NOT NULL DEFAULT '';
           ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS allow_client_view_profile INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS account_role TEXT NOT NULL DEFAULT 'freelancer';
 
           CREATE TABLE IF NOT EXISTS marketplace_listings (
             id TEXT PRIMARY KEY,
-            owner_id TEXT NOT NULL,
+            owner_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
             title TEXT NOT NULL,
             summary TEXT NOT NULL,
             description TEXT NOT NULL,
@@ -395,9 +396,27 @@ export async function ensureCloudSchema(): Promise<void> {
             timeline TEXT NOT NULL,
             location TEXT,
             status TEXT NOT NULL DEFAULT 'open',
+            lifecycle_status TEXT NOT NULL DEFAULT 'open',
+            category TEXT NOT NULL DEFAULT '',
+            budget_type TEXT NOT NULL DEFAULT 'fixed',
+            budget_min DOUBLE PRECISION,
+            budget_max DOUBLE PRECISION,
+            currency TEXT NOT NULL DEFAULT 'INR',
+            deadline TEXT,
+            experience_level TEXT NOT NULL DEFAULT '',
+            work_mode TEXT NOT NULL DEFAULT 'remote',
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
           );
+          ALTER TABLE marketplace_listings ADD COLUMN IF NOT EXISTS lifecycle_status TEXT NOT NULL DEFAULT 'open';
+          ALTER TABLE marketplace_listings ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT '';
+          ALTER TABLE marketplace_listings ADD COLUMN IF NOT EXISTS budget_type TEXT NOT NULL DEFAULT 'fixed';
+          ALTER TABLE marketplace_listings ADD COLUMN IF NOT EXISTS budget_min DOUBLE PRECISION;
+          ALTER TABLE marketplace_listings ADD COLUMN IF NOT EXISTS budget_max DOUBLE PRECISION;
+          ALTER TABLE marketplace_listings ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'INR';
+          ALTER TABLE marketplace_listings ADD COLUMN IF NOT EXISTS deadline TEXT;
+          ALTER TABLE marketplace_listings ADD COLUMN IF NOT EXISTS experience_level TEXT NOT NULL DEFAULT '';
+          ALTER TABLE marketplace_listings ADD COLUMN IF NOT EXISTS work_mode TEXT NOT NULL DEFAULT 'remote';
           CREATE INDEX IF NOT EXISTS idx_pg_marketplace_listings_status
             ON marketplace_listings(status, created_at DESC);
 
@@ -418,26 +437,104 @@ export async function ensureCloudSchema(): Promise<void> {
           CREATE TABLE IF NOT EXISTS marketplace_applications (
             id TEXT PRIMARY KEY,
             listing_id TEXT NOT NULL REFERENCES marketplace_listings(id) ON DELETE CASCADE,
-            applicant_id TEXT NOT NULL,
+            applicant_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
             proposal TEXT NOT NULL,
             proposed_changes TEXT NOT NULL DEFAULT '',
             status TEXT NOT NULL DEFAULT 'submitted',
+            is_shortlisted INTEGER NOT NULL DEFAULT 0,
+            shortlisted_at TEXT,
+            client_feedback TEXT NOT NULL DEFAULT '',
+            client_last_read_at TEXT,
+            applicant_last_read_at TEXT,
+            status_history_json TEXT NOT NULL DEFAULT '[]',
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             UNIQUE (listing_id, applicant_id)
           );
+          ALTER TABLE marketplace_applications ADD COLUMN IF NOT EXISTS is_shortlisted INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE marketplace_applications ADD COLUMN IF NOT EXISTS shortlisted_at TEXT;
+          ALTER TABLE marketplace_applications ADD COLUMN IF NOT EXISTS client_feedback TEXT NOT NULL DEFAULT '';
+          ALTER TABLE marketplace_applications ADD COLUMN IF NOT EXISTS client_last_read_at TEXT;
+          ALTER TABLE marketplace_applications ADD COLUMN IF NOT EXISTS applicant_last_read_at TEXT;
+          ALTER TABLE marketplace_applications ADD COLUMN IF NOT EXISTS status_history_json TEXT NOT NULL DEFAULT '[]';
           CREATE INDEX IF NOT EXISTS idx_pg_marketplace_applications_listing
             ON marketplace_applications(listing_id, created_at DESC);
 
           CREATE TABLE IF NOT EXISTS marketplace_messages (
             id TEXT PRIMARY KEY,
             application_id TEXT NOT NULL REFERENCES marketplace_applications(id) ON DELETE CASCADE,
-            sender_id TEXT NOT NULL,
+            sender_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
             body TEXT NOT NULL,
             created_at TEXT NOT NULL
           );
           CREATE INDEX IF NOT EXISTS idx_pg_marketplace_messages_application
             ON marketplace_messages(application_id, created_at ASC);
+
+          CREATE TABLE IF NOT EXISTS client_profiles (
+            user_id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+            full_name TEXT NOT NULL DEFAULT '',
+            organization_name TEXT NOT NULL DEFAULT '',
+            client_type TEXT NOT NULL DEFAULT 'individual',
+            industry TEXT NOT NULL DEFAULT '',
+            location TEXT NOT NULL DEFAULT '',
+            description TEXT NOT NULL DEFAULT '',
+            website TEXT NOT NULL DEFAULT '',
+            contact_preferences_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS client_shortlisted_freelancers (
+            id TEXT PRIMARY KEY,
+            client_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+            freelancer_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+            listing_id TEXT REFERENCES marketplace_listings(id) ON DELETE SET NULL,
+            application_id TEXT REFERENCES marketplace_applications(id) ON DELETE SET NULL,
+            note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            UNIQUE (client_id, freelancer_id)
+          );
+
+          CREATE TABLE IF NOT EXISTS client_projects (
+            id TEXT PRIMARY KEY,
+            client_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+            freelancer_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+            listing_id TEXT REFERENCES marketplace_listings(id) ON DELETE SET NULL,
+            application_id TEXT UNIQUE REFERENCES marketplace_applications(id) ON DELETE SET NULL,
+            title TEXT NOT NULL,
+            summary TEXT NOT NULL DEFAULT '',
+            requirements TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending_start',
+            start_date TEXT,
+            expected_deadline TEXT,
+            budget TEXT NOT NULL DEFAULT '',
+            timeline TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS client_project_activity (
+            id TEXT PRIMARY KEY,
+            client_project_id TEXT NOT NULL REFERENCES client_projects(id) ON DELETE CASCADE,
+            actor_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+            actor_name TEXT NOT NULL DEFAULT '',
+            actor_role TEXT NOT NULL DEFAULT 'client',
+            event_type TEXT NOT NULL,
+            title TEXT NOT NULL,
+            body TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS opportunity_invitations (
+            id TEXT PRIMARY KEY,
+            listing_id TEXT NOT NULL REFERENCES marketplace_listings(id) ON DELETE CASCADE,
+            client_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+            freelancer_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+            message TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'sent',
+            created_at TEXT NOT NULL,
+            UNIQUE (listing_id, freelancer_id)
+          );
         `);
       } finally {
         client.release();
@@ -878,10 +975,45 @@ export async function deleteUserFromCloud(userId: string): Promise<void> {
   await ensureCloudSchema();
   const p = getPool();
   await p.query("DELETE FROM projects WHERE owner_id::text = $1", [userId]);
-  await p.query("DELETE FROM marketplace_messages WHERE sender_id = $1", [userId]);
-  await p.query("DELETE FROM marketplace_applications WHERE applicant_id = $1", [userId]);
-  await p.query("DELETE FROM marketplace_listings WHERE owner_id = $1", [userId]);
-  await p.query("DELETE FROM marketplace_profiles WHERE user_id = $1", [userId]);
+  await p.query("DELETE FROM client_project_activity WHERE actor_id::text = $1", [userId]);
+  await p.query("DELETE FROM client_projects WHERE client_id::text = $1", [userId]);
+  await p.query("UPDATE client_projects SET freelancer_id = NULL WHERE freelancer_id::text = $1", [userId]);
+  await p.query("DELETE FROM opportunity_invitations WHERE client_id::text = $1 OR freelancer_id::text = $1", [userId]);
+  await p.query("DELETE FROM client_shortlisted_freelancers WHERE client_id::text = $1 OR freelancer_id::text = $1", [userId]);
+  await p.query("DELETE FROM client_profiles WHERE user_id::text = $1", [userId]);
+  await p.query("DELETE FROM marketplace_messages WHERE sender_id::text = $1", [userId]);
+  await p.query("DELETE FROM marketplace_applications WHERE applicant_id::text = $1", [userId]);
+  await p.query("DELETE FROM marketplace_listings WHERE owner_id::text = $1", [userId]);
+  await p.query("DELETE FROM marketplace_profiles WHERE user_id::text = $1", [userId]);
+}
+
+export async function deleteMarketplaceRowFromCloud(
+  table: "marketplace_listings" | "marketplace_attachments",
+  id: string
+): Promise<void> {
+  if (!isCloudSyncEnabled()) return;
+  try {
+    await ensureCloudSchema();
+    await getPool().query(`DELETE FROM ${table} WHERE id = $1`, [id]);
+  } catch (err) {
+    console.warn("[BriefReady:CloudSync] Delete marketplace row failed:", err instanceof Error ? err.message : err);
+  }
+}
+
+export async function deleteShortlistFromCloud(
+  clientId: string,
+  freelancerId: string
+): Promise<void> {
+  if (!isCloudSyncEnabled()) return;
+  try {
+    await ensureCloudSchema();
+    await getPool().query(
+      "DELETE FROM client_shortlisted_freelancers WHERE client_id::text = $1 AND freelancer_id::text = $2",
+      [clientId, freelancerId]
+    );
+  } catch (err) {
+    console.warn("[BriefReady:CloudSync] Delete shortlist failed:", err instanceof Error ? err.message : err);
+  }
 }
 
 export async function hydrateUserFromCloud(
@@ -987,11 +1119,11 @@ const MARKETPLACE_SPECS: Array<{ table: string; columns: string[]; conflictKey?:
   {
     table: "marketplace_profiles",
     conflictKey: "user_id",
-    columns: ["user_id", "display_name", "headline", "role", "experience", "availability", "location", "bio", "skills_json", "github_url", "linkedin_url", "instagram_url", "portfolio_links_json", "show_briefready_projects", "allow_client_view_profile", "updated_at"],
+    columns: ["user_id", "display_name", "headline", "role", "experience", "availability", "location", "bio", "skills_json", "github_url", "linkedin_url", "instagram_url", "portfolio_links_json", "show_briefready_projects", "allow_client_view_profile", "account_role", "updated_at"],
   },
   {
     table: "marketplace_listings",
-    columns: ["id", "owner_id", "title", "summary", "description", "skills_json", "project_type", "budget", "timeline", "location", "status", "created_at", "updated_at"],
+    columns: ["id", "owner_id", "title", "summary", "description", "skills_json", "project_type", "budget", "timeline", "location", "status", "lifecycle_status", "category", "budget_type", "budget_min", "budget_max", "currency", "deadline", "experience_level", "work_mode", "created_at", "updated_at"],
   },
   {
     table: "marketplace_attachments",
@@ -999,11 +1131,32 @@ const MARKETPLACE_SPECS: Array<{ table: string; columns: string[]; conflictKey?:
   },
   {
     table: "marketplace_applications",
-    columns: ["id", "listing_id", "applicant_id", "proposal", "proposed_changes", "status", "created_at", "updated_at"],
+    columns: ["id", "listing_id", "applicant_id", "proposal", "proposed_changes", "status", "is_shortlisted", "shortlisted_at", "client_feedback", "client_last_read_at", "applicant_last_read_at", "status_history_json", "created_at", "updated_at"],
   },
   {
     table: "marketplace_messages",
     columns: ["id", "application_id", "sender_id", "body", "created_at"],
+  },
+  {
+    table: "client_profiles",
+    conflictKey: "user_id",
+    columns: ["user_id", "full_name", "organization_name", "client_type", "industry", "location", "description", "website", "contact_preferences_json", "created_at", "updated_at"],
+  },
+  {
+    table: "client_shortlisted_freelancers",
+    columns: ["id", "client_id", "freelancer_id", "listing_id", "application_id", "note", "created_at"],
+  },
+  {
+    table: "client_projects",
+    columns: ["id", "client_id", "freelancer_id", "listing_id", "application_id", "title", "summary", "requirements", "status", "start_date", "expected_deadline", "budget", "timeline", "created_at", "updated_at"],
+  },
+  {
+    table: "client_project_activity",
+    columns: ["id", "client_project_id", "actor_id", "actor_name", "actor_role", "event_type", "title", "body", "created_at"],
+  },
+  {
+    table: "opportunity_invitations",
+    columns: ["id", "listing_id", "client_id", "freelancer_id", "message", "status", "created_at"],
   },
 ];
 

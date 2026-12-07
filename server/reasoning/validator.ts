@@ -117,8 +117,8 @@ export const VAGUE_TERMS_LEXICON: Array<{
   },
 ];
 
-function norm(s: string): string {
-  return s.toLowerCase().replace(/\s+/g, " ").trim();
+function norm(s: unknown): string {
+  return (typeof s === "string" ? s : "").toLowerCase().replace(/\s+/g, " ").trim();
 }
 
 export interface ValidatedRequirement extends RawRequirementItem {
@@ -292,7 +292,10 @@ export function validateAndGuardAnalysis(
 
   // Deterministic extensible vague-term scan across stored evidenceUnits
   const vagueTerms: VagueTermItem[] = Array.isArray(raw.vague_terms)
-    ? [...raw.vague_terms]
+    ? raw.vague_terms.filter(
+        (v): v is VagueTermItem =>
+          Boolean(v) && typeof v.phrase === "string" && v.phrase.trim().length > 0
+      )
     : [];
   const seenVague = new Set(vagueTerms.map((v) => norm(v.phrase)));
 
@@ -321,7 +324,7 @@ export function validateAndGuardAnalysis(
 
   // Ensure detected conflicts & missing_information also appear as actionable requirements/clarifications
   for (const c of conflicts) {
-    if (!c?.title) continue;
+    if (!c || typeof c.title !== "string" || !c.title.trim()) continue;
     const exists = validatedReqs.some(
       (r) =>
         r.status === "conflicting" &&
@@ -337,8 +340,14 @@ export function validateAndGuardAnalysis(
         category: "Scope Conflict",
         status: "conflicting",
         priority: "high",
-        evidence: (c.statements ?? [])
-          .filter((s) => s.statement && combinedSourceNorm.includes(norm(s.statement)))
+        evidence: (Array.isArray(c.statements) ? c.statements : [])
+          .filter(
+            (s) =>
+              Boolean(s) &&
+              typeof s.statement === "string" &&
+              s.statement.trim().length > 0 &&
+              combinedSourceNorm.includes(norm(s.statement))
+          )
           .map((s) => ({
             evidence_id: s.evidence_id || input.evidenceUnits[0]?.id || "",
             source_id: s.source_id || input.sources[0]?.id || "",
@@ -346,7 +355,7 @@ export function validateAndGuardAnalysis(
             location: {},
           })),
         ambiguity: c.explanation || null,
-        conflicts: c.statements ?? [],
+        conflicts: Array.isArray(c.statements) ? c.statements : [],
         clarification_needed: true,
         clarification_question:
           c.suggested_resolution ||
@@ -358,7 +367,7 @@ export function validateAndGuardAnalysis(
   }
 
   for (const m of missingInfo) {
-    if (!m?.field) continue;
+    if (!m || typeof m.field !== "string" || !m.field.trim()) continue;
     const exists = validatedReqs.some(
       (r) =>
         r.status === "missing" &&

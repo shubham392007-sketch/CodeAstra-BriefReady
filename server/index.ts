@@ -2,11 +2,12 @@ import express, { type Request, type Response } from "express";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { requireUser } from "./auth.js";
-import { deleteUserFromCloud, ensureCloudSchema } from "./cloudSync.js";
+import { requireFreelancer, requireUser } from "./auth.js";
+import { deleteUserFromCloud, ensureCloudSchema, syncMarketplaceToCloud } from "./cloudSync.js";
 import { getDb, STORAGE_DIR } from "./db.js";
 import { analysisRouter, globalHistoryRouter } from "./routes/analysis.js";
 import { briefsRouter } from "./routes/briefs.js";
+import { clientRouter } from "./routes/client.js";
 import { marketplaceRouter } from "./routes/marketplace.js";
 import { projectsRouter } from "./routes/projects.js";
 import { ragRouter } from "./routes/rag.js";
@@ -105,7 +106,7 @@ export function createApp() {
     res.json({ ok: true, service: "briefready-api" });
   });
 
-  // Verified Supabase freelancer identity endpoint (never issues guest accounts)
+  // Verified Supabase identity endpoint (never issues guest accounts)
   app.get("/api/auth/me", requireUser, (req: Request, res: Response) => {
     const user = req.user!;
     res.json({
@@ -123,6 +124,78 @@ export function createApp() {
       },
     });
   });
+
+  // Safe post-OAuth initial role completion strictly for brand-new Google/GitHub client signups
+  app.post(
+    "/api/auth/complete-oauth-role",
+    requireUser,
+    async (req: Request, res: Response) => {
+      const user = req.user!;
+      const intendedRole = req.body?.intendedRole;
+      if (intendedRole !== "client") {
+        res.json({ applied: false, role: user.role });
+        return;
+      }
+      if (
+        user.role !== "freelancer" ||
+        user.onboardingCompleted ||
+        (user.authProvider !== "google" && user.authProvider !== "github")
+      ) {
+        res.json({ applied: false, role: user.role });
+        return;
+      }
+
+      const db = getDb();
+      const hasExistingActivity = Boolean(
+        db.prepare("SELECT 1 FROM projects WHERE owner_id = ? LIMIT 1").get(user.id) ||
+          db.prepare("SELECT 1 FROM marketplace_listings WHERE owner_id = ? LIMIT 1").get(user.id) ||
+          db.prepare("SELECT 1 FROM marketplace_applications WHERE applicant_id = ? LIMIT 1").get(user.id) ||
+          db.prepare("SELECT 1 FROM client_profiles WHERE user_id = ? LIMIT 1").get(user.id)
+      );
+      if (hasExistingActivity) {
+        res.json({ applied: false, role: user.role });
+        return;
+      }
+
+      const admin = getSupabaseAdminClient();
+      const { data: authData, error: authErr } = await admin.auth.admin.getUserById(user.id);
+      if (authErr || !authData?.user?.created_at) {
+        res.json({ applied: false, role: user.role });
+        return;
+      }
+      const ageMs = Date.now() - new Date(authData.user.created_at).getTime();
+      if (!Number.isFinite(ageMs) || ageMs > 5 * 60 * 1000) {
+        res.json({ applied: false, role: user.role });
+        return;
+      }
+
+      const { error: updErr } = await admin
+        .from("profiles")
+        .update({ role: "client" })
+        .eq("id", user.id)
+        .eq("role", "freelancer");
+      if (updErr) {
+        res.status(500).json({ error: "Could not complete client role setup." });
+        return;
+      }
+
+      const now = new Date().toISOString();
+      db.prepare(
+        `INSERT INTO client_profiles (user_id, full_name, created_at, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_id) DO NOTHING`
+      ).run(user.id, user.displayName, now, now);
+      db.prepare(
+        `INSERT INTO marketplace_profiles (user_id, display_name, account_role, updated_at)
+         VALUES (?, ?, 'client', ?)
+         ON CONFLICT(user_id) DO UPDATE SET account_role = 'client'`
+      ).run(user.id, user.displayName, now);
+      await syncMarketplaceToCloud().catch(() => undefined);
+
+      clearVerifiedTokenCacheForUser(user.id);
+      res.json({ applied: true, role: "client" });
+    }
+  );
 
   // Controlled freelancer account deletion (Storage objects -> local files -> SQLite -> Supabase Auth)
   app.delete(
@@ -227,6 +300,22 @@ export function createApp() {
 
       db.exec("BEGIN");
       try {
+        db.prepare("DELETE FROM client_project_activity WHERE actor_id = ?").run(
+          user.id
+        );
+        db.prepare("DELETE FROM client_projects WHERE client_id = ?").run(
+          user.id
+        );
+        db.prepare(
+          "UPDATE client_projects SET freelancer_id = NULL WHERE freelancer_id = ?"
+        ).run(user.id);
+        db.prepare(
+          "DELETE FROM opportunity_invitations WHERE client_id = ? OR freelancer_id = ?"
+        ).run(user.id, user.id);
+        db.prepare(
+          "DELETE FROM client_shortlisted_freelancers WHERE client_id = ? OR freelancer_id = ?"
+        ).run(user.id, user.id);
+        db.prepare("DELETE FROM client_profiles WHERE user_id = ?").run(user.id);
         db.prepare("DELETE FROM marketplace_messages WHERE sender_id = ?").run(
           user.id
         );
@@ -277,13 +366,14 @@ export function createApp() {
     }
   );
 
-  app.use("/api/projects", projectsRouter);
+  app.use("/api/projects", requireUser, requireFreelancer, projectsRouter);
+  app.use("/api/client", clientRouter);
   app.use("/api/marketplace", marketplaceRouter);
-  app.use("/api/projects/:id/sources", sourcesRouter);
-  app.use("/api/projects/:id/rag", ragRouter);
-  app.use("/api/projects/:id/analysis", analysisRouter);
-  app.use("/api/projects/:id/brief", briefsRouter);
-  app.use("/api/analysis/history", globalHistoryRouter);
+  app.use("/api/projects/:id/sources", requireUser, requireFreelancer, sourcesRouter);
+  app.use("/api/projects/:id/rag", requireUser, requireFreelancer, ragRouter);
+  app.use("/api/projects/:id/analysis", requireUser, requireFreelancer, analysisRouter);
+  app.use("/api/projects/:id/brief", requireUser, requireFreelancer, briefsRouter);
+  app.use("/api/analysis/history", requireUser, requireFreelancer, globalHistoryRouter);
 
   // Global safe error handler (never leaks stack traces or secrets)
   app.use(

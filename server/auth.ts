@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from "express";
 import {
   type AuthProviderName,
+  type UserRole,
   isSupabaseConfigured,
   verifySupabaseAccessToken,
 } from "./supabase.js";
@@ -10,8 +11,8 @@ export interface AuthenticatedUser {
   email: string;
   displayName: string;
   avatarUrl: string | null;
-  role: "freelancer";
-  accountType: "freelancer";
+  role: UserRole;
+  accountType: UserRole;
   authProvider: AuthProviderName;
   onboardingCompleted: boolean;
   accountStatus: "active" | "suspended" | "deleted";
@@ -83,7 +84,7 @@ export async function requireUser(
     if (!user) {
       res.status(401).json({
         error:
-          "Authentication required. Please sign in to your BriefReady freelancer account.",
+          "Authentication required. Please sign in to your BriefReady account.",
       });
       return;
     }
@@ -93,3 +94,23 @@ export async function requireUser(
     res.status(401).json({ error: "Invalid or expired authentication token." });
   }
 }
+
+export function requireRole(...allowedRoles: UserRole[]) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const user = req.user;
+    if (!user) {
+      res.status(401).json({ error: "Authentication required." });
+      return;
+    }
+    if (!allowedRoles.includes(user.role)) {
+      res.status(403).json({
+        error: `Forbidden: this endpoint requires a ${allowedRoles.join(" or ")} account.`,
+      });
+      return;
+    }
+    next();
+  };
+}
+
+export const requireClient = requireRole("client");
+export const requireFreelancer = requireRole("freelancer");
