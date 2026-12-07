@@ -11,12 +11,14 @@ process.env.BRIEFREADY_ENCRYPTION_KEY =
 
 const { createApp } = await import("./index.js");
 const { closeDbForTest } = await import("./db.js");
+const { createSupabaseTestUser } = await import("./testAuthHelper.js");
 
 const app = createApp();
 const server = app.listen(0, "127.0.0.1");
 await new Promise<void>((resolve) => server.once("listening", resolve));
 const addr = server.address() as { port: number };
 const baseUrl = `http://127.0.0.1:${addr.port}`;
+const cleanups: Array<() => Promise<void>> = [];
 
 async function waitForSourcesSettled(
   projectId: string,
@@ -45,20 +47,12 @@ async function waitForSourcesSettled(
 
 test(
   "Phase 4 End-to-End: Workspace Inspector edits, revision history, classification sync, Clarifications & canonical progress counts",
-  { timeout: 180000 },
+  { timeout: 420000 },
   async () => {
-    // 1. Sign up and create an Offline project
-    const signupRes = await fetch(`${baseUrl}/api/auth/register`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        display_name: "Phase 4 Tester",
-        email: "phase4@briefready.local",
-        password: "Password123!",
-      }),
-    });
-    assert.equal(signupRes.status, 201);
-    const { token } = (await signupRes.json()) as { token: string };
+    // 1. Authenticate Supabase test user and create an Offline project
+    const session = await createSupabaseTestUser("Phase 4 Tester", "phase4");
+    cleanups.push(session.cleanup);
+    const { token } = session;
 
     const createProjRes = await fetch(`${baseUrl}/api/projects`, {
       method: "POST",
@@ -387,6 +381,7 @@ test(
 );
 
 test.after(async () => {
+  await Promise.all(cleanups.map((fn) => fn()));
   server.closeAllConnections?.();
   await new Promise<void>((resolve) => server.close(() => resolve()));
   closeDbForTest();

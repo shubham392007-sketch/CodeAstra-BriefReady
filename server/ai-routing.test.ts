@@ -12,12 +12,15 @@ process.env.BRIEFREADY_ENCRYPTION_KEY =
 
 const { createApp } = await import("./index.js");
 const { closeDbForTest } = await import("./db.js");
+const { createSupabaseTestUser } = await import("./testAuthHelper.js");
 
 const app = createApp();
 const server = app.listen(0, "127.0.0.1");
 await new Promise<void>((resolve) => server.once("listening", resolve));
 const addr = server.address() as { port: number };
 const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+const cleanups: Array<() => Promise<void>> = [];
 
 async function waitForSourcesSettled(
   projectId: string,
@@ -53,17 +56,9 @@ test(
       "SARVAM_API_KEY must be set in .env for live Online Mode test"
     );
 
-    const regRes = await fetch(`${baseUrl}/api/auth/register`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        display_name: "Router Tester",
-        email: "router@briefready.local",
-        password: "Password123!",
-      }),
-    });
-    assert.equal(regRes.status, 201);
-    const { token } = (await regRes.json()) as { token: string };
+    const session = await createSupabaseTestUser("Router Tester", "router");
+    cleanups.push(session.cleanup);
+    const { token } = session;
 
     // TEST A: Create Online project WITHOUT supplying any API key from frontend
     const pOnlineRes = await fetch(`${baseUrl}/api/projects`, {
@@ -211,6 +206,7 @@ test(
 );
 
 test.after(async () => {
+  await Promise.all(cleanups.map((fn) => fn()));
   server.closeAllConnections?.();
   await new Promise<void>((resolve) => server.close(() => resolve()));
   closeDbForTest();

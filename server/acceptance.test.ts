@@ -11,6 +11,7 @@ process.env.BRIEFREADY_ENCRYPTION_KEY =
 
 const { createApp } = await import("./index.js");
 const { closeDbForTest, getDb } = await import("./db.js");
+const { createSupabaseTestUser } = await import("./testAuthHelper.js");
 
 const app = createApp();
 const server = app.listen(0, "127.0.0.1");
@@ -18,15 +19,15 @@ await new Promise<void>((resolve) => server.once("listening", resolve));
 const addr = server.address() as { port: number };
 const baseUrl = `http://127.0.0.1:${addr.port}`;
 
-async function registerAndGetToken(email: string, password: string) {
-  const res = await fetch(`${baseUrl}/api/auth/register`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password, display_name: email.split("@")[0] }),
-  });
-  assert.equal(res.status, 201);
-  const data = (await res.json()) as { token: string; user: { id: string } };
-  return data;
+const cleanups: Array<() => Promise<void>> = [];
+
+async function registerAndGetToken(email: string, _password: string) {
+  const session = await createSupabaseTestUser(
+    email.split("@")[0],
+    email.split("@")[0]
+  );
+  cleanups.push(session.cleanup);
+  return session;
 }
 
 test("Phase 1 Real Project Input & Processing Configuration Acceptance Suite", async () => {
@@ -237,7 +238,8 @@ test("Phase 1 Real Project Input & Processing Configuration Acceptance Suite", a
   assert.equal(crossSources.status, 403);
 });
 
-test.after(() => {
+test.after(async () => {
+  await Promise.all(cleanups.map((fn) => fn()));
   server.close();
   closeDbForTest();
   fs.rmSync(tmpDir, { recursive: true, force: true });

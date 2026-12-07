@@ -21,31 +21,17 @@ const baseUrl = `http://127.0.0.1:${addr.port}`;
 test(
   "Clarification Centre End-to-End: lifecycle statuses, validation, snapshots, response recording, apply-proposal, revisions, progress counts & cross-user isolation",
   async () => {
+    const { createSupabaseTestUser } = await import("./testAuthHelper.js");
+    const cleanups: Array<() => Promise<void>> = [];
     try {
-      // 1. Register User A & User B
-      const regA = await fetch(`${baseUrl}/api/auth/register`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          display_name: "Freelancer A",
-          email: "freelancera@briefready.local",
-          password: "Password123!",
-        }),
-      });
-      assert.equal(regA.status, 201);
-      const { token: tokenA } = (await regA.json()) as { token: string };
+      // 1. Create Supabase test users A & B
+      const userA = await createSupabaseTestUser("Freelancer A", "clar-a");
+      cleanups.push(userA.cleanup);
+      const tokenA = userA.token;
 
-      const regB = await fetch(`${baseUrl}/api/auth/register`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          display_name: "Freelancer B",
-          email: "freelancerb@briefready.local",
-          password: "Password123!",
-        }),
-      });
-      assert.equal(regB.status, 201);
-      const { token: tokenB } = (await regB.json()) as { token: string };
+      const userB = await createSupabaseTestUser("Freelancer B", "clar-b");
+      cleanups.push(userB.cleanup);
+      const tokenB = userB.token;
 
       // 2. Create Project for User A
       const projRes = await fetch(`${baseUrl}/api/projects`, {
@@ -436,6 +422,7 @@ test(
       );
       assert.equal(forbiddenApply.status, 403);
     } finally {
+      await Promise.all(cleanups.map((fn) => fn()));
       server.close();
       closeDbForTest();
       fs.rmSync(tmpDir, { recursive: true, force: true });
