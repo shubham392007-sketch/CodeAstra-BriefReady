@@ -9,7 +9,7 @@ import {
 } from "@/data/mockProjects";
 import {
   createBriefExportApi,
-  getBriefExportDownloadUrl,
+  downloadBriefExportApi,
   getFullBriefApi,
   listProjects,
 } from "@/lib/api";
@@ -81,11 +81,7 @@ export const ExportCentrePage: React.FC = () => {
             : r
         )
       );
-      window.open(
-        getBriefExportDownloadUrl(projectId, rec.id),
-        "_blank",
-        "noopener"
-      );
+      await downloadBriefExportApi(projectId, rec.id, rec.filename);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Export failed.");
     } finally {
@@ -202,11 +198,22 @@ export const ExportCentrePage: React.FC = () => {
                   </p>
                   <div className="flex flex-wrap gap-2">
                     {exports.slice(0, 8).map((exp) => (
-                      <a
+                      <button
                         key={exp.id}
-                        href={getBriefExportDownloadUrl(project.id, exp.id)}
-                        target="_blank"
-                        rel="noopener noreferrer"
+                        type="button"
+                        onClick={() => {
+                          void downloadBriefExportApi(
+                            project.id,
+                            exp.id,
+                            exp.filename
+                          ).catch((err) =>
+                            setError(
+                              err instanceof Error
+                                ? err.message
+                                : "Export download failed."
+                            )
+                          );
+                        }}
                         className="inline-flex items-center gap-1.5 rounded border border-ink bg-cream px-2.5 py-1 font-mono text-[11px] font-bold text-ink hover:bg-haldi"
                       >
                         <Download size={11} />
@@ -214,7 +221,7 @@ export const ExportCentrePage: React.FC = () => {
                         <span className="text-ink/55">
                           ({Math.max(1, Math.round(exp.byte_size / 1024))} KB)
                         </span>
-                      </a>
+                      </button>
                     ))}
                   </div>
                 </div>

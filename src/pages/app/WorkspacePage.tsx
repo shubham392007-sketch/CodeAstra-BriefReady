@@ -25,6 +25,7 @@ import {
   getSourceDetails,
   listProjectSources,
   listProjects,
+  openSourceFileApi,
   pollAnalysisJobApi,
   runProjectAnalysisApi,
   updateRequirementApi,
@@ -638,18 +639,25 @@ export const WorkspacePage: React.FC = () => {
                         {activeSource.processing_status}
                       </span>
                       {activeSource.has_file && (
-                        <a
-                          href={`/api/projects/${encodeURIComponent(
-                            project.id
-                          )}/sources/${encodeURIComponent(
-                            activeSource.id
-                          )}/file`}
-                          target="_blank"
-                          rel="noreferrer"
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void openSourceFileApi(
+                              project.id,
+                              activeSource.id,
+                              activeSource.original_filename || undefined
+                            ).catch((err) =>
+                              setError(
+                                err instanceof Error
+                                  ? err.message
+                                  : "Failed to open source file."
+                              )
+                            );
+                          }}
                           className="font-bold text-ink underline decoration-kesari"
                         >
                           Open Original File →
-                        </a>
+                        </button>
                       )}
                     </div>
 

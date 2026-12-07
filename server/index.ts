@@ -1,10 +1,13 @@
 import express, { type Request, type Response } from "express";
 import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { requireUser } from "./auth.js";
 import { deleteUserFromCloud, ensureCloudSchema } from "./cloudSync.js";
-import { getDb } from "./db.js";
+import { getDb, STORAGE_DIR } from "./db.js";
 import { analysisRouter, globalHistoryRouter } from "./routes/analysis.js";
 import { briefsRouter } from "./routes/briefs.js";
+import { marketplaceRouter } from "./routes/marketplace.js";
 import { projectsRouter } from "./routes/projects.js";
 import { ragRouter } from "./routes/rag.js";
 import { sourcesRouter } from "./routes/sources.js";
@@ -155,6 +158,18 @@ export function createApp() {
         file_path: string | null;
         storage_object_path: string | null;
       }>;
+      const marketplaceObjects = db
+        .prepare(
+          `SELECT a.stored_name, a.storage_bucket, a.storage_object_path
+           FROM marketplace_attachments a
+           JOIN marketplace_listings l ON l.id = a.listing_id
+           WHERE l.owner_id = ?`
+        )
+        .all(user.id) as Array<{
+        stored_name: string;
+        storage_bucket: string | null;
+        storage_object_path: string | null;
+      }>;
 
       if (isSupabaseConfigured()) {
         const origPaths = origObjects
@@ -177,6 +192,21 @@ export function createApp() {
             paths: genPaths,
           }).catch(() => undefined);
         }
+        const marketplaceByBucket = new Map<string, string[]>();
+        for (const item of marketplaceObjects) {
+          if (!item.storage_bucket || !item.storage_object_path) continue;
+          marketplaceByBucket.set(item.storage_bucket, [
+            ...(marketplaceByBucket.get(item.storage_bucket) ?? []),
+            item.storage_object_path,
+          ]);
+        }
+        for (const [bucket, paths] of marketplaceByBucket) {
+          await deletePrivateStorageObjects({
+            useAdmin: true,
+            bucket,
+            paths,
+          }).catch(() => undefined);
+        }
       }
 
       for (const o of origObjects) {
@@ -189,9 +219,26 @@ export function createApp() {
           fs.unlinkSync(g.file_path);
         }
       }
+      const marketplaceUploadDir = path.resolve(path.dirname(STORAGE_DIR), "marketplace");
+      for (const item of marketplaceObjects) {
+        const filePath = path.join(marketplaceUploadDir, item.stored_name);
+        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      }
 
       db.exec("BEGIN");
       try {
+        db.prepare("DELETE FROM marketplace_messages WHERE sender_id = ?").run(
+          user.id
+        );
+        db.prepare(
+          "DELETE FROM marketplace_applications WHERE applicant_id = ?"
+        ).run(user.id);
+        db.prepare("DELETE FROM marketplace_listings WHERE owner_id = ?").run(
+          user.id
+        );
+        db.prepare("DELETE FROM marketplace_profiles WHERE user_id = ?").run(
+          user.id
+        );
         db.prepare("DELETE FROM source_documents WHERE owner_id = ?").run(
           user.id
         );
@@ -231,6 +278,7 @@ export function createApp() {
   );
 
   app.use("/api/projects", projectsRouter);
+  app.use("/api/marketplace", marketplaceRouter);
   app.use("/api/projects/:id/sources", sourcesRouter);
   app.use("/api/projects/:id/rag", ragRouter);
   app.use("/api/projects/:id/analysis", analysisRouter);
@@ -258,7 +306,7 @@ export function createApp() {
 
 const isMain =
   process.argv[1] &&
-  import.meta.url.endsWith(process.argv[1].replace(/\\/g, "/"));
+  import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isMain) {
   const port = Number(process.env.PORT || 4000);

@@ -4,29 +4,17 @@ import { MotionConfig } from "framer-motion";
 import { LandingPage } from "@/pages/LandingPage";
 import { CustomCursorProvider } from "@/components/cursor/CustomCursorProvider";
 import { GlobalDotGrid } from "@/components/effects/GlobalDotGrid";
-import { AuthProvider, useAuth } from "@/context/AuthContext";
+import { AuthProvider } from "@/context/AuthContext";
+import { RequireAuth } from "@/components/auth/RequireAuth";
 
 const AuthPage = lazy(() =>
   import("@/pages/auth/AuthPage").then((m) => ({ default: m.AuthPage }))
 );
-
-const RequireAuth: React.FC<{ children: React.ReactElement }> = ({
-  children,
-}) => {
-  const { user, loading, configured } = useAuth();
-  if (!configured) return children;
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-cream flex items-center justify-center font-mono text-xs font-bold uppercase text-ink">
-        Restoring BriefReady session...
-      </div>
-    );
-  }
-  if (!user) {
-    return <Navigate to="/login" replace />;
-  }
-  return children;
-};
+const AuthCallbackPage = lazy(() =>
+  import("@/pages/auth/AuthCallbackPage").then((m) => ({
+    default: m.AuthCallbackPage,
+  }))
+);
 
 const AboutPage = lazy(() =>
   import("@/pages/company/AboutPage").then((m) => ({ default: m.AboutPage }))
@@ -160,6 +148,18 @@ const TeamMembersPage = lazy(() =>
     default: m.TeamMembersPage,
   }))
 );
+const MarketplacePage = lazy(() =>
+  import("@/pages/app/MarketplacePage").then((m) => ({ default: m.MarketplacePage }))
+);
+const MarketplaceListingPage = lazy(() =>
+  import("@/pages/app/MarketplaceListingPage").then((m) => ({ default: m.MarketplaceListingPage }))
+);
+const MarketplaceProfilePage = lazy(() =>
+  import("@/pages/app/MarketplaceProfilePage").then((m) => ({ default: m.MarketplaceProfilePage }))
+);
+const MarketplaceChatPage = lazy(() =>
+  import("@/pages/app/MarketplaceChatPage").then((m) => ({ default: m.MarketplaceChatPage }))
+);
 
 const RouteFallback: React.FC = () => (
   <div className="flex min-h-screen items-center justify-center bg-cream font-display text-2xl uppercase text-ink">
@@ -204,6 +204,7 @@ export const App: React.FC = () => {
             {/* Freelancer Authentication */}
             <Route path="/login" element={<AuthPage mode="login" />} />
             <Route path="/signup" element={<AuthPage mode="signup" />} />
+            <Route path="/auth/callback" element={<AuthCallbackPage />} />
             <Route path="/forgot-password" element={<AuthPage mode="forgot" />} />
             <Route path="/reset-password" element={<AuthPage mode="reset" />} />
             <Route path="/verify-email" element={<AuthPage mode="verify" />} />
@@ -231,6 +232,10 @@ export const App: React.FC = () => {
               element={<RequireAuth><DocumentVersionHistoryPage /></RequireAuth>}
             />
             <Route path="/app/team" element={<RequireAuth><TeamMembersPage /></RequireAuth>} />
+            <Route path="/app/marketplace" element={<RequireAuth><MarketplacePage /></RequireAuth>} />
+            <Route path="/app/marketplace/profile" element={<RequireAuth><MarketplaceProfilePage /></RequireAuth>} />
+            <Route path="/app/marketplace/chat/:id" element={<RequireAuth><MarketplaceChatPage /></RequireAuth>} />
+            <Route path="/app/marketplace/:id" element={<RequireAuth><MarketplaceListingPage /></RequireAuth>} />
 
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

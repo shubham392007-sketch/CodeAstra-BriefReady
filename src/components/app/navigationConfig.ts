@@ -1,6 +1,7 @@
 import type React from "react";
 import {
   Download,
+  BriefcaseBusiness,
   FileEdit,
   FileSpreadsheet,
   FileText,
@@ -30,6 +31,7 @@ export type AppSectionId =
   | "exports"
   | "versions"
   | "team"
+  | "marketplace"
   | "settings";
 
 export interface NavItemConfig {
@@ -150,6 +152,12 @@ export const APP_NAVIGATION_CONFIG: NavGroupConfig[] = [
   {
     heading: "WORKSPACE",
     items: [
+      {
+        id: "marketplace",
+        label: "Marketplace",
+        icon: BriefcaseBusiness,
+        buildPath: () => "/app/marketplace",
+      },
       {
         id: "team",
         label: "Collaboration & Members",

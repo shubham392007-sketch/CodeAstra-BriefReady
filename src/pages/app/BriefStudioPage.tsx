@@ -26,8 +26,8 @@ import {
   addChecklistItemApi,
   createBriefExportApi,
   deleteChecklistItemApi,
+  downloadBriefExportApi,
   generateFullBriefApi,
-  getBriefExportDownloadUrl,
   getFullBriefApi,
   getProject,
   regenerateBriefSectionApi,
@@ -241,11 +241,7 @@ export const BriefStudioPage: React.FC = () => {
     setError(null);
     try {
       const rec = await createBriefExportApi(project.id, format);
-      window.open(
-        getBriefExportDownloadUrl(project.id, rec.id),
-        "_blank",
-        "noopener"
-      );
+      await downloadBriefExportApi(project.id, rec.id, rec.filename);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Export failed.");
     } finally {

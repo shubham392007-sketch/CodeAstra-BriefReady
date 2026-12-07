@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { motion, useMotionValue, useReducedMotion, useSpring } from "framer-motion";
 import {
   ArrowRight,
@@ -33,6 +33,10 @@ import {
   toSafeAuthErrorMessage,
   validateAuthForm,
 } from "@/lib/authFormValidation";
+import {
+  POST_AUTH_NEXT_STORAGE_KEY,
+  sanitizeReturnToPath,
+} from "@/lib/routeGuardHelpers";
 import {
   resendSignupVerificationEmail,
   sendPasswordRecoveryEmail,
@@ -86,9 +90,15 @@ const GitHubIcon: React.FC = () => (
 );
 
 export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
+  const location = useLocation();
   const navigate = useNavigate();
   const { isAuthenticated, loading: authLoading, authError } = useAuth();
   const shouldReduce = useReducedMotion();
+
+  const postAuthDestination = useMemo(() => {
+    const params = new URLSearchParams(location.search);
+    return sanitizeReturnToPath(params.get("next"), "/app/dashboard");
+  }, [location.search]);
 
   const pointerX = useMotionValue(0);
   const pointerY = useMotionValue(0);
@@ -147,9 +157,9 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
       isAuthenticated &&
       (mode === "login" || mode === "signup")
     ) {
-      navigate("/app/dashboard", { replace: true });
+      navigate(postAuthDestination, { replace: true });
     }
-  }, [authLoading, isAuthenticated, mode, navigate]);
+  }, [authLoading, isAuthenticated, mode, navigate, postAuthDestination]);
 
   const passwordStrength = useMemo(
     () => evaluatePasswordStrength(password),
@@ -183,6 +193,14 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
     setActiveAction(provider);
 
     try {
+      try {
+        window.sessionStorage.setItem(
+          POST_AUTH_NEXT_STORAGE_KEY,
+          postAuthDestination
+        );
+      } catch {
+        // ignore storage errors
+      }
       const result =
         provider === "google"
           ? await signInWithGoogleOAuth()
@@ -236,7 +254,7 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
         }
 
         if (data.session) {
-          navigate("/app/dashboard", { replace: true });
+          navigate(postAuthDestination, { replace: true });
           return;
         }
         setPendingVerifyEmail(email.trim());
@@ -245,7 +263,7 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
         );
       } else if (mode === "login") {
         await signInWithEmailPassword({ email, password });
-        navigate("/app/dashboard", { replace: true });
+        navigate(postAuthDestination, { replace: true });
       } else if (mode === "forgot") {
         await sendPasswordRecoveryEmail(email);
         setNotice(

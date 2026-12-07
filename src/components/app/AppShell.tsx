@@ -1,13 +1,14 @@
 import React, { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
-  ChevronDown,
   ChevronRight,
+  Ellipsis,
   HelpCircle,
   LogIn,
   LogOut,
   Menu,
   ShieldCheck,
+  Sparkles,
   X,
 } from "lucide-react";
 import { AppSidebar } from "@/components/app/AppSidebar";
@@ -240,6 +241,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               <button
                 type="button"
                 onClick={() => setProfileOpen((v) => !v)}
+                aria-label="Open profile options"
                 aria-expanded={profileOpen}
                 aria-haspopup="menu"
                 className="inline-flex items-center gap-2 rounded-full border-[1.5px] border-ink bg-cream-2 pl-1 pr-2.5 py-1 hover:bg-haldi transition-colors"
@@ -250,7 +252,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 <span className="hidden lg:inline font-ui text-xs font-bold text-ink">
                   {effectiveDisplayName || "Workspace"}
                 </span>
-                <ChevronDown size={13} className="text-ink/70" />
+                <Ellipsis size={18} className="text-ink/70" />
               </button>
 
               {profileOpen && (
@@ -272,6 +274,16 @@ export const AppShell: React.FC<AppShellProps> = ({
                       </p>
                     </div>
                     <div className="mt-2 space-y-1">
+                      {Boolean(authUser || user) && (
+                        <Link
+                          to="/app/marketplace/profile"
+                          onClick={() => setProfileOpen(false)}
+                          className="flex items-center gap-2 rounded-md px-2.5 py-1.5 font-ui text-xs font-semibold text-ink hover:bg-haldi"
+                        >
+                          <Sparkles size={13} />
+                          <span>Enhance profile</span>
+                        </Link>
+                      )}
                       <button
                         type="button"
                         onClick={() => {

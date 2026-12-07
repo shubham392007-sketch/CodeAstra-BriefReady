@@ -12,6 +12,7 @@ import {
 import {
   deleteProjectSource,
   getSourceDetails,
+  openSourceFileApi,
   retryProjectSource,
 } from "@/lib/api";
 import type { SourceDetailsResponse, SourceDocument } from "@/data/appTypes";
@@ -301,16 +302,25 @@ export const SourceListPanel: React.FC<SourceListPanelProps> = ({
               </div>
 
               {selectedSource.has_file && (
-                <a
-                  href={`/api/projects/${encodeURIComponent(
-                    projectId
-                  )}/sources/${encodeURIComponent(selectedSource.id)}/file`}
-                  target="_blank"
-                  rel="noreferrer"
+                <button
+                  type="button"
+                  onClick={() => {
+                    void openSourceFileApi(
+                      projectId,
+                      selectedSource.id,
+                      selectedSource.original_filename || undefined
+                    ).catch((err) =>
+                      setError(
+                        err instanceof Error
+                          ? err.message
+                          : "Failed to open source file."
+                      )
+                    );
+                  }}
                   className="br-btn br-btn-haldi px-3 py-1.5 text-[11px]"
                 >
                   Open Original File
-                </a>
+                </button>
               )}
             </div>
 

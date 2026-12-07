@@ -4,6 +4,8 @@ import { getDb } from "./db.js";
 
 let pool: pg.Pool | null = null;
 let schemaReadyPromise: Promise<void> | null = null;
+let marketplaceHydratedAt = 0;
+let marketplaceHydration: Promise<void> | null = null;
 const hydratedUsers = new Map<string, number>();
 const inflightHydrations = new Map<string, Promise<void>>();
 const inflightProjectSyncs = new Map<string, Promise<void>>();
@@ -352,6 +354,90 @@ export async function ensureCloudSchema(): Promise<void> {
             byte_size INTEGER NOT NULL,
             created_at TEXT NOT NULL
           );
+
+          CREATE TABLE IF NOT EXISTS marketplace_profiles (
+            user_id TEXT PRIMARY KEY,
+            display_name TEXT NOT NULL DEFAULT '',
+            headline TEXT NOT NULL DEFAULT '',
+            role TEXT NOT NULL DEFAULT '',
+            experience TEXT NOT NULL DEFAULT '',
+            availability TEXT NOT NULL DEFAULT '',
+            location TEXT NOT NULL DEFAULT '',
+            bio TEXT NOT NULL DEFAULT '',
+            skills_json TEXT NOT NULL DEFAULT '[]',
+            github_url TEXT NOT NULL DEFAULT '',
+            linkedin_url TEXT NOT NULL DEFAULT '',
+            instagram_url TEXT NOT NULL DEFAULT '',
+            portfolio_links_json TEXT NOT NULL DEFAULT '[]',
+            show_briefready_projects INTEGER NOT NULL DEFAULT 0,
+            allow_client_view_profile INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL
+          );
+          ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS display_name TEXT NOT NULL DEFAULT '';
+          ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS headline TEXT NOT NULL DEFAULT '';
+          ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT '';
+          ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS experience TEXT NOT NULL DEFAULT '';
+          ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS availability TEXT NOT NULL DEFAULT '';
+          ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS location TEXT NOT NULL DEFAULT '';
+          ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS linkedin_url TEXT NOT NULL DEFAULT '';
+          ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS instagram_url TEXT NOT NULL DEFAULT '';
+          ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS allow_client_view_profile INTEGER NOT NULL DEFAULT 0;
+
+          CREATE TABLE IF NOT EXISTS marketplace_listings (
+            id TEXT PRIMARY KEY,
+            owner_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            description TEXT NOT NULL,
+            skills_json TEXT NOT NULL DEFAULT '[]',
+            project_type TEXT NOT NULL,
+            budget TEXT NOT NULL,
+            timeline TEXT NOT NULL,
+            location TEXT,
+            status TEXT NOT NULL DEFAULT 'open',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_pg_marketplace_listings_status
+            ON marketplace_listings(status, created_at DESC);
+
+          CREATE TABLE IF NOT EXISTS marketplace_attachments (
+            id TEXT PRIMARY KEY,
+            listing_id TEXT NOT NULL REFERENCES marketplace_listings(id) ON DELETE CASCADE,
+            original_name TEXT NOT NULL,
+            stored_name TEXT NOT NULL,
+            mime_type TEXT NOT NULL,
+            file_size INTEGER NOT NULL DEFAULT 0,
+            storage_bucket TEXT,
+            storage_object_path TEXT,
+            created_at TEXT NOT NULL
+          );
+          ALTER TABLE marketplace_attachments ADD COLUMN IF NOT EXISTS storage_bucket TEXT;
+          ALTER TABLE marketplace_attachments ADD COLUMN IF NOT EXISTS storage_object_path TEXT;
+
+          CREATE TABLE IF NOT EXISTS marketplace_applications (
+            id TEXT PRIMARY KEY,
+            listing_id TEXT NOT NULL REFERENCES marketplace_listings(id) ON DELETE CASCADE,
+            applicant_id TEXT NOT NULL,
+            proposal TEXT NOT NULL,
+            proposed_changes TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'submitted',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (listing_id, applicant_id)
+          );
+          CREATE INDEX IF NOT EXISTS idx_pg_marketplace_applications_listing
+            ON marketplace_applications(listing_id, created_at DESC);
+
+          CREATE TABLE IF NOT EXISTS marketplace_messages (
+            id TEXT PRIMARY KEY,
+            application_id TEXT NOT NULL REFERENCES marketplace_applications(id) ON DELETE CASCADE,
+            sender_id TEXT NOT NULL,
+            body TEXT NOT NULL,
+            created_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_pg_marketplace_messages_application
+            ON marketplace_messages(application_id, created_at ASC);
         `);
       } finally {
         client.release();
@@ -368,11 +454,15 @@ async function upsertPgRows(
   client: pg.PoolClient,
   table: string,
   columns: string[],
-  rows: Array<Record<string, unknown>>
+  rows: Array<Record<string, unknown>>,
+  conflictKey = "id"
 ): Promise<void> {
   if (rows.length === 0) return;
-  const updateCols = columns.filter((c) => c !== "id");
+  const updateCols = columns.filter((c) => c !== conflictKey);
   const updateSet = updateCols.map((c) => `${c} = EXCLUDED.${c}`).join(", ");
+  const updateGuard = columns.includes("updated_at")
+    ? ` WHERE EXCLUDED.updated_at > ${table}.updated_at`
+    : "";
 
   for (const row of rows) {
     const placeholders = columns.map((_, idx) => `$${idx + 1}`).join(", ");
@@ -382,7 +472,7 @@ async function upsertPgRows(
     await client.query(
       `INSERT INTO ${table} (${columns.join(", ")})
        VALUES (${placeholders})
-       ON CONFLICT (id) DO UPDATE SET ${updateSet}`,
+       ON CONFLICT (${conflictKey}) DO UPDATE SET ${updateSet}${updateGuard}`,
       values
     );
   }
@@ -786,9 +876,12 @@ export async function deleteUserFromCloud(userId: string): Promise<void> {
   hydratedUsers.delete(userId);
   if (!isCloudSyncEnabled()) return;
   await ensureCloudSchema();
-  await getPool().query("DELETE FROM projects WHERE owner_id::text = $1", [
-    userId,
-  ]);
+  const p = getPool();
+  await p.query("DELETE FROM projects WHERE owner_id::text = $1", [userId]);
+  await p.query("DELETE FROM marketplace_messages WHERE sender_id = $1", [userId]);
+  await p.query("DELETE FROM marketplace_applications WHERE applicant_id = $1", [userId]);
+  await p.query("DELETE FROM marketplace_listings WHERE owner_id = $1", [userId]);
+  await p.query("DELETE FROM marketplace_profiles WHERE user_id = $1", [userId]);
 }
 
 export async function hydrateUserFromCloud(
@@ -888,4 +981,101 @@ export async function hydrateUserFromCloud(
 
   inflightHydrations.set(userId, task);
   return task;
+}
+
+const MARKETPLACE_SPECS: Array<{ table: string; columns: string[]; conflictKey?: string }> = [
+  {
+    table: "marketplace_profiles",
+    conflictKey: "user_id",
+    columns: ["user_id", "display_name", "headline", "role", "experience", "availability", "location", "bio", "skills_json", "github_url", "linkedin_url", "instagram_url", "portfolio_links_json", "show_briefready_projects", "allow_client_view_profile", "updated_at"],
+  },
+  {
+    table: "marketplace_listings",
+    columns: ["id", "owner_id", "title", "summary", "description", "skills_json", "project_type", "budget", "timeline", "location", "status", "created_at", "updated_at"],
+  },
+  {
+    table: "marketplace_attachments",
+    columns: ["id", "listing_id", "original_name", "stored_name", "mime_type", "file_size", "storage_bucket", "storage_object_path", "created_at"],
+  },
+  {
+    table: "marketplace_applications",
+    columns: ["id", "listing_id", "applicant_id", "proposal", "proposed_changes", "status", "created_at", "updated_at"],
+  },
+  {
+    table: "marketplace_messages",
+    columns: ["id", "application_id", "sender_id", "body", "created_at"],
+  },
+];
+
+/** Mirror the small beta Marketplace dataset through the app's shared Postgres connection. */
+export async function syncMarketplaceToCloud(): Promise<void> {
+  if (!isCloudSyncEnabled()) return;
+  try {
+    await ensureCloudSchema();
+    const db = getDb();
+    const rowsByTable = new Map<string, Array<Record<string, unknown>>>();
+    for (const spec of MARKETPLACE_SPECS) {
+      rowsByTable.set(
+        spec.table,
+        db.prepare(`SELECT * FROM ${spec.table}`).all() as Array<Record<string, unknown>>
+      );
+    }
+    const client = await connectWithFallback();
+    try {
+      await client.query("BEGIN");
+      for (const spec of MARKETPLACE_SPECS) {
+        await upsertPgRows(client, spec.table, spec.columns, rowsByTable.get(spec.table) ?? [], spec.conflictKey);
+      }
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    console.warn("[BriefReady:CloudSync] Marketplace sync failed:", err instanceof Error ? err.message : err);
+  }
+}
+
+/** Pull shared Marketplace rows into the local SQLite cache used by the existing API. */
+export async function hydrateMarketplaceFromCloud(force = false): Promise<void> {
+  if (!isCloudSyncEnabled()) return;
+  if (!force && Date.now() - marketplaceHydratedAt < 5_000) return;
+  if (marketplaceHydration) return marketplaceHydration;
+
+  marketplaceHydration = (async () => {
+    try {
+      await ensureCloudSchema();
+      const client = await connectWithFallback();
+      let tableResults: Array<{ rows: Array<Record<string, unknown>> }>;
+      try {
+        tableResults = await Promise.all(
+          MARKETPLACE_SPECS.map((spec) =>
+            client.query<Record<string, unknown>>(`SELECT * FROM ${spec.table}`)
+          )
+        );
+      } finally {
+        client.release();
+      }
+      const db = getDb();
+      db.exec("BEGIN");
+      try {
+        for (const [index, spec] of MARKETPLACE_SPECS.entries()) {
+          upsertSqliteRows(spec.table, spec.columns, tableResults[index].rows);
+        }
+        db.exec("COMMIT");
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+      marketplaceHydratedAt = Date.now();
+    } catch (err) {
+      console.warn("[BriefReady:CloudSync] Marketplace hydration failed:", err instanceof Error ? err.message : err);
+      throw err;
+    } finally {
+      marketplaceHydration = null;
+    }
+  })();
+  return marketplaceHydration;
 }

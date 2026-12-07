@@ -19,9 +19,105 @@ import type {
   WorkspaceUser,
 } from "@/data/appTypes";
 
+import {
+  ApiError,
+  createAuthenticatedExecutor,
+  mapHttpError,
+} from "@/lib/apiClientCore";
 import { supabase } from "@/lib/supabaseClient";
 
-async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
+export { ApiError };
+
+export interface MarketplaceListing {
+  id: string;
+  ownerId: string;
+  ownerName: string;
+  title: string;
+  summary: string;
+  description: string;
+  skills: string[];
+  projectType: string;
+  budget: string;
+  timeline: string;
+  location: string | null;
+  status: "open" | "closed";
+  createdAt: string;
+  updatedAt: string;
+  applicationCount: number;
+  attachments: Array<{ id: string; name: string; mimeType: string; size: number }>;
+  hasApplied?: boolean;
+}
+
+export interface MarketplaceApplication {
+  id: string;
+  listingId: string;
+  applicantId: string;
+  applicantName?: string;
+  proposal: string;
+  proposedChanges: string;
+  status: "submitted" | "changes_requested" | "accepted" | "declined";
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MarketplaceProfile {
+  userId: string;
+  displayName: string;
+  headline: string;
+  role: string;
+  experience: string;
+  availability: string;
+  location: string;
+  bio: string;
+  skills: string[];
+  githubUrl: string;
+  linkedinUrl: string;
+  instagramUrl: string;
+  portfolioLinks: Array<{ label: string; url: string }>;
+  allowClientViewProfile: boolean;
+  showBriefReadyProjects: boolean;
+  briefReadyProjects: Array<{ id: string; name: string; category: string | null; description: string | null }>;
+}
+
+export interface MarketplaceMessage {
+  id: string;
+  applicationId: string;
+  senderId: string;
+  senderName: string;
+  body: string;
+  createdAt: string;
+}
+
+const executeAuthenticated = createAuthenticatedExecutor({
+  getAccessToken: async () => {
+    if (!supabase) return undefined;
+    const { data } = await supabase.auth.getSession();
+    return data.session?.access_token;
+  },
+  refreshAccessToken: async () => {
+    if (!supabase) return undefined;
+    const { data } = await supabase.auth.refreshSession().catch(() => ({
+      data: { session: null },
+    }));
+    return data.session?.access_token;
+  },
+  onAuthFailure: async () => {
+    if (supabase) {
+      await supabase.auth.signOut().catch(() => undefined);
+    }
+    if (
+      typeof window !== "undefined" &&
+      window.location.pathname.startsWith("/app")
+    ) {
+      window.location.replace("/login");
+    }
+  },
+});
+
+async function authenticatedFetch(
+  url: string,
+  init?: RequestInit
+): Promise<Response> {
   const buildHeaders = (accessToken?: string) => ({
     ...(init?.body instanceof FormData
       ? {}
@@ -30,45 +126,19 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
     ...(init?.headers ?? {}),
   });
 
-  let accessToken: string | undefined;
-  if (supabase) {
-    const { data } = await supabase.auth.getSession();
-    accessToken = data.session?.access_token;
-  }
+  return executeAuthenticated((accessToken) =>
+    fetch(url, {
+      ...init,
+      headers: buildHeaders(accessToken),
+    })
+  );
+}
 
-  let res = await fetch(url, {
-    credentials: "include",
-    ...init,
-    headers: buildHeaders(accessToken),
-  });
-
-  if (res.status === 401 && supabase) {
-    const { data: refreshed } = await supabase.auth.refreshSession().catch(() => ({
-      data: { session: null },
-    }));
-    if (refreshed.session?.access_token) {
-      res = await fetch(url, {
-        credentials: "include",
-        ...init,
-        headers: buildHeaders(refreshed.session.access_token),
-      });
-    }
-    if (res.status === 401) {
-      await supabase.auth.signOut().catch(() => undefined);
-      if (
-        typeof window !== "undefined" &&
-        window.location.pathname.startsWith("/app")
-      ) {
-        window.location.replace("/login");
-      }
-    }
-  }
-
-  const data = await res.json().catch(() => ({}));
+async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await authenticatedFetch(url, init);
+  const data = (await res.json().catch(() => ({}))) as { error?: unknown };
   if (!res.ok) {
-    throw new Error(
-      (data as { error?: string }).error || `Request failed (${res.status})`
-    );
+    throw mapHttpError(res.status, data);
   }
   return data as T;
 }
@@ -175,7 +245,8 @@ function sendUploadXhr(
   projectId: string,
   files: File[],
   accessToken: string | undefined,
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  signal?: AbortSignal
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   return new Promise((resolve, reject) => {
     const formData = new FormData();
@@ -186,9 +257,16 @@ function sendUploadXhr(
       "POST",
       `/api/projects/${encodeURIComponent(projectId)}/sources/upload`
     );
-    xhr.withCredentials = true;
     if (accessToken) {
       xhr.setRequestHeader("Authorization", `Bearer ${accessToken}`);
+    }
+
+    if (signal) {
+      if (signal.aborted) {
+        reject(new ApiError(0, "Upload cancelled.", false));
+        return;
+      }
+      signal.addEventListener("abort", () => xhr.abort(), { once: true });
     }
 
     xhr.upload.onprogress = (evt) => {
@@ -209,7 +287,9 @@ function sendUploadXhr(
       }
     };
 
-    xhr.onerror = () => reject(new Error("Network error during file upload."));
+    xhr.onabort = () => reject(new ApiError(0, "Upload cancelled.", false));
+    xhr.onerror = () =>
+      reject(new ApiError(0, "Network error during file upload.", true));
     xhr.send(formData);
   });
 }
@@ -217,46 +297,18 @@ function sendUploadXhr(
 export async function uploadProjectFiles(
   projectId: string,
   files: File[],
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  signal?: AbortSignal
 ): Promise<SourceDocument[]> {
-  let accessToken: string | undefined;
-  if (supabase) {
-    const { data } = await supabase.auth.getSession();
-    accessToken = data.session?.access_token;
-  }
-
-  let res = await sendUploadXhr(projectId, files, accessToken, onProgress);
-
-  if (res.status === 401 && supabase) {
-    const { data: refreshed } = await supabase.auth
-      .refreshSession()
-      .catch(() => ({ data: { session: null } }));
-    if (refreshed.session?.access_token) {
-      res = await sendUploadXhr(
-        projectId,
-        files,
-        refreshed.session.access_token,
-        onProgress
-      );
-    }
-    if (res.status === 401) {
-      await supabase.auth.signOut().catch(() => undefined);
-      if (
-        typeof window !== "undefined" &&
-        window.location.pathname.startsWith("/app")
-      ) {
-        window.location.replace("/login");
-      }
-    }
-  }
+  const res = await executeAuthenticated((accessToken) =>
+    sendUploadXhr(projectId, files, accessToken, onProgress, signal)
+  );
 
   if (res.status >= 200 && res.status < 300) {
     return (res.body as { sources: SourceDocument[] }).sources;
   }
 
-  throw new Error(
-    (res.body as { error?: string }).error || `Upload failed (${res.status})`
-  );
+  throw mapHttpError(res.status, res.body);
 }
 
 export async function retryProjectSource(
@@ -702,6 +754,53 @@ export function getBriefExportDownloadUrl(
   return `/api/projects/${encodeURIComponent(projectId)}/brief/exports/${encodeURIComponent(exportId)}/download`;
 }
 
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = objectUrl;
+  link.download = filename;
+  link.rel = "noopener noreferrer";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 15_000);
+}
+
+function extractFilenameFromHeader(
+  headerValue: string | null,
+  fallback: string
+): string {
+  if (!headerValue) return fallback;
+  const match = /filename\*?=(?:UTF-8''|")?([^";]+)/i.exec(headerValue);
+  if (!match?.[1]) return fallback;
+  try {
+    return decodeURIComponent(match[1].replace(/"/g, "").trim());
+  } catch {
+    return match[1].replace(/"/g, "").trim();
+  }
+}
+
+export async function downloadBriefExportApi(
+  projectId: string,
+  exportId: string,
+  fallbackFilename = "briefready-export"
+): Promise<void> {
+  const res = await authenticatedFetch(
+    getBriefExportDownloadUrl(projectId, exportId),
+    { method: "GET" }
+  );
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: unknown };
+    throw mapHttpError(res.status, body);
+  }
+  const blob = await res.blob();
+  const filename = extractFilenameFromHeader(
+    res.headers.get("content-disposition"),
+    fallbackFilename
+  );
+  triggerBlobDownload(blob, filename);
+}
+
 export async function getSourceSignedUrlApi(
   projectId: string,
   sourceId: string
@@ -709,6 +808,46 @@ export async function getSourceSignedUrlApi(
   return apiJson(
     `/api/projects/${encodeURIComponent(projectId)}/sources/${encodeURIComponent(sourceId)}/signed-url`
   );
+}
+
+export async function openSourceFileApi(
+  projectId: string,
+  sourceId: string,
+  fallbackFilename = "source-document"
+): Promise<void> {
+  try {
+    const { signed_url } = await getSourceSignedUrlApi(projectId, sourceId);
+    const opened = window.open(signed_url, "_blank", "noopener,noreferrer");
+    if (!opened) {
+      window.location.assign(signed_url);
+    }
+    return;
+  } catch (err) {
+    if (err instanceof ApiError && err.status !== 400 && err.status !== 404) {
+      throw err;
+    }
+  }
+
+  const res = await authenticatedFetch(
+    `/api/projects/${encodeURIComponent(projectId)}/sources/${encodeURIComponent(sourceId)}/file`,
+    { method: "GET" }
+  );
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: unknown };
+    throw mapHttpError(res.status, body);
+  }
+  const blob = await res.blob();
+  const filename = extractFilenameFromHeader(
+    res.headers.get("content-disposition"),
+    fallbackFilename
+  );
+  const objectUrl = URL.createObjectURL(blob);
+  const opened = window.open(objectUrl, "_blank", "noopener,noreferrer");
+  if (!opened) {
+    triggerBlobDownload(blob, filename);
+  } else {
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 30_000);
+  }
 }
 
 export async function deleteFreelancerAccountApi(): Promise<void> {
@@ -719,4 +858,150 @@ export async function deleteFreelancerAccountApi(): Promise<void> {
   if (supabase) {
     await supabase.auth.signOut();
   }
+}
+
+export async function listMarketplaceListings(query = "", type = ""): Promise<MarketplaceListing[]> {
+  const params = new URLSearchParams();
+  if (query.trim()) params.set("q", query.trim());
+  if (type) params.set("type", type);
+  const queryString = params.toString();
+  const suffix = queryString ? `?${queryString}` : "";
+  const data = await apiJson<{ listings: MarketplaceListing[] }>(`/api/marketplace/listings${suffix}`);
+  return data.listings;
+}
+
+export async function getMyMarketplaceActivity(): Promise<{
+  listings: MarketplaceListing[];
+  applications: Array<MarketplaceApplication & { listing: MarketplaceListing }>;
+}> {
+  return apiJson("/api/marketplace/mine");
+}
+
+export async function getMarketplaceListing(id: string): Promise<{
+  listing: MarketplaceListing;
+  isOwner: boolean;
+  application: MarketplaceApplication | null;
+  applications: Array<MarketplaceApplication & { profile: MarketplaceProfile }>;
+}> {
+  return apiJson(`/api/marketplace/listings/${encodeURIComponent(id)}`);
+}
+
+export async function createMarketplaceListing(payload: {
+  title: string;
+  summary: string;
+  description: string;
+  skills: string[];
+  projectType: string;
+  budget: string;
+  timeline: string;
+  location: string;
+  attachments: File[];
+}): Promise<MarketplaceListing> {
+  const form = new FormData();
+  form.set("title", payload.title);
+  form.set("summary", payload.summary);
+  form.set("description", payload.description);
+  form.set("skills", JSON.stringify(payload.skills));
+  form.set("project_type", payload.projectType);
+  form.set("budget", payload.budget);
+  form.set("timeline", payload.timeline);
+  form.set("location", payload.location);
+  payload.attachments.forEach((file) => form.append("attachments", file));
+  const data = await apiJson<{ listing: MarketplaceListing }>("/api/marketplace/listings", { method: "POST", body: form });
+  return data.listing;
+}
+
+export async function setMarketplaceListingStatus(id: string, status: "open" | "closed"): Promise<MarketplaceListing> {
+  const data = await apiJson<{ listing: MarketplaceListing }>(`/api/marketplace/listings/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ status }),
+  });
+  return data.listing;
+}
+
+export async function updateMarketplaceListing(id: string, payload: {
+  title: string;
+  summary: string;
+  description: string;
+  skills: string[];
+  projectType: string;
+  budget: string;
+  timeline: string;
+  location: string;
+}): Promise<MarketplaceListing> {
+  const data = await apiJson<{ listing: MarketplaceListing }>(`/api/marketplace/listings/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+  return data.listing;
+}
+
+export async function getMarketplaceProfile(): Promise<MarketplaceProfile> {
+  const data = await apiJson<{ profile: MarketplaceProfile }>("/api/marketplace/profile");
+  return data.profile;
+}
+
+export async function saveMarketplaceProfile(profile: Partial<MarketplaceProfile>): Promise<MarketplaceProfile> {
+  const data = await apiJson<{ profile: MarketplaceProfile }>("/api/marketplace/profile", {
+    method: "PUT",
+    body: JSON.stringify(profile),
+  });
+  return data.profile;
+}
+
+export async function applyToMarketplaceListing(id: string, payload: { proposal: string; proposedChanges: string }): Promise<MarketplaceApplication> {
+  const data = await apiJson<{ application: MarketplaceApplication }>(`/api/marketplace/listings/${encodeURIComponent(id)}/applications`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return data.application;
+}
+
+export async function updateMarketplaceApplication(id: string, payload: { status?: MarketplaceApplication["status"]; proposal?: string; proposedChanges?: string }): Promise<MarketplaceApplication> {
+  const data = await apiJson<{ application: MarketplaceApplication }>(`/api/marketplace/applications/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+  return data.application;
+}
+
+export async function getMarketplaceApplication(id: string): Promise<{
+  application: MarketplaceApplication;
+  listing: MarketplaceListing;
+  profile: MarketplaceProfile;
+  viewerIsApplicant: boolean;
+}> {
+  return apiJson(`/api/marketplace/applications/${encodeURIComponent(id)}`);
+}
+
+export async function getMarketplaceMessages(id: string): Promise<MarketplaceMessage[]> {
+  const data = await apiJson<{ messages: MarketplaceMessage[] }>(`/api/marketplace/applications/${encodeURIComponent(id)}/messages`);
+  return data.messages;
+}
+
+export async function sendMarketplaceMessage(id: string, body: string): Promise<MarketplaceMessage> {
+  const data = await apiJson<{ message: MarketplaceMessage }>(`/api/marketplace/applications/${encodeURIComponent(id)}/messages`, {
+    method: "POST",
+    body: JSON.stringify({ body }),
+  });
+  return data.message;
+}
+
+export async function downloadMarketplaceAttachment(id: string, name: string): Promise<void> {
+  const headers: Record<string, string> = {};
+  if (supabase) {
+    const { data } = await supabase.auth.getSession();
+    if (data.session?.access_token) headers.Authorization = `Bearer ${data.session.access_token}`;
+  }
+  const response = await fetch(`/api/marketplace/attachments/${encodeURIComponent(id)}`, {
+    credentials: "include",
+    headers,
+  });
+  if (!response.ok) throw new Error("Could not download this attachment.");
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  URL.revokeObjectURL(url);
 }
