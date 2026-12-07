@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { FileText, MessageSquareQuote, Sparkles } from "lucide-react";
+import { ArrowRight, FileText, MessageSquareQuote, Sparkles } from "lucide-react";
 import { AppShell } from "@/components/app/AppShell";
 import { ProjectProviderConfigPanel } from "@/components/app/real/ProjectProviderConfigPanel";
 import { SourceListPanel } from "@/components/app/real/SourceListPanel";
@@ -95,7 +95,8 @@ export const ProjectOverviewPage: React.FC = () => {
             className="br-btn br-btn-haldi px-4 py-2.5"
           >
             <Sparkles size={14} />
-            <span>Open Workspace</span>
+            <span>Next: Requirement Workspace</span>
+            <ArrowRight size={14} />
           </Link>
           <Link
             to={`/app/clarifications/${project.id}`}

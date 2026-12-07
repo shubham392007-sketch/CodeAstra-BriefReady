@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import {
   AlertTriangle,
+  ArrowRight,
   Check,
-  FileText,
   History,
   MessageSquareQuote,
   Plus,
@@ -494,11 +494,19 @@ export const WorkspacePage: React.FC = () => {
             </span>
           </Link>
           <Link
-            to={`/app/brief/${project.id}`}
-            className="br-btn br-btn-ghost px-3.5 py-2.5"
+            to={
+              analysisBundle && (counts?.open_clarifications ?? 0) === 0
+                ? `/app/brief/${project.id}`
+                : `/app/clarifications/${project.id}`
+            }
+            className="br-btn br-btn-dark px-4 py-2.5"
           >
-            <FileText size={14} />
-            <span>Brief Studio</span>
+            <span>
+              {analysisBundle && (counts?.open_clarifications ?? 0) === 0
+                ? "Next: Brief Studio"
+                : "Next: Clarification Centre"}
+            </span>
+            <ArrowRight size={14} />
           </Link>
         </>
       }
@@ -647,7 +655,7 @@ export const WorkspacePage: React.FC = () => {
 
                     {activeSource.raw_text ? (
                       <div ref={sourceViewerRef}>
-                        <pre className="max-h-72 overflow-y-auto whitespace-pre-wrap rounded-md border-[1.5px] border-ink bg-cream p-3 font-ui text-xs leading-relaxed text-ink">
+                        <pre className="max-h-72 overflow-y-auto whitespace-pre-wrap rounded-md border-[1.5px] border-ink bg-cream p-3 pr-2 font-ui text-xs leading-relaxed text-ink">
                           {renderHighlightedText(
                             activeSource.raw_text,
                             selectedReqQuotesForActiveSource
@@ -655,7 +663,7 @@ export const WorkspacePage: React.FC = () => {
                         </pre>
                       </div>
                     ) : (
-                      <div ref={sourceViewerRef} className="space-y-2 max-h-72 overflow-y-auto">
+                      <div ref={sourceViewerRef} className="space-y-2 max-h-72 overflow-y-auto pr-1.5">
                         {(activeSourceDetails?.blocks ?? []).map((blk) => (
                           <div
                             key={blk.id}
@@ -729,28 +737,120 @@ export const WorkspacePage: React.FC = () => {
           </div>
 
           {analyzing ? (
-            <div className="mt-4 rounded-md border-2 border-ink bg-[#FFFBEA] p-6 text-center shadow-sticker">
-              <Sparkles size={24} className="mx-auto animate-pulse text-ink" />
-              <p className="mt-2 font-display text-xl uppercase text-ink">
-                ANALYSIS IN PROGRESS
-              </p>
-              <p className="mt-1 font-mono text-[11px] font-bold uppercase text-ink/75">
-                Stage: {(analysisStage || "processing").replace(/_/g, " ")}
-              </p>
-              <p className="mt-1 font-ui text-xs text-ink/75">
-                {project.processing_config?.processing_mode === "offline"
-                  ? "Running local Ollama (qwen3:8b) requirement intelligence & evidence validation..."
-                  : "Running Sarvam AI (sarvam-105b) requirement intelligence & evidence validation..."}
-              </p>
-              {activeJobId && (
-                <button
-                  type="button"
-                  onClick={handleCancelAnalysis}
-                  className="br-btn br-btn-ghost mt-3 px-3.5 py-1.5 text-[11px]"
-                >
-                  Cancel Analysis
-                </button>
-              )}
+            <div className="mt-4 rounded-lg border-2 border-ink bg-[#FFFBEA] p-5 shadow-sticker">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-md border-[1.5px] border-ink bg-haldi">
+                    <Sparkles size={16} className="animate-spin text-ink" />
+                  </span>
+                  <div>
+                    <p className="font-display text-xl uppercase leading-none text-ink">
+                      ANALYSIS IN PROGRESS
+                    </p>
+                    <p className="mt-0.5 font-mono text-[10px] font-bold uppercase text-ink/70">
+                      Stage: {(analysisStage || "processing").replace(/_/g, " ")}
+                    </p>
+                  </div>
+                </div>
+                <span className="rounded-[5px] border-[1.5px] border-ink bg-white px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-ink">
+                  {project.processing_config?.processing_mode === "offline"
+                    ? "Qwen 3 8B"
+                    : "Sarvam 105B"}
+                </span>
+              </div>
+
+              {/* Animated progress track */}
+              <div className="mt-4 h-3 w-full overflow-hidden rounded-full border-[1.5px] border-ink bg-cream">
+                <div className="br-scan-bar h-full w-1/3 rounded-full bg-haldi border-r-[1.5px] border-ink" />
+              </div>
+
+              {/* 4-step live pipeline indicator */}
+              <div className="mt-4 grid grid-cols-2 gap-2">
+                {[
+                  {
+                    key: "retrieving_evidence",
+                    label: "1. Evidence Retrieval",
+                    match: ["queued", "initializing", "retrieving_evidence"],
+                  },
+                  {
+                    key: "analyzing",
+                    label: "2. Requirement Extraction",
+                    match: ["analyzing"],
+                  },
+                  {
+                    key: "generating_clarifications",
+                    label: "3. Clarification Check",
+                    match: ["generating_clarifications"],
+                  },
+                  {
+                    key: "validating",
+                    label: "4. Citation Validation",
+                    match: ["validating"],
+                  },
+                ].map((step, idx, all) => {
+                  const stageNorm = (analysisStage || "initializing").toLowerCase();
+                  const activeIdx = all.findIndex((s) =>
+                    s.match.includes(stageNorm)
+                  );
+                  const isDone = activeIdx > idx;
+                  const isActive = activeIdx === idx || (activeIdx === -1 && idx === 0);
+                  return (
+                    <div
+                      key={step.key}
+                      className={cn(
+                        "flex items-center gap-1.5 rounded-md border-[1.5px] px-2.5 py-1.5 font-mono text-[10px] font-bold uppercase transition-colors",
+                        isDone
+                          ? "border-ink bg-tint-confirmed text-ink"
+                          : isActive
+                            ? "border-ink bg-haldi text-ink animate-pulse"
+                            : "border-ink/25 bg-white/70 text-ink/55"
+                      )}
+                    >
+                      {isDone ? (
+                        <Check size={11} className="shrink-0" />
+                      ) : (
+                        <span
+                          className={cn(
+                            "h-2 w-2 rounded-full shrink-0",
+                            isActive ? "bg-ink" : "bg-ink/30"
+                          )}
+                        />
+                      )}
+                      <span className="truncate">{step.label}</span>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Subtle pulsing preview cards while generating */}
+              <div className="mt-4 space-y-2">
+                {[1, 2].map((n) => (
+                  <div
+                    key={n}
+                    className="rounded-md border border-ink/20 bg-white/80 p-2.5 animate-pulse"
+                  >
+                    <div className="h-2.5 w-24 rounded bg-ink/15" />
+                    <div className="mt-2 h-3 w-3/4 rounded bg-ink/10" />
+                  </div>
+                ))}
+              </div>
+
+              <div className="mt-4 flex items-center justify-between gap-2">
+                <p className="font-ui text-[11px] font-medium text-ink/75">
+                  {project.processing_config?.processing_mode === "offline"
+                    ? "Running local Ollama (qwen3:8b)..."
+                    : "Running Sarvam AI (sarvam-105b)..."}
+                </p>
+                {activeJobId && (
+                  <button
+                    type="button"
+                    onClick={handleCancelAnalysis}
+                    className="br-btn br-btn-ghost px-3 py-1.5 text-[11px]"
+                  >
+                    Cancel Analysis
+                  </button>
+                )}
+              </div>
             </div>
           ) : requirements.length === 0 ? (
             <div className="mt-4 rounded-md border-2 border-dashed border-ink/40 bg-cream p-6 text-center">
@@ -857,7 +957,7 @@ export const WorkspacePage: React.FC = () => {
                 </select>
               </div>
 
-              <div className="mt-3 space-y-2 max-h-[560px] overflow-y-auto pr-0.5">
+              <div className="mt-3 space-y-2 max-h-[560px] overflow-y-auto pr-1.5">
                 {filteredReqs.length === 0 ? (
                   <div className="rounded-md border-2 border-dashed border-ink/35 bg-cream p-5 text-center">
                     <p className="font-ui text-xs font-semibold text-ink/80">

@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowRight,
   ArrowUp,
   Check,
   CheckSquare,
@@ -390,6 +391,13 @@ export const BriefStudioPage: React.FC = () => {
                 >
                   <GitBranch size={14} />
                   <span>v{brief.current_version_number ?? 1}</span>
+                </Link>
+                <Link
+                  to="/app/exports"
+                  className="br-btn br-btn-dark px-4 py-2.5"
+                >
+                  <span>Next: Export Centre</span>
+                  <ArrowRight size={14} />
                 </Link>
               </>
             )}

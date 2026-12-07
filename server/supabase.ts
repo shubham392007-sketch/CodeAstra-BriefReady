@@ -1,4 +1,5 @@
 import "dotenv/config";
+import crypto from "node:crypto";
 import path from "node:path";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
@@ -61,10 +62,39 @@ export interface VerifiedSupabaseUser {
   accountType: "freelancer";
 }
 
+const verifiedTokenCache = new Map<
+  string,
+  { user: VerifiedSupabaseUser; expiresAtMs: number }
+>();
+
+function getJwtExpMs(token: string): number {
+  try {
+    const payload = JSON.parse(
+      Buffer.from(token.split(".")[1] || "", "base64url").toString("utf8")
+    ) as { exp?: number };
+    if (typeof payload.exp === "number") {
+      return payload.exp * 1000;
+    }
+  } catch {
+    // ignore malformed payload
+  }
+  return Date.now() + 5 * 60_000;
+}
+
 export async function verifySupabaseAccessToken(
   token: string
 ): Promise<VerifiedSupabaseUser | null> {
   if (!isSupabaseConfigured() || !token) return null;
+
+  const cacheKey = crypto.createHash("sha256").update(token).digest("hex");
+  const cached = verifiedTokenCache.get(cacheKey);
+  if (cached && Date.now() < cached.expiresAtMs) {
+    return cached.user;
+  }
+  if (cached) {
+    verifiedTokenCache.delete(cacheKey);
+  }
+
   const client = createSupabaseUserClient(token);
   const { data, error } = await client.auth.getUser(token);
   if (error || !data.user) return null;
@@ -75,12 +105,20 @@ export async function verifySupabaseAccessToken(
       ? data.user.user_metadata.full_name.trim()
       : data.user.email?.split("@")[0] || "Freelancer";
 
-  return {
+  const verified: VerifiedSupabaseUser = {
     id: data.user.id,
     email: data.user.email || "",
     displayName: fullName,
     accountType: "freelancer",
   };
+
+  if (verifiedTokenCache.size > 1000) {
+    verifiedTokenCache.clear();
+  }
+  const ttlMs = Math.min(getJwtExpMs(token), Date.now() + 5 * 60_000);
+  verifiedTokenCache.set(cacheKey, { user: verified, expiresAtMs: ttlMs });
+
+  return verified;
 }
 
 export function sanitizeStorageFilename(filename: string): string {

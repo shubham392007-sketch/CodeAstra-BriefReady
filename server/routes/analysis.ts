@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { Router, type Request, type Response } from "express";
 import { requireUser } from "../auth.js";
 import {
+  hasLocalProjectsForUser,
   hydrateUserFromCloud,
   triggerProjectCloudSync,
 } from "../cloudSync.js";
@@ -995,7 +996,11 @@ export const globalHistoryRouter = Router();
 globalHistoryRouter.use(requireUser);
 
 globalHistoryRouter.get("/", async (req: Request, res: Response) => {
-  await hydrateUserFromCloud(req.user!.id);
+  if (!hasLocalProjectsForUser(req.user!.id)) {
+    await hydrateUserFromCloud(req.user!.id);
+  } else {
+    void hydrateUserFromCloud(req.user!.id);
+  }
   const db = getDb();
   const rows = db
     .prepare(

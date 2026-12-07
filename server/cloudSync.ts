@@ -8,7 +8,15 @@ const hydratedUsers = new Map<string, number>();
 const inflightHydrations = new Map<string, Promise<void>>();
 const inflightProjectSyncs = new Map<string, Promise<void>>();
 
-const HYDRATE_TTL_MS = 15_000;
+const HYDRATE_TTL_MS = 60_000;
+
+export function hasLocalProjectsForUser(userId: string): boolean {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT 1 as ok FROM projects WHERE owner_id = ? LIMIT 1")
+    .get(userId) as { ok: number } | undefined;
+  return Boolean(row);
+}
 
 export function isCloudSyncEnabled(): boolean {
   if (!process.env.DATABASE_URL) return false;
@@ -807,23 +815,26 @@ export async function hydrateUserFromCloud(
         }
 
         const projectIds = pgProjects.map((p) => String(p.id));
-        const userRes = await client.query<Record<string, unknown>>(
-          "SELECT * FROM users WHERE id = $1",
-          [userId]
-        );
+        const p = getPool();
+        const [userRes, ...tableResults] = await Promise.all([
+          p.query<Record<string, unknown>>(
+            "SELECT * FROM users WHERE id = $1",
+            [userId]
+          ),
+          ...TABLE_SPECS.map((spec) =>
+            spec.table === "projects"
+              ? Promise.resolve({ rows: pgProjects })
+              : p.query<Record<string, unknown>>(
+                  `SELECT * FROM ${spec.table} WHERE project_id = ANY($1::text[])`,
+                  [projectIds]
+                )
+          ),
+        ]);
 
         const tableData = new Map<string, Array<Record<string, unknown>>>();
-        for (const spec of TABLE_SPECS) {
-          if (spec.table === "projects") {
-            tableData.set("projects", pgProjects);
-          } else {
-            const res = await client.query<Record<string, unknown>>(
-              `SELECT * FROM ${spec.table} WHERE project_id = ANY($1::text[])`,
-              [projectIds]
-            );
-            tableData.set(spec.table, res.rows);
-          }
-        }
+        TABLE_SPECS.forEach((spec, idx) => {
+          tableData.set(spec.table, tableResults[idx].rows);
+        });
 
         // Upsert into local SQLite inside a transaction
         db.exec("BEGIN");

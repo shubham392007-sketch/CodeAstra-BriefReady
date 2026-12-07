@@ -4,6 +4,7 @@ import { Router, type Request, type Response } from "express";
 import { requireUser } from "../auth.js";
 import {
   deleteProjectFromCloud,
+  hasLocalProjectsForUser,
   hydrateUserFromCloud,
   syncProjectToCloud,
   triggerProjectCloudSync,
@@ -96,7 +97,11 @@ export function assertProjectOwnership(
 }
 
 projectsRouter.get("/", async (req: Request, res: Response) => {
-  await hydrateUserFromCloud(req.user!.id);
+  if (!hasLocalProjectsForUser(req.user!.id)) {
+    await hydrateUserFromCloud(req.user!.id);
+  } else {
+    void hydrateUserFromCloud(req.user!.id);
+  }
   const db = getDb();
   const projects = db
     .prepare(

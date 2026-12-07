@@ -191,10 +191,10 @@ html[data-custom-cursor="active"] [contenteditable="true"] {
   cursor: text !important;
 }
 
-/* BriefReady Custom Scrollbars (Tactile Paper & Ink) */
+/* BriefReady Custom Scrollbars (Tactile Paper & Ink, contained inside rounded cards) */
 ::-webkit-scrollbar {
-  width: 9px;
-  height: 9px;
+  width: 8px;
+  height: 8px;
 }
 
 ::-webkit-scrollbar-button {
@@ -204,7 +204,9 @@ html[data-custom-cursor="active"] [contenteditable="true"] {
 }
 
 ::-webkit-scrollbar-track {
-  background-color: var(--cream-2);
+  background-color: transparent;
+  margin-block: 6px;
+  margin-inline: 6px;
   border-radius: 999px;
 }
 
@@ -234,7 +236,7 @@ html[data-custom-cursor="active"] [contenteditable="true"] {
 .bg-jaali-dark *::-webkit-scrollbar-track,
 .bg-ink-2::-webkit-scrollbar-track,
 .bg-ink-2 *::-webkit-scrollbar-track {
-  background-color: rgba(244, 240, 232, 0.08);
+  background-color: transparent;
 }
 
 .bg-ink::-webkit-scrollbar-thumb,
@@ -260,6 +262,27 @@ html[data-custom-cursor="active"] [contenteditable="true"] {
 @supports not selector(::-webkit-scrollbar) {
   * {
     scrollbar-width: thin;
-    scrollbar-color: var(--taupe) var(--cream-2);
+    scrollbar-color: var(--taupe) transparent;
+  }
+}
+
+@keyframes br-scan-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.br-scan-bar {
+  animation: br-scan-slide 1.5s var(--ease-out) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .br-scan-bar {
+    animation: none !important;
+    transform: translateX(0);
+    width: 100% !important;
   }
 }

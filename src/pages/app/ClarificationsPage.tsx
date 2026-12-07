@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
+  ArrowRight,
   Check,
   CheckSquare,
   Copy,
@@ -378,10 +379,17 @@ export const ClarificationsPage: React.FC = () => {
             )}
             <Link
               to={`/app/workspace/${project.id}`}
-              className="br-btn br-btn-haldi px-4 py-2.5"
+              className="br-btn br-btn-ghost px-3.5 py-2.5"
             >
               <Sparkles size={14} />
               <span>Back to Workspace</span>
+            </Link>
+            <Link
+              to={`/app/brief/${project.id}`}
+              className="br-btn br-btn-haldi px-4 py-2.5"
+            >
+              <span>Next: Brief Studio</span>
+              <ArrowRight size={14} />
             </Link>
           </>
         ) : undefined

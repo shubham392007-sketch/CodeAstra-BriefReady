@@ -245,7 +245,8 @@ export const SourceListPanel: React.FC<SourceListPanelProps> = ({
           aria-modal="true"
           aria-labelledby="source-detail-title"
         >
-          <div className="w-full max-w-3xl max-h-[88vh] overflow-y-auto rounded-lg border-2 border-ink bg-cream p-6 shadow-card">
+          <div className="w-full max-w-3xl max-h-[88vh] overflow-hidden rounded-lg border-2 border-ink bg-cream shadow-card">
+            <div className="max-h-[88vh] overflow-y-auto p-6 pr-4">
             <div className="flex items-start justify-between gap-3 border-b-[1.5px] border-ink/15 pb-3">
               <div>
                 <span className="font-mono text-[10px] font-bold uppercase text-ink/65">
@@ -434,6 +435,7 @@ export const SourceListPanel: React.FC<SourceListPanelProps> = ({
               >
                 Close
               </button>
+            </div>
             </div>
           </div>
         </div>

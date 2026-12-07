@@ -175,7 +175,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
       </div>
 
       {/* Independently Scrollable Navigation + Active Project Context */}
-      <div className="flex-1 overflow-y-auto overflow-x-hidden pr-0.5">
+      <div className="flex-1 overflow-y-auto overflow-x-hidden pr-1.5">
         <nav aria-label="Application navigation" className="mt-4 space-y-4">
           {APP_NAVIGATION_CONFIG.map((group) => (
             <AppSidebarSection

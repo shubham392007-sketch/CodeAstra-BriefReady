@@ -22,25 +22,47 @@ import type {
 import { supabase } from "@/lib/supabaseClient";
 
 async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const authHeaders: Record<string, string> = {};
+  const buildHeaders = (accessToken?: string) => ({
+    ...(init?.body instanceof FormData
+      ? {}
+      : { "Content-Type": "application/json" }),
+    ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+    ...(init?.headers ?? {}),
+  });
+
+  let accessToken: string | undefined;
   if (supabase) {
     const { data } = await supabase.auth.getSession();
-    if (data.session?.access_token) {
-      authHeaders.Authorization = `Bearer ${data.session.access_token}`;
-    }
+    accessToken = data.session?.access_token;
   }
 
-  const res = await fetch(url, {
+  let res = await fetch(url, {
     credentials: "include",
     ...init,
-    headers: {
-      ...(init?.body instanceof FormData
-        ? {}
-        : { "Content-Type": "application/json" }),
-      ...authHeaders,
-      ...(init?.headers ?? {}),
-    },
+    headers: buildHeaders(accessToken),
   });
+
+  if (res.status === 401 && supabase) {
+    const { data: refreshed } = await supabase.auth.refreshSession().catch(() => ({
+      data: { session: null },
+    }));
+    if (refreshed.session?.access_token) {
+      res = await fetch(url, {
+        credentials: "include",
+        ...init,
+        headers: buildHeaders(refreshed.session.access_token),
+      });
+    }
+    if (res.status === 401) {
+      await supabase.auth.signOut().catch(() => undefined);
+      if (
+        typeof window !== "undefined" &&
+        window.location.pathname.startsWith("/app")
+      ) {
+        window.location.replace("/login");
+      }
+    }
+  }
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {

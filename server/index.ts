@@ -10,7 +10,7 @@ import {
   resolveUserFromRequestAsync,
   verifyPassword,
 } from "./auth.js";
-import { deleteUserFromCloud } from "./cloudSync.js";
+import { deleteUserFromCloud, ensureCloudSchema } from "./cloudSync.js";
 import { getDb } from "./db.js";
 import { analysisRouter, globalHistoryRouter } from "./routes/analysis.js";
 import { briefsRouter } from "./routes/briefs.js";
@@ -27,6 +27,7 @@ import {
 
 export function createApp() {
   getDb();
+  void ensureCloudSchema().catch(() => undefined);
 
   const app = express();
   app.disable("x-powered-by");

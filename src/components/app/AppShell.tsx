@@ -19,6 +19,7 @@ import {
   logoutUser,
   registerUser,
 } from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
 import {
   isSupabaseBrowserConfigured,
   supabase,
@@ -59,6 +60,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [authPassword, setAuthPassword] = useState("");
   const [authName, setAuthName] = useState("");
   const [authError, setAuthError] = useState<string | null>(null);
+  const { user: authUser } = useAuth();
   const [user, setUser] = useState<WorkspaceUser | null>(null);
 
   const { pathname } = useLocation();
@@ -74,7 +76,7 @@ export const AppShell: React.FC<AppShellProps> = ({
     return () => {
       mounted = false;
     };
-  }, [pathname]);
+  }, [pathname, authUser?.id]);
 
   const [rememberedProjectId, setRememberedProjectId] = useState<string | null>(
     () => {
@@ -150,8 +152,18 @@ export const AppShell: React.FC<AppShellProps> = ({
     window.location.reload();
   };
 
+  const effectiveDisplayName =
+    user?.displayName ||
+    (typeof authUser?.user_metadata?.full_name === "string" &&
+    authUser.user_metadata.full_name.trim()
+      ? authUser.user_metadata.full_name.trim()
+      : authUser?.email?.split("@")[0]) ||
+    undefined;
+
+  const effectiveEmail = user?.email || authUser?.email || undefined;
+
   const initials =
-    user?.displayName
+    effectiveDisplayName
       ?.split(/\s+/)
       .map((s) => s[0])
       .join("")
@@ -290,7 +302,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                   {initials}
                 </span>
                 <span className="hidden lg:inline font-ui text-xs font-bold text-ink">
-                  {user?.displayName || "Workspace"}
+                  {effectiveDisplayName || "Workspace"}
                 </span>
                 <ChevronDown size={13} className="text-ink/70" />
               </button>
@@ -307,10 +319,10 @@ export const AppShell: React.FC<AppShellProps> = ({
                   >
                     <div className="border-b border-ink/15 pb-2.5">
                       <p className="font-ui text-xs font-bold text-ink">
-                        {user?.displayName || "Local Workspace"}
+                        {effectiveDisplayName || "Local Workspace"}
                       </p>
                       <p className="font-mono text-[10px] text-ink/70 truncate">
-                        {user?.email || "Session active"}
+                        {effectiveEmail || "Session active"}
                       </p>
                     </div>
                     <div className="mt-2 space-y-1">

@@ -25,6 +25,7 @@ export const AllProjectsPage: React.FC = () => {
   const navigate = useNavigate();
   const [projects, setProjects] = useState<RealProject[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [modeFilter, setModeFilter] = useState<ModeFilter>("all");
   const [sortMode, setSortMode] = useState<SortMode>("modified");
@@ -33,8 +34,13 @@ export const AllProjectsPage: React.FC = () => {
 
   const load = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       setProjects(await listProjects());
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to load projects."
+      );
     } finally {
       setLoading(false);
     }
@@ -88,6 +94,19 @@ export const AllProjectsPage: React.FC = () => {
         </button>
       }
     >
+      {error ? (
+        <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border-2 border-ink bg-tint-conflicting px-4 py-3 font-ui text-sm font-semibold text-ink shadow-sticker">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="br-btn br-btn-haldi px-3 py-1.5 text-xs"
+          >
+            Retry
+          </button>
+        </div>
+      ) : null}
+
       {loading ? (
         <div className="space-y-3">
           {[1, 2].map((i) => (
