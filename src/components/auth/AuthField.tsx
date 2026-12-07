@@ -16,6 +16,7 @@ interface AuthFieldProps {
   minLength?: number;
   icon: React.ReactNode;
   hint?: React.ReactNode;
+  disabled?: boolean;
 }
 
 export const AuthField: React.FC<AuthFieldProps> = ({
@@ -32,6 +33,7 @@ export const AuthField: React.FC<AuthFieldProps> = ({
   minLength,
   icon,
   hint,
+  disabled = false,
 }) => {
   const [showPassword, setShowPassword] = useState(false);
   const isPassword = type === "password";
@@ -59,6 +61,7 @@ export const AuthField: React.FC<AuthFieldProps> = ({
           minLength={minLength}
           autoComplete={autoComplete}
           value={value}
+          disabled={disabled}
           onChange={(e) => onChange(e.target.value)}
           onFocus={onFocus}
           onBlur={onBlur}

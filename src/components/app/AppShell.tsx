@@ -13,17 +13,8 @@ import {
 import { AppSidebar } from "@/components/app/AppSidebar";
 import type { AppSectionId } from "@/components/app/navigationConfig";
 import { PaperClipObj } from "@/components/brand/FreelancerObjects";
-import {
-  fetchSessionUser,
-  loginUser,
-  logoutUser,
-  registerUser,
-} from "@/lib/api";
+import { fetchSessionUser } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
-import {
-  isSupabaseBrowserConfigured,
-  supabase,
-} from "@/lib/supabaseClient";
 import type { RealProject, WorkspaceUser } from "@/data/appTypes";
 import { cn } from "@/lib/utils";
 
@@ -54,13 +45,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
-  const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [authMode, setAuthMode] = useState<"login" | "register">("register");
-  const [authEmail, setAuthEmail] = useState("");
-  const [authPassword, setAuthPassword] = useState("");
-  const [authName, setAuthName] = useState("");
-  const [authError, setAuthError] = useState<string | null>(null);
-  const { user: authUser } = useAuth();
+  const { user: authUser, signOut } = useAuth();
   const [user, setUser] = useState<WorkspaceUser | null>(null);
 
   const { pathname } = useLocation();
@@ -101,55 +86,16 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   const effectiveProjectId = project?.id ?? rememberedProjectId;
 
-  const handleAuthSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError(null);
-    try {
-      const nextUser =
-        authMode === "register"
-          ? await registerUser({
-              email: authEmail,
-              password: authPassword,
-              display_name: authName || undefined,
-            })
-          : await loginUser({
-              email: authEmail,
-              password: authPassword,
-            });
-      setUser(nextUser);
-      setAuthModalOpen(false);
-      setAuthEmail("");
-      setAuthPassword("");
-      setAuthName("");
-      navigate("/app/dashboard");
-      window.location.reload();
-    } catch (err) {
-      setAuthError(
-        err instanceof Error ? err.message : "Authentication failed."
-      );
-    }
-  };
-
   const handleLogout = async () => {
     try {
       window.sessionStorage.removeItem(ACTIVE_PROJECT_KEY);
     } catch {
       // ignore storage errors
     }
-    if (isSupabaseBrowserConfigured && supabase) {
-      await supabase.auth.signOut().catch(() => undefined);
-      await logoutUser().catch(() => undefined);
-      setUser(null);
-      setProfileOpen(false);
-      navigate("/login", { replace: true });
-      return;
-    }
-    await logoutUser();
-    const fresh = await fetchSessionUser();
-    setUser(fresh);
+    await signOut().catch(() => undefined);
+    setUser(null);
     setProfileOpen(false);
-    navigate("/app/dashboard");
-    window.location.reload();
+    navigate("/login", { replace: true });
   };
 
   const effectiveDisplayName =
@@ -330,11 +276,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                         type="button"
                         onClick={() => {
                           setProfileOpen(false);
-                          if (isSupabaseBrowserConfigured) {
-                            void handleLogout();
-                          } else {
-                            setAuthModalOpen(true);
-                          }
+                          void handleLogout();
                         }}
                         className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left font-ui text-xs font-semibold text-ink hover:bg-haldi"
                       >
@@ -347,11 +289,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                         className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left font-ui text-xs font-semibold text-ink hover:bg-haldi"
                       >
                         <LogOut size={13} />
-                        <span>
-                          {isSupabaseBrowserConfigured
-                            ? "Sign Out"
-                            : "New Workspace Session"}
-                        </span>
+                        <span>Sign Out</span>
                       </button>
                       <Link
                         to="/"
@@ -445,108 +383,6 @@ export const AppShell: React.FC<AppShellProps> = ({
                 Got It
               </button>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Account / Ownership Modal */}
-      {authModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="auth-modal-title"
-        >
-          <div className="w-full max-w-md rounded-lg border-2 border-ink bg-cream p-6 shadow-card">
-            <div className="flex items-start justify-between gap-3">
-              <h2
-                id="auth-modal-title"
-                className="font-display text-2xl uppercase text-ink"
-              >
-                {authMode === "register" ? "CREATE ACCOUNT" : "SIGN IN"}
-              </h2>
-              <button
-                type="button"
-                onClick={() => setAuthModalOpen(false)}
-                aria-label="Close account modal"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-md border-[1.5px] border-ink bg-cream-2 hover:bg-haldi"
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            <div className="mt-3 grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setAuthMode("register")}
-                className={cn(
-                  "rounded border-[1.5px] border-ink py-1.5 font-ui text-xs font-bold uppercase",
-                  authMode === "register" ? "bg-haldi" : "bg-white"
-                )}
-              >
-                Register
-              </button>
-              <button
-                type="button"
-                onClick={() => setAuthMode("login")}
-                className={cn(
-                  "rounded border-[1.5px] border-ink py-1.5 font-ui text-xs font-bold uppercase",
-                  authMode === "login" ? "bg-haldi" : "bg-white"
-                )}
-              >
-                Sign In
-              </button>
-            </div>
-
-            <form onSubmit={handleAuthSubmit} className="mt-4 space-y-3">
-              {authMode === "register" && (
-                <div>
-                  <label className="block font-mono text-[10px] font-bold uppercase text-ink/70 mb-1">
-                    DISPLAY NAME
-                  </label>
-                  <input
-                    type="text"
-                    value={authName}
-                    onChange={(e) => setAuthName(e.target.value)}
-                    placeholder="Your name"
-                    className="w-full rounded border-[1.5px] border-ink bg-white px-3 py-2 font-ui text-xs"
-                  />
-                </div>
-              )}
-              <div>
-                <label className="block font-mono text-[10px] font-bold uppercase text-ink/70 mb-1">
-                  EMAIL ADDRESS
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={authEmail}
-                  onChange={(e) => setAuthEmail(e.target.value)}
-                  className="w-full rounded border-[1.5px] border-ink bg-white px-3 py-2 font-ui text-xs"
-                />
-              </div>
-              <div>
-                <label className="block font-mono text-[10px] font-bold uppercase text-ink/70 mb-1">
-                  PASSWORD
-                </label>
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={authPassword}
-                  onChange={(e) => setAuthPassword(e.target.value)}
-                  className="w-full rounded border-[1.5px] border-ink bg-white px-3 py-2 font-ui text-xs"
-                />
-              </div>
-              {authError && (
-                <p className="rounded border border-ink bg-[#FFD9C2] p-2 font-ui text-xs font-bold text-ink">
-                  {authError}
-                </p>
-              )}
-              <button type="submit" className="br-btn br-btn-haldi w-full py-2.5">
-                {authMode === "register" ? "Create & Switch" : "Sign In"}
-              </button>
-            </form>
           </div>
         </div>
       )}
