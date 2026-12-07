@@ -198,11 +198,12 @@ export async function addPastedMessageSource(
   return data.source;
 }
 
-export function uploadProjectFiles(
+function sendUploadXhr(
   projectId: string,
   files: File[],
+  accessToken: string | undefined,
   onProgress?: (percent: number) => void
-): Promise<SourceDocument[]> {
+): Promise<{ status: number; body: Record<string, unknown> }> {
   return new Promise((resolve, reject) => {
     const formData = new FormData();
     files.forEach((f) => formData.append("files", f));
@@ -213,6 +214,9 @@ export function uploadProjectFiles(
       `/api/projects/${encodeURIComponent(projectId)}/sources/upload`
     );
     xhr.withCredentials = true;
+    if (accessToken) {
+      xhr.setRequestHeader("Authorization", `Bearer ${accessToken}`);
+    }
 
     xhr.upload.onprogress = (evt) => {
       if (evt.lengthComputable && onProgress) {
@@ -222,25 +226,64 @@ export function uploadProjectFiles(
 
     xhr.onload = () => {
       try {
-        const parsed = JSON.parse(xhr.responseText || "{}");
-        if (xhr.status >= 200 && xhr.status < 300) {
-          resolve((parsed as { sources: SourceDocument[] }).sources);
-        } else {
-          reject(
-            new Error(
-              (parsed as { error?: string }).error ||
-                `Upload failed (${xhr.status})`
-            )
-          );
-        }
+        const parsed = JSON.parse(xhr.responseText || "{}") as Record<
+          string,
+          unknown
+        >;
+        resolve({ status: xhr.status, body: parsed });
       } catch {
-        reject(new Error(`Upload failed (${xhr.status})`));
+        resolve({ status: xhr.status, body: {} });
       }
     };
 
     xhr.onerror = () => reject(new Error("Network error during file upload."));
     xhr.send(formData);
   });
+}
+
+export async function uploadProjectFiles(
+  projectId: string,
+  files: File[],
+  onProgress?: (percent: number) => void
+): Promise<SourceDocument[]> {
+  let accessToken: string | undefined;
+  if (supabase) {
+    const { data } = await supabase.auth.getSession();
+    accessToken = data.session?.access_token;
+  }
+
+  let res = await sendUploadXhr(projectId, files, accessToken, onProgress);
+
+  if (res.status === 401 && supabase) {
+    const { data: refreshed } = await supabase.auth
+      .refreshSession()
+      .catch(() => ({ data: { session: null } }));
+    if (refreshed.session?.access_token) {
+      res = await sendUploadXhr(
+        projectId,
+        files,
+        refreshed.session.access_token,
+        onProgress
+      );
+    }
+    if (res.status === 401) {
+      await supabase.auth.signOut().catch(() => undefined);
+      if (
+        typeof window !== "undefined" &&
+        window.location.pathname.startsWith("/app")
+      ) {
+        window.location.replace("/login");
+      }
+    }
+  }
+
+  if (res.status >= 200 && res.status < 300) {
+    return (res.body as { sources: SourceDocument[] }).sources;
+  }
+
+  throw new Error(
+    (res.body as { error?: string }).error || `Upload failed (${res.status})`
+  );
 }
 
 export async function retryProjectSource(
