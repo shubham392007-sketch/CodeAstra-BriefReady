@@ -83,19 +83,12 @@ async function waitForSources(projectId: string, token: string, expected: number
 test(
   "Global Multi-Source Pipeline: DOCX + TXT + Message extraction, prompt compaction, validator consolidation, conflict preservation, failed-source guard & project isolation",
   async () => {
+    const { createSupabaseTestUser } = await import("./testAuthHelper.js");
+    const cleanups: Array<() => Promise<void>> = [];
     try {
-      // Register Freelancer
-      const reg = await fetch(`${baseUrl}/api/auth/register`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          display_name: "MultiSource Tester",
-          email: "multisource@briefready.local",
-          password: "Password123!",
-        }),
-      });
-      assert.equal(reg.status, 201);
-      const { token } = (await reg.json()) as { token: string };
+      const user = await createSupabaseTestUser("MultiSource Tester", "ms");
+      cleanups.push(user.cleanup);
+      const token = user.token;
 
       // Project A: Healthcare Clinic Portal (Message + DOCX + TXT)
       const projARes = await fetch(`${baseUrl}/api/projects`, {
@@ -508,6 +501,7 @@ test(
         /failed extraction/i
       );
     } finally {
+      await Promise.allSettled(cleanups.map((fn) => fn()));
       server.close();
       closeDbForTest();
       fs.rmSync(tmpDir, { recursive: true, force: true });

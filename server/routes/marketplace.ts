@@ -45,10 +45,15 @@ const routeId = (req: Request): string => {
 };
 
 marketplaceRouter.use(requireUser, async (req, res, next) => {
-  await Promise.all([
+  const hydration = Promise.all([
     hydrateMarketplaceFromCloud(),
     hydrateUserFromCloud(req.user!.id),
   ]).catch(() => undefined);
+
+  await Promise.race([
+    hydration,
+    new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+  ]);
 
   syncMarketplaceIdentity(req.user!.id, req.user!.displayName, req.user!.role);
 

@@ -55,7 +55,30 @@ function runMigrations(db: DatabaseSync): void {
     const existing = appliedStmt.get(file) as { id: string } | undefined;
     if (!existing) {
       const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, file), "utf8");
-      db.exec(sql);
+      try {
+        db.exec(sql);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!/duplicate column name/i.test(msg)) {
+          throw err;
+        }
+        // Run statement-by-statement so already-applied ADD COLUMN statements are skipped safely
+        const stmts = sql
+          .split(/;\s*(?:\r?\n|$)/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        for (const stmt of stmts) {
+          try {
+            db.exec(`${stmt};`);
+          } catch (stmtErr) {
+            const stmtMsg =
+              stmtErr instanceof Error ? stmtErr.message : String(stmtErr);
+            if (!/duplicate column name/i.test(stmtMsg)) {
+              throw stmtErr;
+            }
+          }
+        }
+      }
       insertStmt.run(file, new Date().toISOString());
     }
   }
