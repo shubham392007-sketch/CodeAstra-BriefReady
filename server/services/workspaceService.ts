@@ -146,7 +146,7 @@ export function ensureOwnerWorkspace(user: {
 
     ws = db
       .prepare("SELECT * FROM workspaces WHERE id = ?")
-      .get(wsId) as WorkspaceRow;
+      .get(wsId) as unknown as WorkspaceRow;
   }
 
   const existingMember = db

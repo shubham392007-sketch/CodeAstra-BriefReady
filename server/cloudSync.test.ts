@@ -7,6 +7,7 @@ import test from "node:test";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "briefready-cloudsync-"));
 process.env.BRIEFREADY_DB_PATH = path.join(tmpDir, "cloudsync.db");
+process.env.BRIEFREADY_DISABLE_CLOUD_SYNC = "true";
 process.env.BRIEFREADY_ENCRYPTION_KEY =
   "briefready-cloudsync-test-master-key-32b";
 
@@ -37,8 +38,33 @@ test("CloudSync & Token Cache Regression: no SQLite users dependency, expired JW
     .all() as Array<{ name: string }>;
   assert.equal(legacyTables.length, 0);
 
-  // 2. isCloudSyncEnabled() is false when BRIEFREADY_DB_PATH is set (test isolation)
+  // 2. isCloudSyncEnabled() respects explicit BRIEFREADY_DISABLE_CLOUD_SYNC opt-out,
+  // and is NOT disabled solely because BRIEFREADY_DB_PATH points to a persistent SQLite file.
   assert.equal(isCloudSyncEnabled(), false);
+
+  const prevDbUrl = process.env.DATABASE_URL;
+  const prevDisable = process.env.BRIEFREADY_DISABLE_CLOUD_SYNC;
+  const prevDbPath = process.env.BRIEFREADY_DB_PATH;
+  try {
+    process.env.DATABASE_URL = "postgresql://postgres:test@db.example.supabase.co:5432/postgres";
+    process.env.BRIEFREADY_DB_PATH = "/var/data/briefready.db";
+    delete process.env.BRIEFREADY_DISABLE_CLOUD_SYNC;
+    assert.equal(isCloudSyncEnabled(), true);
+
+    process.env.BRIEFREADY_DISABLE_CLOUD_SYNC = "true";
+    assert.equal(isCloudSyncEnabled(), false);
+
+    delete process.env.DATABASE_URL;
+    delete process.env.BRIEFREADY_DISABLE_CLOUD_SYNC;
+    assert.equal(isCloudSyncEnabled(), false);
+  } finally {
+    if (prevDbUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = prevDbUrl;
+    if (prevDisable === undefined) delete process.env.BRIEFREADY_DISABLE_CLOUD_SYNC;
+    else process.env.BRIEFREADY_DISABLE_CLOUD_SYNC = prevDisable;
+    if (prevDbPath === undefined) delete process.env.BRIEFREADY_DB_PATH;
+    else process.env.BRIEFREADY_DB_PATH = prevDbPath;
+  }
 
   // 3. Cloud sync functions never fail with 'no such table: users'
   await syncProjectToCloud("prj_nonexistent");

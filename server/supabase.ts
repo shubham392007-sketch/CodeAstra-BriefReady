@@ -220,9 +220,22 @@ function getJwtExpMs(token: string): number {
   return 0;
 }
 
+let testTokenVerifierOverride:
+  | ((token: string) => Promise<VerifiedSupabaseUser | null>)
+  | null = null;
+
+export function setTokenVerifierOverrideForTest(
+  fn: ((token: string) => Promise<VerifiedSupabaseUser | null>) | null
+): void {
+  testTokenVerifierOverride = fn;
+}
+
 export async function verifySupabaseAccessToken(
   token: string
 ): Promise<VerifiedSupabaseUser | null> {
+  if (testTokenVerifierOverride) {
+    return testTokenVerifierOverride(token);
+  }
   if (!isSupabaseConfigured() || !token) return null;
 
   const expMs = getJwtExpMs(token);
@@ -434,6 +447,58 @@ function resolveStorageClient(params: {
   throw new Error("User accessToken is required for private Storage operations.");
 }
 
+export interface StorageTransportOverride {
+  upload?: (params: {
+    bucket: string;
+    objectPath: string;
+    buffer: Buffer;
+    contentType: string;
+    accessToken?: string;
+    useAdmin?: boolean;
+  }) => Promise<void>;
+  download?: (params: {
+    bucket: string;
+    objectPath: string;
+    accessToken?: string;
+    useAdmin?: boolean;
+  }) => Promise<Buffer>;
+  createSignedUrl?: (params: {
+    bucket: string;
+    objectPath: string;
+    expiresInSeconds: number;
+    accessToken?: string;
+    useAdmin?: boolean;
+  }) => Promise<string>;
+  remove?: (params: {
+    bucket: string;
+    paths: string[];
+    accessToken?: string;
+    useAdmin?: boolean;
+  }) => Promise<void>;
+}
+
+let testStorageTransportOverride: StorageTransportOverride | null = null;
+
+/**
+ * Allows automated tests to verify Storage upload/download/cleanup behavior
+ * without mutating live remote Supabase buckets.
+ */
+export function setStorageTransportOverrideForTest(
+  override: StorageTransportOverride | null
+): void {
+  testStorageTransportOverride = override;
+}
+
+export function resolveProjectStorageAuth(
+  projectOwnerId: string,
+  user?: { id: string; accessToken?: string }
+): { accessToken?: string; useAdmin?: boolean } {
+  if (user && user.id === projectOwnerId && user.accessToken) {
+    return { accessToken: user.accessToken };
+  }
+  return { useAdmin: true };
+}
+
 export async function uploadPrivateStorageObject(params: {
   accessToken?: string;
   useAdmin?: boolean;
@@ -444,17 +509,63 @@ export async function uploadPrivateStorageObject(params: {
 }) {
   const safePath = assertSafeStoragePath(params.objectPath);
   validateStorageObjectInput(params.bucket, params.buffer, params.contentType);
+  const cleanType = params.contentType.split(";")[0].trim().toLowerCase();
+
+  if (testStorageTransportOverride?.upload) {
+    await testStorageTransportOverride.upload({
+      bucket: params.bucket,
+      objectPath: safePath,
+      buffer: params.buffer,
+      contentType: cleanType,
+      accessToken: params.accessToken,
+      useAdmin: params.useAdmin,
+    });
+    return;
+  }
 
   const client = resolveStorageClient(params);
   const { error } = await client.storage
     .from(params.bucket)
     .upload(safePath, params.buffer, {
-      contentType: params.contentType.split(";")[0].trim().toLowerCase(),
+      contentType: cleanType,
       upsert: false,
     });
   if (error) {
     throw new Error(`Supabase Storage upload failed: ${error.message}`);
   }
+}
+
+export async function downloadPrivateStorageObject(params: {
+  accessToken?: string;
+  useAdmin?: boolean;
+  bucket: string;
+  objectPath: string;
+}): Promise<Buffer> {
+  if (!BUCKET_LIMITS[params.bucket]) {
+    throw new Error(`Unsupported storage bucket: ${params.bucket}`);
+  }
+  const safePath = assertSafeStoragePath(params.objectPath);
+
+  if (testStorageTransportOverride?.download) {
+    return testStorageTransportOverride.download({
+      bucket: params.bucket,
+      objectPath: safePath,
+      accessToken: params.accessToken,
+      useAdmin: params.useAdmin,
+    });
+  }
+
+  const client = resolveStorageClient(params);
+  const { data, error } = await client.storage
+    .from(params.bucket)
+    .download(safePath);
+  if (error || !data) {
+    throw new Error(
+      `Supabase Storage download failed: ${error?.message || "object not found"}`
+    );
+  }
+  const ab = await data.arrayBuffer();
+  return Buffer.from(ab);
 }
 
 export async function createPrivateSignedUrl(params: {
@@ -469,6 +580,16 @@ export async function createPrivateSignedUrl(params: {
   }
   const safePath = assertSafeStoragePath(params.objectPath);
   const ttl = Math.min(900, Math.max(30, params.expiresInSeconds ?? 120));
+
+  if (testStorageTransportOverride?.createSignedUrl) {
+    return testStorageTransportOverride.createSignedUrl({
+      bucket: params.bucket,
+      objectPath: safePath,
+      expiresInSeconds: ttl,
+      accessToken: params.accessToken,
+      useAdmin: params.useAdmin,
+    });
+  }
 
   const client = resolveStorageClient(params);
   const { data, error } = await client.storage
@@ -493,6 +614,17 @@ export async function deletePrivateStorageObjects(params: {
     throw new Error(`Unsupported storage bucket: ${params.bucket}`);
   }
   const safePaths = params.paths.map((p) => assertSafeStoragePath(p));
+
+  if (testStorageTransportOverride?.remove) {
+    await testStorageTransportOverride.remove({
+      bucket: params.bucket,
+      paths: safePaths,
+      accessToken: params.accessToken,
+      useAdmin: params.useAdmin,
+    });
+    return;
+  }
+
   const client = resolveStorageClient(params);
   const { error } = await client.storage.from(params.bucket).remove(safePaths);
   if (error) {

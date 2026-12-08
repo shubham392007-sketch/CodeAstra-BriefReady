@@ -588,6 +588,24 @@ export const WorkspacePage: React.FC = () => {
               </button>
             </div>
 
+            <div className="mt-2 rounded border border-ink/20 bg-cream-2 px-2.5 py-1.5 font-mono text-[10px] text-ink/80">
+              {project.processing_config?.processing_mode === "offline" ? (
+                project.processing_config.configuration_status === "Unavailable" ? (
+                  <span>
+                    Offline AI: Unavailable in cloud · Switch to Online Mode in Provider Config.
+                  </span>
+                ) : (
+                  <span>
+                    Offline AI: Local Ollama + ChromaDB semantic/hybrid RAG.
+                  </span>
+                )
+              ) : (
+                <span>
+                  Online AI (Sarvam): Keyword-only SQLite evidence matching (cloud embeddings not configured).
+                </span>
+              )}
+            </div>
+
             {sources.length === 0 ? (
               <div className="mt-4 rounded-md border-2 border-dashed border-ink/40 bg-cream p-5 text-center">
                 <p className="font-ui text-xs font-semibold text-ink/80">

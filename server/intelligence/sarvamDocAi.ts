@@ -2,7 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import type { ExtractionOutput, NormalizedBlock } from "./types.js";
 
-const SARVAM_DOC_AI_BASE = "https://api.sarvam.ai/doc-ai/v1";
+function getSarvamDocAiBase(): string {
+  return `${(process.env.SARVAM_API_BASE_URL || "https://api.sarvam.ai").replace(/\/+$/, "")}/doc-ai/v1`;
+}
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -60,7 +62,7 @@ export async function parseWithSarvamDocAi(params: {
     form.append("language", "en-IN");
     form.append("output_format", "json");
 
-    const submitRes = await fetchWithRetry(`${SARVAM_DOC_AI_BASE}/job/parse`, {
+    const submitRes = await fetchWithRetry(`${getSarvamDocAiBase()}/job/parse`, {
       method: "POST",
       headers: {
         "api-subscription-key": apiKey.trim(),
@@ -118,7 +120,7 @@ export async function parseWithSarvamDocAi(params: {
 
       await sleep(Math.min(4000, 1200 + i * 400));
       const statusRes = await fetchWithRetry(
-        `${SARVAM_DOC_AI_BASE}/job/${encodeURIComponent(jobId)}/status`,
+        `${getSarvamDocAiBase()}/job/${encodeURIComponent(jobId)}/status`,
         {
           method: "GET",
           headers: { "api-subscription-key": apiKey.trim() },
@@ -156,7 +158,7 @@ export async function parseWithSarvamDocAi(params: {
     }
 
     const resultsRes = await fetchWithRetry(
-      `${SARVAM_DOC_AI_BASE}/job/${encodeURIComponent(jobId)}/results`,
+      `${getSarvamDocAiBase()}/job/${encodeURIComponent(jobId)}/results`,
       {
         method: "GET",
         headers: { "api-subscription-key": apiKey.trim() },

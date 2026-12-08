@@ -4,13 +4,64 @@ import path from "node:path";
 import { DATA_DIR } from "./db.js";
 
 let cachedKey: Buffer | null = null;
+let cachedKeySource: string | null = null;
+
+const KNOWN_PLACEHOLDER_KEYS = new Set([
+  "replace-with-32-byte-random-secret-key",
+  "changeme",
+  "placeholder",
+]);
+
+export function isProductionRuntime(): boolean {
+  return (
+    process.env.NODE_ENV === "production" ||
+    process.env.RENDER === "true"
+  );
+}
+
+/**
+ * Validates BRIEFREADY_ENCRYPTION_KEY in production so startup fails immediately
+ * instead of generating an ephemeral .master.key on container disk.
+ */
+export function validateEncryptionKeyConfig(): void {
+  const envKey = (process.env.BRIEFREADY_ENCRYPTION_KEY || "").trim();
+  const inProd = isProductionRuntime();
+
+  if (envKey.length >= 32 && !KNOWN_PLACEHOLDER_KEYS.has(envKey.toLowerCase())) {
+    return;
+  }
+
+  if (inProd) {
+    if (!envKey) {
+      throw new Error(
+        "Missing BRIEFREADY_ENCRYPTION_KEY: production requires a secret key of at least 32 characters."
+      );
+    }
+    if (KNOWN_PLACEHOLDER_KEYS.has(envKey.toLowerCase())) {
+      throw new Error(
+        "Invalid BRIEFREADY_ENCRYPTION_KEY: replace the example placeholder with a real random secret of at least 32 characters."
+      );
+    }
+    throw new Error(
+      "Invalid BRIEFREADY_ENCRYPTION_KEY: production requires at least 32 characters."
+    );
+  }
+}
 
 function getMasterKey(): Buffer {
-  if (cachedKey) return cachedKey;
+  const envKey = (process.env.BRIEFREADY_ENCRYPTION_KEY || "").trim();
+  if (envKey.length >= 32 && !KNOWN_PLACEHOLDER_KEYS.has(envKey.toLowerCase())) {
+    if (cachedKey && cachedKeySource === `env:${envKey}`) {
+      return cachedKey;
+    }
+    cachedKey = crypto.createHash("sha256").update(envKey).digest();
+    cachedKeySource = `env:${envKey}`;
+    return cachedKey;
+  }
 
-  const envKey = process.env.BRIEFREADY_ENCRYPTION_KEY;
-  if (envKey && envKey.trim().length >= 32) {
-    cachedKey = crypto.createHash("sha256").update(envKey.trim()).digest();
+  validateEncryptionKeyConfig();
+
+  if (cachedKey && cachedKeySource === "file") {
     return cachedKey;
   }
 
@@ -19,13 +70,20 @@ function getMasterKey(): Buffer {
   if (fs.existsSync(keyFile)) {
     const hex = fs.readFileSync(keyFile, "utf8").trim();
     cachedKey = Buffer.from(hex, "hex");
+    cachedKeySource = "file";
     return cachedKey;
   }
 
   const generated = crypto.randomBytes(32);
   fs.writeFileSync(keyFile, generated.toString("hex"), { mode: 0o600 });
   cachedKey = generated;
+  cachedKeySource = "file";
   return cachedKey;
+}
+
+export function resetMasterKeyCacheForTest(): void {
+  cachedKey = null;
+  cachedKeySource = null;
 }
 
 export function encryptSecret(plaintext: string): {

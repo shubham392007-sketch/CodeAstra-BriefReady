@@ -1,7 +1,12 @@
 import React, { useEffect, useState } from "react";
 import { CheckCircle2, Cpu, Globe, RefreshCw } from "lucide-react";
-import { testProjectConfig, updateProjectConfig } from "@/lib/api";
+import {
+  getProcessingCapabilitiesApi,
+  testProjectConfig,
+  updateProjectConfig,
+} from "@/lib/api";
 import type {
+  ProcessingCapabilities,
   ProcessingMode,
   ProjectProcessingConfig,
 } from "@/data/appTypes";
@@ -18,6 +23,7 @@ const STATUS_BADGE_MAP: Record<string, string> = {
   Ready: "bg-neem text-ink border-ink",
   "Invalid Key": "bg-kesari text-cream border-ink",
   "Connection Failed": "bg-kesari text-cream border-ink",
+  Unavailable: "bg-kesari text-cream border-ink",
   "Model Not Installed": "bg-haldi text-ink border-ink",
   "Not Configured": "bg-taupe text-ink border-ink",
 };
@@ -32,12 +38,32 @@ export const ProjectProviderConfigPanel: React.FC<
   const [testing, setTesting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [capabilities, setCapabilities] =
+    useState<ProcessingCapabilities | null>(null);
 
   useEffect(() => {
     if (config) {
       setMode(config.processing_mode);
     }
   }, [config]);
+
+  useEffect(() => {
+    let active = true;
+    void getProcessingCapabilitiesApi()
+      .then((caps) => {
+        if (active) setCapabilities(caps);
+      })
+      .catch(() => {
+        // Capability check is advisory
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const cloudOfflineUnavailable = Boolean(
+    capabilities?.cloud_deployment && !capabilities.offline.available
+  );
 
   const handleSaveMode = async (nextMode: ProcessingMode) => {
     setMode(nextMode);
@@ -142,27 +168,54 @@ export const ProjectProviderConfigPanel: React.FC<
 
         <button
           type="button"
-          disabled={saving}
+          disabled={saving || (cloudOfflineUnavailable && mode !== "offline")}
           onClick={() => handleSaveMode("offline")}
           className={cn(
             "rounded-lg border-2 border-ink p-3.5 text-left transition-all",
-            mode === "offline"
-              ? "bg-[#D7F7E3] shadow-sticker"
-              : "bg-cream-2 hover:bg-cream"
+            cloudOfflineUnavailable
+              ? "cursor-not-allowed bg-taupe/40 opacity-70"
+              : mode === "offline"
+                ? "bg-[#D7F7E3] shadow-sticker"
+                : "bg-cream-2 hover:bg-cream"
           )}
         >
-          <div className="flex items-center gap-2 font-display text-xl uppercase text-ink">
-            <Cpu size={16} />
-            <span>Offline Mode</span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-display text-xl uppercase text-ink">
+              <Cpu size={16} />
+              <span>Offline Mode</span>
+            </div>
+            {cloudOfflineUnavailable && (
+              <span className="rounded border border-ink bg-white px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase text-ink">
+                Unavailable in Cloud
+              </span>
+            )}
           </div>
           <p className="mt-1 font-mono text-[10px] font-bold uppercase text-ink/70">
             Powered by Local AI — Ollama
           </p>
           <p className="mt-1 font-ui text-[11px] text-ink/80">
-            Local processing using configured Ollama and RAG models.
+            {cloudOfflineUnavailable
+              ? capabilities?.offline.detail ||
+                "Local Ollama is unreachable from this cloud server. Use Online Mode instead."
+              : "Local processing using configured Ollama and RAG models."}
           </p>
         </button>
       </div>
+
+      {mode === "online" && (
+        <div
+          role="note"
+          className="mt-3 rounded-md border-[1.5px] border-ink bg-[#DDF0FA]/60 px-3 py-2 font-ui text-xs text-ink"
+        >
+          <span className="font-mono text-[10px] font-bold uppercase">
+            Retrieval Mode: Keyword-Only ({capabilities?.online.rag_status ?? "cloud_embedding_not_configured"})
+          </span>
+          <p className="mt-0.5 text-[11px] text-ink/80">
+            {capabilities?.online.rag_detail ||
+              "Online Mode uses Sarvam AI generation with keyword-only SQLite evidence matching; cloud vector embeddings are not configured."}
+          </p>
+        </div>
+      )}
 
       {feedback && (
         <div

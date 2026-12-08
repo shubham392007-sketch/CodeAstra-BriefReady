@@ -617,17 +617,17 @@ export function generateOrUpdateProjectBrief(params: {
     .prepare(
       "SELECT * FROM requirements WHERE analysis_id = ? ORDER BY req_code ASC"
     )
-    .all(analysis.id) as ReqRow[];
+    .all(analysis.id) as unknown as ReqRow[];
   const clarifications = db
     .prepare(
       "SELECT * FROM clarifications WHERE analysis_id = ? ORDER BY req_code ASC"
     )
-    .all(analysis.id) as ClarRow[];
+    .all(analysis.id) as unknown as ClarRow[];
   const sources = db
     .prepare(
       "SELECT id, source_label, source_type, original_filename FROM source_documents WHERE project_id = ? ORDER BY uploaded_at ASC"
     )
-    .all(projectId) as SourceRow[];
+    .all(projectId) as unknown as SourceRow[];
 
   const built = build13Sections({
     project,
@@ -843,17 +843,17 @@ export function regenerateSingleBriefSection(params: {
     .prepare(
       "SELECT * FROM requirements WHERE analysis_id = ? ORDER BY req_code ASC"
     )
-    .all(analysis.id) as ReqRow[];
+    .all(analysis.id) as unknown as ReqRow[];
   const clarifications = db
     .prepare(
       "SELECT * FROM clarifications WHERE analysis_id = ? ORDER BY req_code ASC"
     )
-    .all(analysis.id) as ClarRow[];
+    .all(analysis.id) as unknown as ClarRow[];
   const sources = db
     .prepare(
       "SELECT id, source_label, source_type, original_filename FROM source_documents WHERE project_id = ? ORDER BY uploaded_at ASC"
     )
-    .all(projectId) as SourceRow[];
+    .all(projectId) as unknown as SourceRow[];
 
   const fresh = build13Sections({
     project,

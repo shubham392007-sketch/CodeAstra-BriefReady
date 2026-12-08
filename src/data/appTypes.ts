@@ -1,6 +1,29 @@
 export type ProcessingMode = "online" | "offline";
 export type ProviderName = "sarvam" | "ollama";
 
+export interface ProcessingCapabilities {
+  cloud_deployment: boolean;
+  online: {
+    available: boolean;
+    provider: "sarvam";
+    model: string;
+    retrieval_mode: "keyword_only";
+    semantic_available: false;
+    rag_status: "cloud_embedding_not_configured";
+    rag_detail: string;
+  };
+  offline: {
+    available: boolean;
+    status: string;
+    detail: string;
+    provider: "ollama";
+    model: string;
+    base_url_loopback: boolean;
+    retrieval_mode: "hybrid" | "keyword_only";
+    semantic_available: boolean;
+  };
+}
+
 export interface WorkspaceUser {
   id: string;
   email: string;

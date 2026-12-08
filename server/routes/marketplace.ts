@@ -81,7 +81,7 @@ marketplaceRouter.get("/listings", (req: Request, res: Response) => {
          AND (? = '' OR l.project_type = ?)
        ORDER BY l.created_at DESC LIMIT 100`
     )
-    .all(req.user!.id, query, `%${query.toLowerCase()}%`, category, category) as ListingRow[];
+    .all(req.user!.id, query, `%${query.toLowerCase()}%`, category, category) as unknown as ListingRow[];
   const hasApplied = db.prepare(
     "SELECT id FROM marketplace_applications WHERE listing_id = ? AND applicant_id = ?"
   );
@@ -97,7 +97,7 @@ marketplaceRouter.get("/mine", (req: Request, res: Response) => {
   const db = getDb();
   const owned = db
     .prepare("SELECT * FROM marketplace_listings WHERE owner_id = ? ORDER BY updated_at DESC")
-    .all(req.user!.id) as ListingRow[];
+    .all(req.user!.id) as unknown as ListingRow[];
   const applications = db
     .prepare(
       `SELECT a.*, COALESCE(NULLIF(mp.display_name, ''), 'BriefReady member') AS display_name
@@ -105,7 +105,7 @@ marketplaceRouter.get("/mine", (req: Request, res: Response) => {
        LEFT JOIN marketplace_profiles mp ON mp.user_id = a.applicant_id
        WHERE a.applicant_id = ? ORDER BY a.updated_at DESC`
     )
-    .all(req.user!.id) as ApplicationRow[];
+    .all(req.user!.id) as unknown as ApplicationRow[];
   res.json({
     listings: owned.map(serializeListing),
     applications: applications.map((app) => ({
@@ -191,6 +191,9 @@ marketplaceRouter.post("/listings", upload.array("attachments", 5), async (req: 
   for (const item of preparedFiles) {
     const { file } = item;
     insertFile.run(item.id, id, path.basename(file.originalname), file.filename, file.mimetype, file.size, item.objectPath ? BUCKET_ORIGINALS : null, item.objectPath, now);
+    if (item.objectPath) {
+      fs.rmSync(file.path, { force: true });
+    }
   }
   res.status(201).json({ listing: serializeListing(listingById(id)!) });
 });
@@ -219,7 +222,7 @@ marketplaceRouter.get("/listings/:id", (req: Request, res: Response) => {
            LEFT JOIN marketplace_profiles mp ON mp.user_id = a.applicant_id
            WHERE a.listing_id = ? ORDER BY a.created_at DESC`
         )
-        .all(row.id) as ApplicationRow[]).map((app) => ({
+        .all(row.id) as unknown as ApplicationRow[]).map((app) => ({
         ...serializeApplication(app),
         profile: profileForClient(app.applicant_id),
       }))
@@ -473,7 +476,7 @@ marketplaceRouter.patch("/applications/:id", (req: Request, res: Response) => {
        LEFT JOIN marketplace_profiles mp ON mp.user_id = a.applicant_id
        WHERE a.id = ?`
     )
-    .get(app.id) as ApplicationRow;
+    .get(app.id) as unknown as ApplicationRow;
   res.json({ application: serializeApplication(updated) });
 });
 

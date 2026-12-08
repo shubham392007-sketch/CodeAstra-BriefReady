@@ -3,8 +3,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { requireFreelancer, requireUser } from "./auth.js";
-import { deleteUserFromCloud, ensureCloudSchema, syncMarketplaceToCloud } from "./cloudSync.js";
-import { getDb, STORAGE_DIR } from "./db.js";
+import { closeCloudSyncPool, deleteUserFromCloud, ensureCloudSchema, syncMarketplaceToCloud } from "./cloudSync.js";
+import { validateEncryptionKeyConfig } from "./crypto.js";
+import { closeDb, getDb, STORAGE_DIR } from "./db.js";
+import { recoverInterruptedSourceJobs } from "./intelligence/pipeline.js";
+import { recoverInterruptedAnalysisJobs } from "./reasoning/engine.js";
 import { analysisRouter, globalHistoryRouter } from "./routes/analysis.js";
 import { briefsRouter } from "./routes/briefs.js";
 import { clientRouter } from "./routes/client.js";
@@ -33,12 +36,24 @@ function parseAllowedOrigins(): Set<string> {
   );
 }
 
+function parseTrustProxyHops(): number {
+  const raw = (process.env.BRIEFREADY_TRUST_PROXY_HOPS || "").trim();
+  if (!raw) return 1;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < 0) return 1;
+  return Math.min(3, parsed);
+}
+
 export function createApp() {
+  validateEncryptionKeyConfig();
   getDb();
+  recoverInterruptedSourceJobs();
+  recoverInterruptedAnalysisJobs();
   void ensureCloudSchema().catch(() => undefined);
 
   const app = express();
   app.disable("x-powered-by");
+  app.set("trust proxy", parseTrustProxyHops());
 
   const configuredOrigins = parseAllowedOrigins();
 
@@ -87,6 +102,11 @@ export function createApp() {
     const windowMs = 60_000;
     const key = `${req.ip || "local"}:${isAuth ? "auth" : "api"}`;
     const now = Date.now();
+    if (rateBuckets.size > 5000) {
+      for (const [k, v] of rateBuckets) {
+        if (now >= v.resetAt) rateBuckets.delete(k);
+      }
+    }
     const bucket = rateBuckets.get(key);
     if (!bucket || now >= bucket.resetAt) {
       rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
@@ -419,7 +439,32 @@ if (isMain) {
   const port = Number(process.env.PORT || 4000);
   const host = process.env.HOST || "0.0.0.0";
   const app = createApp();
-  app.listen(port, host, () => {
+  const server = app.listen(port, host, () => {
     console.log(`BriefReady API listening on http://${host}:${port}`);
   });
+
+  let shuttingDown = false;
+  const gracefulShutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[BriefReady] Received ${signal}; starting graceful shutdown...`);
+
+    const forceTimer = setTimeout(() => {
+      console.warn("[BriefReady] Graceful shutdown timed out; forcing exit.");
+      closeDb();
+      process.exit(1);
+    }, 8000);
+    forceTimer.unref();
+
+    server.close(async () => {
+      await closeCloudSyncPool();
+      closeDb();
+      clearTimeout(forceTimer);
+      console.log("[BriefReady] Shutdown complete.");
+      process.exit(0);
+    });
+  };
+
+  process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
+  process.on("SIGINT", () => gracefulShutdown("SIGINT"));
 }

@@ -5,6 +5,7 @@ import type {
   FullBriefState,
   GlobalAnalysisHistoryRow,
   InvitationInspectionResult,
+  ProcessingCapabilities,
   ProcessingMode,
   ProjectPermission,
   ProjectProcessingConfig,
@@ -30,6 +31,7 @@ import {
   ApiError,
   createAuthenticatedExecutor,
   mapHttpError,
+  resolveApiUrl,
 } from "@/lib/apiClientCore";
 import { supabase } from "@/lib/supabaseClient";
 
@@ -134,8 +136,9 @@ async function authenticatedFetch(
     ...(init?.headers ?? {}),
   });
 
+  const resolvedUrl = resolveApiUrl(url);
   return executeAuthenticated((accessToken) =>
-    fetch(url, {
+    fetch(resolvedUrl, {
       ...init,
       headers: buildHeaders(accessToken),
     })
@@ -159,6 +162,10 @@ export async function fetchSessionUser(): Promise<WorkspaceUser> {
 export async function listProjects(): Promise<RealProject[]> {
   const data = await apiJson<{ projects: RealProject[] }>("/api/projects");
   return data.projects;
+}
+
+export async function getProcessingCapabilitiesApi(): Promise<ProcessingCapabilities> {
+  return apiJson<ProcessingCapabilities>("/api/projects/capabilities");
 }
 
 export async function getProject(projectId: string): Promise<RealProject> {
@@ -363,7 +370,14 @@ export async function searchProjectEvidenceApi(
     content_type?: string;
     top_k?: number;
   }
-): Promise<{ results: RagSearchResult[]; semantic_available: boolean }> {
+): Promise<{
+  results: RagSearchResult[];
+  semantic_available: boolean;
+  retrieval_mode?: "hybrid" | "keyword_only";
+  embedding_provider?: string | null;
+  capability_status?: string;
+  capability_detail?: string;
+}> {
   return apiJson(
     `/api/projects/${encodeURIComponent(projectId)}/rag/search`,
     {
@@ -759,7 +773,9 @@ export function getBriefExportDownloadUrl(
   projectId: string,
   exportId: string
 ): string {
-  return `/api/projects/${encodeURIComponent(projectId)}/brief/exports/${encodeURIComponent(exportId)}/download`;
+  return resolveApiUrl(
+    `/api/projects/${encodeURIComponent(projectId)}/brief/exports/${encodeURIComponent(exportId)}/download`
+  );
 }
 
 function triggerBlobDownload(blob: Blob, filename: string): void {
@@ -1817,7 +1833,7 @@ export async function inspectInvitationTokenApi(
     const { data } = await supabase.auth.getSession();
     accessToken = data.session?.access_token;
   }
-  const res = await fetch("/api/invitations/inspect", {
+  const res = await fetch(resolveApiUrl("/api/invitations/inspect"), {
     method: "POST",
     headers: {
       "Content-Type": "application/json",

@@ -3,7 +3,8 @@ export type ProviderStatus =
   | "Invalid Key"
   | "Not Configured"
   | "Model Not Installed"
-  | "Connection Failed";
+  | "Connection Failed"
+  | "Unavailable";
 
 export interface ProviderTestResult {
   status: ProviderStatus;
@@ -81,11 +82,42 @@ export async function testSarvamConnection(
   }
 }
 
+export function isCloudDeployment(): boolean {
+  return (
+    process.env.RENDER === "true" ||
+    process.env.BRIEFREADY_CLOUD_DEPLOYMENT === "true"
+  );
+}
+
+export function isLoopbackUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "::1" ||
+      host === "[::1]" ||
+      host === "0.0.0.0"
+    );
+  } catch {
+    return false;
+  }
+}
+
 export async function testOllamaConnection(
   baseUrlInput: string | null | undefined,
   requiredModel = DEFAULT_OFFLINE_MODEL
 ): Promise<ProviderTestResult> {
   const baseUrl = (baseUrlInput || DEFAULT_OLLAMA_BASE_URL).replace(/\/+$/, "");
+
+  if (isCloudDeployment() && isLoopbackUrl(baseUrl)) {
+    return {
+      status: "Unavailable",
+      detail: `Offline Mode is unavailable in cloud deployments: local Ollama (${baseUrl}) cannot be reached from the server. Switch to Online Mode (Sarvam AI) or run BriefReady locally.`,
+    };
+  }
+
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 5000);
 
@@ -134,8 +166,10 @@ export async function testOllamaConnection(
     const message =
       err instanceof Error ? err.message : "Ollama service unreachable";
     return {
-      status: "Connection Failed",
-      detail: `Local Ollama service is not reachable at ${baseUrl} (${message}). Start Ollama locally and retry.`,
+      status: isCloudDeployment() ? "Unavailable" : "Connection Failed",
+      detail: isCloudDeployment()
+        ? `Offline Mode is unavailable because Ollama at ${baseUrl} is unreachable from the cloud server (${message}). Switch to Online Mode (Sarvam AI) or configure a reachable Ollama endpoint.`
+        : `Local Ollama service is not reachable at ${baseUrl} (${message}). Start Ollama locally and retry.`,
     };
   } finally {
     clearTimeout(timeout);

@@ -28,6 +28,27 @@ import {
 import { resolveReasoningAdapter } from "./router.js";
 
 const activeJobAbortControllers = new Map<string, AbortController>();
+const scheduledAnalysisJobIds = new Set<string>();
+const cancelledAnalysisJobIds = new Set<string>();
+
+const ACTIVE_ANALYSIS_JOB_STATUSES = [
+  "queued",
+  "initializing",
+  "retrieving_evidence",
+  "analyzing",
+  "generating_clarifications",
+  "validating",
+] as const;
+
+function isJobCancelled(jobId: string | undefined, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  if (!jobId) return false;
+  if (cancelledAnalysisJobIds.has(jobId)) return true;
+  const row = getDb()
+    .prepare("SELECT status FROM analysis_jobs WHERE id = ?")
+    .get(jobId) as { status: string } | undefined;
+  return row?.status === "cancelled";
+}
 
 function updateJobRow(
   jobId: string | undefined,
@@ -42,6 +63,12 @@ function updateJobRow(
 ) {
   if (!jobId) return;
   const db = getDb();
+  const current = db
+    .prepare("SELECT project_id, status FROM analysis_jobs WHERE id = ?")
+    .get(jobId) as { project_id: string; status: string } | undefined;
+  if (current?.status === "cancelled" && fields.status !== "cancelled") {
+    return;
+  }
   const now = new Date().toISOString();
   const sets: string[] = ["updated_at = ?"];
   const vals: Array<string | null> = [now];
@@ -73,35 +100,163 @@ function updateJobRow(
   db.prepare(`UPDATE analysis_jobs SET ${sets.join(", ")} WHERE id = ?`).run(
     ...vals
   );
-}
-
-function reconcileOrphanedJobs(projectId: string) {
-  const db = getDb();
-  const activeRows = db
-    .prepare(
-      `SELECT id FROM analysis_jobs
-       WHERE project_id = ?
-         AND status IN ('queued','initializing','retrieving_evidence','analyzing','generating_clarifications','validating')`
-    )
-    .all(projectId) as Array<{ id: string }>;
-
-  const now = new Date().toISOString();
-  for (const r of activeRows) {
-    if (!activeJobAbortControllers.has(r.id)) {
-      db.prepare(
-        `UPDATE analysis_jobs
-         SET status = 'failed',
-             error_message = 'Previous analysis worker was interrupted before completion. Please retry.',
-             completed_at = ?,
-             updated_at = ?
-         WHERE id = ?`
-      ).run(now, now, r.id);
-    }
+  if (current?.project_id) {
+    triggerProjectCloudSync(current.project_id);
   }
 }
 
+function scheduleAnalysisJobExecution(params: {
+  jobId: string;
+  projectId: string;
+  confirmReplaceApproved: boolean;
+}): boolean {
+  const { jobId, projectId, confirmReplaceApproved } = params;
+  if (
+    scheduledAnalysisJobIds.has(jobId) ||
+    activeJobAbortControllers.has(jobId) ||
+    isJobCancelled(jobId)
+  ) {
+    return false;
+  }
+
+  scheduledAnalysisJobIds.add(jobId);
+  const ctrl = new AbortController();
+  activeJobAbortControllers.set(jobId, ctrl);
+
+  void (async () => {
+    try {
+      if (isJobCancelled(jobId, ctrl.signal)) {
+        return;
+      }
+      await runProjectAnalysis({
+        projectId,
+        confirmReplaceApproved,
+        jobId,
+        signal: ctrl.signal,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Analysis failed.";
+      const isCancelled =
+        isJobCancelled(jobId, ctrl.signal) ||
+        msg.toLowerCase().includes("cancelled");
+      updateJobRow(jobId, {
+        status: isCancelled ? "cancelled" : "failed",
+        error_message: isCancelled ? "Cancelled by user." : msg,
+        completed_at: new Date().toISOString(),
+      });
+    } finally {
+      activeJobAbortControllers.delete(jobId);
+      scheduledAnalysisJobIds.delete(jobId);
+    }
+  })();
+
+  return true;
+}
+
+/**
+ * Recovers queued and interrupted analysis jobs from SQLite on application startup.
+ * Interrupted in-flight jobs are reset to 'queued' (never marked successful) and
+ * scheduled at most once per active project job.
+ */
+export function recoverInterruptedAnalysisJobs(): number {
+  const db = getDb();
+  const placeholders = ACTIVE_ANALYSIS_JOB_STATUSES.map(() => "?").join(", ");
+  const activeRows = db
+    .prepare(
+      `SELECT id, project_id, status, confirm_replace_approved, diagnostics_json
+       FROM analysis_jobs
+       WHERE status IN (${placeholders})
+       ORDER BY created_at ASC`
+    )
+    .all(...ACTIVE_ANALYSIS_JOB_STATUSES) as Array<{
+    id: string;
+    project_id: string;
+    status: string;
+    confirm_replace_approved: number;
+    diagnostics_json: string | null;
+  }>;
+
+  if (activeRows.length === 0) return 0;
+
+  const latestByProject = new Map<string, (typeof activeRows)[number]>();
+  const supersededRows: Array<(typeof activeRows)[number]> = [];
+
+  for (const row of activeRows) {
+    const prev = latestByProject.get(row.project_id);
+    if (prev) {
+      supersededRows.push(prev);
+    }
+    latestByProject.set(row.project_id, row);
+  }
+
+  const now = new Date().toISOString();
+  for (const old of supersededRows) {
+    db.prepare(
+      `UPDATE analysis_jobs
+       SET status = 'failed',
+           error_message = 'Superseded by newer analysis job.',
+           completed_at = ?,
+           updated_at = ?
+       WHERE id = ?`
+    ).run(now, now, old.id);
+    triggerProjectCloudSync(old.project_id);
+  }
+
+  let recoveredCount = 0;
+  for (const job of latestByProject.values()) {
+    if (
+      scheduledAnalysisJobIds.has(job.id) ||
+      activeJobAbortControllers.has(job.id)
+    ) {
+      continue;
+    }
+
+    if (job.status !== "queued") {
+      let existingDiag: Record<string, unknown> = {};
+      if (job.diagnostics_json) {
+        try {
+          existingDiag = JSON.parse(job.diagnostics_json) as Record<
+            string,
+            unknown
+          >;
+        } catch {
+          existingDiag = {};
+        }
+      }
+      db.prepare(
+        `UPDATE analysis_jobs
+         SET status = 'queued',
+             error_message = NULL,
+             diagnostics_json = ?,
+             updated_at = ?
+         WHERE id = ?`
+      ).run(
+        JSON.stringify({
+          ...existingDiag,
+          recovered_from_status: job.status,
+          recovered_at: now,
+        }),
+        now,
+        job.id
+      );
+      triggerProjectCloudSync(job.project_id);
+    }
+
+    if (
+      scheduleAnalysisJobExecution({
+        jobId: job.id,
+        projectId: job.project_id,
+        confirmReplaceApproved: Boolean(job.confirm_replace_approved),
+      })
+    ) {
+      recoveredCount += 1;
+    }
+  }
+
+  return recoveredCount;
+}
+
 export function getAnalysisJob(projectId: string, jobId: string) {
-  reconcileOrphanedJobs(projectId);
   const db = getDb();
   const row = db
     .prepare("SELECT * FROM analysis_jobs WHERE id = ? AND project_id = ?")
@@ -117,16 +272,18 @@ export function getAnalysisJob(projectId: string, jobId: string) {
 }
 
 export function getActiveAnalysisJob(projectId: string) {
-  reconcileOrphanedJobs(projectId);
   const db = getDb();
+  const placeholders = ACTIVE_ANALYSIS_JOB_STATUSES.map(() => "?").join(", ");
   const row = db
     .prepare(
       `SELECT * FROM analysis_jobs
        WHERE project_id = ?
-         AND status IN ('queued','initializing','retrieving_evidence','analyzing','generating_clarifications','validating')
+         AND status IN (${placeholders})
        ORDER BY created_at DESC LIMIT 1`
     )
-    .get(projectId) as Record<string, unknown> | undefined;
+    .get(projectId, ...ACTIVE_ANALYSIS_JOB_STATUSES) as
+    | Record<string, unknown>
+    | undefined;
   if (!row) return null;
   return {
     ...row,
@@ -144,11 +301,13 @@ export function cancelAnalysisJob(projectId: string, jobId: string) {
     .get(jobId, projectId) as { id: string; status: string } | undefined;
   if (!row) return null;
 
+  cancelledAnalysisJobIds.add(jobId);
   const ctrl = activeJobAbortControllers.get(jobId);
   if (ctrl) {
     ctrl.abort();
     activeJobAbortControllers.delete(jobId);
   }
+  scheduledAnalysisJobIds.delete(jobId);
 
   if (
     !["completed", "failed", "cancelled"].includes(row.status)
@@ -197,30 +356,13 @@ export function startProjectAnalysisJob(params: {
     now,
     now
   );
+  triggerProjectCloudSync(projectId);
 
-  const ctrl = new AbortController();
-  activeJobAbortControllers.set(jobId, ctrl);
-
-  void (async () => {
-    try {
-      await runProjectAnalysis({
-        projectId,
-        confirmReplaceApproved,
-        jobId,
-        signal: ctrl.signal,
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Analysis failed.";
-      const isCancelled = ctrl.signal.aborted || msg.toLowerCase().includes("cancelled");
-      updateJobRow(jobId, {
-        status: isCancelled ? "cancelled" : "failed",
-        error_message: msg,
-        completed_at: new Date().toISOString(),
-      });
-    } finally {
-      activeJobAbortControllers.delete(jobId);
-    }
-  })();
+  scheduleAnalysisJobExecution({
+    jobId,
+    projectId,
+    confirmReplaceApproved,
+  });
 
   return { job: getAnalysisJob(projectId, jobId), duplicate: false };
 }
@@ -429,7 +571,7 @@ export async function runProjectAnalysis(params: {
         .prepare(
           "SELECT title, question, status, client_reply FROM clarifications WHERE analysis_id = ?"
         )
-        .all(prevAnalysis.id) as PreviousClarificationSnapshot[])
+        .all(prevAnalysis.id) as unknown as PreviousClarificationSnapshot[])
     : [];
 
   const adapter = resolveReasoningAdapter(projectId);
@@ -674,6 +816,10 @@ export async function runProjectAnalysis(params: {
       still_open_items: stillOpenItems,
       protected_manual_items: protectedManual,
     };
+  }
+
+  if (isJobCancelled(jobId, signal)) {
+    throw new Error("Analysis was cancelled.");
   }
 
   const now = new Date().toISOString();

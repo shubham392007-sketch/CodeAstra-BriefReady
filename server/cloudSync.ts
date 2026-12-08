@@ -1,4 +1,6 @@
 import "dotenv/config";
+import fs from "node:fs";
+import path from "node:path";
 import pg from "pg";
 import { getDb } from "./db.js";
 
@@ -23,9 +25,81 @@ export function hasLocalProjectsForUser(userId: string): boolean {
 export function isCloudSyncEnabled(): boolean {
   if (!process.env.DATABASE_URL) return false;
   if (process.env.BRIEFREADY_DISABLE_CLOUD_SYNC === "true") return false;
-  // Isolated unit tests use temporary SQLite paths and should not touch production Postgres
-  if (process.env.BRIEFREADY_DB_PATH) return false;
   return true;
+}
+
+const PEM_CERT_BLOCK_RE =
+  /-----BEGIN CERTIFICATE-----\s*([\s\S]+?)\s*-----END CERTIFICATE-----/g;
+
+/**
+ * Resolves and validates `SUPABASE_DB_CA_CERT` from either:
+ * 1. Inline PEM certificate content (supports escaped `\n` sequences), or
+ * 2. A filesystem path to a `.crt`/`.pem` certificate bundle (e.g. Render Secret File).
+ *
+ * Throws on missing files or malformed PEM content; never silently disables TLS.
+ */
+export function resolveSupabaseCaCert(rawInput: string): string {
+  const trimmed = rawInput.trim();
+  if (!trimmed) {
+    throw new Error("SUPABASE_DB_CA_CERT is empty.");
+  }
+
+  let pemContent: string;
+  if (trimmed.includes("-----BEGIN")) {
+    pemContent = trimmed.replace(/\\n/g, "\n").replace(/\r\n/g, "\n");
+  } else {
+    const resolvedPath = path.resolve(trimmed);
+    if (!fs.existsSync(resolvedPath)) {
+      throw new Error(
+        `SUPABASE_DB_CA_CERT path does not exist (${path.basename(resolvedPath) || "invalid path"}) and value is not inline PEM content.`
+      );
+    }
+    const stat = fs.statSync(resolvedPath);
+    if (!stat.isFile()) {
+      throw new Error("SUPABASE_DB_CA_CERT path does not point to a file.");
+    }
+    pemContent = fs.readFileSync(resolvedPath, "utf8").replace(/\r\n/g, "\n");
+  }
+
+  const blocks = [...pemContent.matchAll(PEM_CERT_BLOCK_RE)];
+  if (blocks.length === 0) {
+    throw new Error(
+      "Malformed SUPABASE_DB_CA_CERT: expected PEM content with BEGIN/END CERTIFICATE markers."
+    );
+  }
+
+  for (const match of blocks) {
+    const body = (match[1] || "").replace(/\s+/g, "");
+    if (!body || !/^[A-Za-z0-9+/=]+$/.test(body)) {
+      throw new Error(
+        "Malformed SUPABASE_DB_CA_CERT: certificate block contains invalid or empty base64 data."
+      );
+    }
+  }
+
+  return pemContent;
+}
+
+/**
+ * Builds PostgreSQL TLS configuration.
+ * - Production (`NODE_ENV=production` or `RENDER=true`) NEVER disables certificate verification.
+ * - When `SUPABASE_DB_CA_CERT` is provided, it validates PEM/file content and sets `rejectUnauthorized: true`.
+ */
+export function buildPgSslConfig(
+  env: NodeJS.ProcessEnv = process.env
+): { rejectUnauthorized: boolean; ca?: string } {
+  const rawCa = (env.SUPABASE_DB_CA_CERT || "").trim();
+  if (rawCa) {
+    return {
+      rejectUnauthorized: true,
+      ca: resolveSupabaseCaCert(rawCa),
+    };
+  }
+  const isProd = env.NODE_ENV === "production" || env.RENDER === "true";
+  if (isProd || env.BRIEFREADY_DB_SSL_STRICT === "true") {
+    return { rejectUnauthorized: true };
+  }
+  return { rejectUnauthorized: false };
 }
 
 function buildPoolerConfig(): pg.PoolConfig | null {
@@ -45,7 +119,7 @@ function buildPoolerConfig(): pg.PoolConfig | null {
       database: parsed.pathname.replace(/^\//, "") || "postgres",
       user: `postgres.${ref}`,
       password: decodeURIComponent(parsed.password),
-      ssl: { rejectUnauthorized: false },
+      ssl: buildPgSslConfig(),
       max: 5,
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 8_000,
@@ -55,9 +129,33 @@ function buildPoolerConfig(): pg.PoolConfig | null {
   }
 }
 
+function attachPoolErrorHandler(p: pg.Pool): pg.Pool {
+  p.on("error", (err) => {
+    console.warn(
+      "[BriefReady:CloudSync] Postgres pool error:",
+      err instanceof Error ? err.message : err
+    );
+  });
+  return p;
+}
+
+async function attachClientErrorHandler(client: pg.PoolClient): Promise<pg.PoolClient> {
+  if ((client as unknown as { __briefreadyErrAttached?: boolean }).__briefreadyErrAttached) {
+    return client;
+  }
+  (client as unknown as { __briefreadyErrAttached?: boolean }).__briefreadyErrAttached = true;
+  client.on("error", (err) => {
+    console.warn(
+      "[BriefReady:CloudSync] Postgres client error:",
+      err instanceof Error ? err.message : err
+    );
+  });
+  return client;
+}
+
 async function connectWithFallback(): Promise<pg.PoolClient> {
   try {
-    return await getPool().connect();
+    return await attachClientErrorHandler(await getPool().connect());
   } catch (err) {
     const code = (err as { code?: string })?.code;
     const poolerCfg = buildPoolerConfig();
@@ -69,8 +167,8 @@ async function connectWithFallback(): Promise<pg.PoolClient> {
         code === "ETIMEDOUT")
     ) {
       await pool?.end().catch(() => undefined);
-      pool = new pg.Pool(poolerCfg);
-      return await pool.connect();
+      pool = attachPoolErrorHandler(new pg.Pool(poolerCfg));
+      return await attachClientErrorHandler(await pool.connect());
     }
     throw err;
   }
@@ -78,15 +176,25 @@ async function connectWithFallback(): Promise<pg.PoolClient> {
 
 function getPool(): pg.Pool {
   if (!pool) {
-    pool = new pg.Pool({
-      connectionString: process.env.DATABASE_URL,
-      ssl: { rejectUnauthorized: false },
-      max: 5,
-      idleTimeoutMillis: 30_000,
-      connectionTimeoutMillis: 5_000,
-    });
+    pool = attachPoolErrorHandler(
+      new pg.Pool({
+        connectionString: process.env.DATABASE_URL,
+        ssl: buildPgSslConfig(),
+        max: 5,
+        idleTimeoutMillis: 30_000,
+        connectionTimeoutMillis: 5_000,
+      })
+    );
   }
   return pool;
+}
+
+export async function closeCloudSyncPool(): Promise<void> {
+  if (pool) {
+    const active = pool;
+    pool = null;
+    await active.end().catch(() => undefined);
+  }
 }
 
 export async function ensureCloudSchema(): Promise<void> {
@@ -441,6 +549,40 @@ export async function ensureCloudSchema(): Promise<void> {
             created_at TEXT NOT NULL
           );
 
+          CREATE TABLE IF NOT EXISTS processing_jobs (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            source_id TEXT REFERENCES source_documents(id) ON DELETE SET NULL,
+            processing_mode TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            model_identifier TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'Queued',
+            error_message TEXT,
+            external_job_id TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_pg_processing_jobs_project
+            ON processing_jobs(project_id, created_at DESC);
+
+          CREATE TABLE IF NOT EXISTS analysis_jobs (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            analysis_id TEXT,
+            provider TEXT NOT NULL,
+            model_identifier TEXT NOT NULL,
+            status TEXT NOT NULL,
+            confirm_replace_approved INTEGER NOT NULL DEFAULT 0,
+            error_message TEXT,
+            diagnostics_json TEXT,
+            started_at TEXT,
+            completed_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_pg_analysis_jobs_project
+            ON analysis_jobs(project_id, created_at DESC);
+
           CREATE TABLE IF NOT EXISTS marketplace_profiles (
             user_id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
             display_name TEXT NOT NULL DEFAULT '',
@@ -661,16 +803,24 @@ async function upsertPgRows(
   }
 }
 
-function upsertSqliteRows(
+export function upsertSqliteRows(
   table: string,
   columns: string[],
-  rows: Array<Record<string, unknown>>
+  rows: Array<Record<string, unknown>>,
+  conflictKey = "id"
 ): void {
   if (rows.length === 0) return;
   const db = getDb();
   const placeholders = columns.map(() => "?").join(", ");
+  const updateCols = columns.filter((c) => c !== conflictKey);
+  const conflictClause =
+    updateCols.length > 0
+      ? `ON CONFLICT(${conflictKey}) DO UPDATE SET ${updateCols
+          .map((c) => `${c} = excluded.${c}`)
+          .join(", ")}`
+      : `ON CONFLICT(${conflictKey}) DO NOTHING`;
   const stmt = db.prepare(
-    `INSERT OR REPLACE INTO ${table} (${columns.join(", ")}) VALUES (${placeholders})`
+    `INSERT INTO ${table} (${columns.join(", ")}) VALUES (${placeholders}) ${conflictClause}`
   );
   for (const row of rows) {
     stmt.run(
@@ -975,7 +1125,43 @@ const TABLE_SPECS: Array<{ table: string; columns: string[] }> = [
       "created_at",
     ],
   },
+  {
+    table: "processing_jobs",
+    columns: [
+      "id",
+      "project_id",
+      "source_id",
+      "processing_mode",
+      "provider",
+      "model_identifier",
+      "status",
+      "error_message",
+      "external_job_id",
+      "created_at",
+      "updated_at",
+    ],
+  },
+  {
+    table: "analysis_jobs",
+    columns: [
+      "id",
+      "project_id",
+      "analysis_id",
+      "provider",
+      "model_identifier",
+      "status",
+      "confirm_replace_approved",
+      "error_message",
+      "diagnostics_json",
+      "started_at",
+      "completed_at",
+      "created_at",
+      "updated_at",
+    ],
+  },
 ];
+
+export const PROJECT_CLOUD_SYNC_TABLES = TABLE_SPECS.map((s) => s.table);
 
 export async function syncProjectToCloud(projectId: string): Promise<void> {
   if (!isCloudSyncEnabled()) return;
@@ -1325,7 +1511,12 @@ export async function hydrateMarketplaceFromCloud(force = false): Promise<void> 
       db.exec("BEGIN");
       try {
         for (const [index, spec] of MARKETPLACE_SPECS.entries()) {
-          upsertSqliteRows(spec.table, spec.columns, tableResults[index].rows);
+          upsertSqliteRows(
+            spec.table,
+            spec.columns,
+            tableResults[index].rows,
+            spec.conflictKey ?? "id"
+          );
         }
         db.exec("COMMIT");
       } catch (err) {

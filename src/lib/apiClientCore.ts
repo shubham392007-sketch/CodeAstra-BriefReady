@@ -1,3 +1,49 @@
+export function normalizeApiBaseUrl(rawBaseUrl?: string): string {
+  const candidate =
+    rawBaseUrl !== undefined
+      ? rawBaseUrl
+      : (() => {
+          const metaEnv = (import.meta as { env?: Record<string, unknown> }).env;
+          return typeof metaEnv?.VITE_API_BASE_URL === "string"
+            ? metaEnv.VITE_API_BASE_URL
+            : "";
+        })();
+
+  const trimmed = candidate.trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(
+      "Invalid VITE_API_BASE_URL configuration: must be a valid http:// or https:// URL."
+    );
+  }
+
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(
+      "Invalid VITE_API_BASE_URL configuration: protocol must be http:// or https://."
+    );
+  }
+
+  const cleanPath = parsed.pathname === "/" ? "" : parsed.pathname.replace(/\/+$/, "");
+  return `${parsed.origin}${cleanPath}`;
+}
+
+/**
+ * Resolves a backend API path against VITE_API_BASE_URL when configured,
+ * or falls back to same-origin relative paths for local Vite dev proxy.
+ */
+export function resolveApiUrl(path: string, configuredBaseUrl?: string): string {
+  if (/^https?:\/\//i.test(path)) {
+    return path;
+  }
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  const baseUrl = normalizeApiBaseUrl(configuredBaseUrl);
+  return baseUrl ? `${baseUrl}${normalizedPath}` : normalizedPath;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly retryable: boolean;

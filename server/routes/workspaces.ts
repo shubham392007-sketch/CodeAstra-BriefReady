@@ -23,6 +23,7 @@ import {
   type WorkspaceRole,
   type WorkspaceRow,
 } from "../services/workspaceService.js";
+import { paramStr } from "./routeParams.js";
 
 export const workspacesRouter = Router();
 workspacesRouter.use(requireUser, requireFreelancer);
@@ -231,7 +232,7 @@ workspacesRouter.get("/", async (req: Request, res: Response) => {
        WHERE wm.user_id = ? AND wm.status = 'active'
        ORDER BY CASE WHEN w.owner_id = ? THEN 0 ELSE 1 END, w.created_at ASC`
     )
-    .all(req.user!.id, req.user!.id) as Array<
+    .all(req.user!.id, req.user!.id) as unknown as Array<
     WorkspaceRow & {
       my_role: WorkspaceRole;
       my_project_scope: ProjectScope;
@@ -250,7 +251,7 @@ workspacesRouter.get("/:workspaceId", async (req: Request, res: Response) => {
   ensureOwnerWorkspace(req.user!);
   syncAuthenticatedMemberIdentity(req.user!);
 
-  const ctx = getActorWorkspaceMembership(req.params.workspaceId, req.user!.id);
+  const ctx = getActorWorkspaceMembership(paramStr(req.params.workspaceId), req.user!.id);
   if (!ctx) {
     res.status(403).json({
       error: "Forbidden: you are not an active member of this workspace.",
@@ -439,7 +440,7 @@ workspacesRouter.get("/:workspaceId", async (req: Request, res: Response) => {
 });
 
 workspacesRouter.patch("/:workspaceId", async (req: Request, res: Response) => {
-  const ctx = getActorWorkspaceMembership(req.params.workspaceId, req.user!.id);
+  const ctx = getActorWorkspaceMembership(paramStr(req.params.workspaceId), req.user!.id);
   if (!ctx) {
     res.status(403).json({ error: "Forbidden." });
     return;
@@ -483,14 +484,14 @@ workspacesRouter.patch("/:workspaceId", async (req: Request, res: Response) => {
 
   const updated = db
     .prepare("SELECT * FROM workspaces WHERE id = ?")
-    .get(ctx.workspace.id) as WorkspaceRow;
+    .get(ctx.workspace.id) as unknown as WorkspaceRow;
   res.json({ workspace: updated });
 });
 
 workspacesRouter.get(
   "/:workspaceId/members/:memberId",
   (req: Request, res: Response) => {
-    const ctx = getActorWorkspaceMembership(req.params.workspaceId, req.user!.id);
+    const ctx = getActorWorkspaceMembership(paramStr(req.params.workspaceId), req.user!.id);
     if (!ctx) {
       res.status(403).json({ error: "Forbidden." });
       return;
@@ -501,7 +502,7 @@ workspacesRouter.get(
       .prepare(
         "SELECT * FROM workspace_members WHERE id = ? AND workspace_id = ?"
       )
-      .get(req.params.memberId, ctx.workspace.id) as WorkspaceMemberRow | undefined;
+      .get(paramStr(req.params.memberId), ctx.workspace.id) as WorkspaceMemberRow | undefined;
 
     if (!target || target.status === "removed") {
       res.status(404).json({ error: "Workspace member not found." });
@@ -572,7 +573,7 @@ workspacesRouter.get(
 workspacesRouter.patch(
   "/:workspaceId/members/:memberId/role",
   async (req: Request, res: Response) => {
-    const ctx = getActorWorkspaceMembership(req.params.workspaceId, req.user!.id);
+    const ctx = getActorWorkspaceMembership(paramStr(req.params.workspaceId), req.user!.id);
     if (!ctx) {
       res.status(403).json({ error: "Forbidden." });
       return;
@@ -597,7 +598,7 @@ workspacesRouter.patch(
       .prepare(
         "SELECT * FROM workspace_members WHERE id = ? AND workspace_id = ? AND status = 'active'"
       )
-      .get(req.params.memberId, ctx.workspace.id) as WorkspaceMemberRow | undefined;
+      .get(paramStr(req.params.memberId), ctx.workspace.id) as WorkspaceMemberRow | undefined;
 
     if (!target) {
       res.status(404).json({ error: "Active workspace member not found." });
@@ -672,7 +673,7 @@ workspacesRouter.patch(
 
     const updated = db
       .prepare("SELECT * FROM workspace_members WHERE id = ?")
-      .get(target.id) as WorkspaceMemberRow;
+      .get(target.id) as unknown as WorkspaceMemberRow;
     res.json({ member: updated });
   }
 );
@@ -680,7 +681,7 @@ workspacesRouter.patch(
 workspacesRouter.put(
   "/:workspaceId/members/:memberId/project-access",
   async (req: Request, res: Response) => {
-    const ctx = getActorWorkspaceMembership(req.params.workspaceId, req.user!.id);
+    const ctx = getActorWorkspaceMembership(paramStr(req.params.workspaceId), req.user!.id);
     if (!ctx) {
       res.status(403).json({ error: "Forbidden." });
       return;
@@ -697,7 +698,7 @@ workspacesRouter.put(
       .prepare(
         "SELECT * FROM workspace_members WHERE id = ? AND workspace_id = ? AND status = 'active'"
       )
-      .get(req.params.memberId, ctx.workspace.id) as WorkspaceMemberRow | undefined;
+      .get(paramStr(req.params.memberId), ctx.workspace.id) as WorkspaceMemberRow | undefined;
 
     if (!target) {
       res.status(404).json({ error: "Active workspace member not found." });
@@ -859,7 +860,7 @@ workspacesRouter.put(
 workspacesRouter.delete(
   "/:workspaceId/members/:memberId",
   async (req: Request, res: Response) => {
-    const ctx = getActorWorkspaceMembership(req.params.workspaceId, req.user!.id);
+    const ctx = getActorWorkspaceMembership(paramStr(req.params.workspaceId), req.user!.id);
     if (!ctx) {
       res.status(403).json({ error: "Forbidden." });
       return;
@@ -876,7 +877,7 @@ workspacesRouter.delete(
       .prepare(
         "SELECT * FROM workspace_members WHERE id = ? AND workspace_id = ?"
       )
-      .get(req.params.memberId, ctx.workspace.id) as WorkspaceMemberRow | undefined;
+      .get(paramStr(req.params.memberId), ctx.workspace.id) as WorkspaceMemberRow | undefined;
 
     if (!target || target.status === "removed") {
       res.status(404).json({ error: "Workspace member not found." });
@@ -943,7 +944,7 @@ workspacesRouter.delete(
 workspacesRouter.post(
   "/:workspaceId/invitations",
   async (req: Request, res: Response) => {
-    const ctx = getActorWorkspaceMembership(req.params.workspaceId, req.user!.id);
+    const ctx = getActorWorkspaceMembership(paramStr(req.params.workspaceId), req.user!.id);
     if (!ctx) {
       res.status(403).json({ error: "Forbidden." });
       return;
@@ -1230,7 +1231,7 @@ workspacesRouter.post(
 workspacesRouter.post(
   "/:workspaceId/invitations/:invitationId/resend",
   async (req: Request, res: Response) => {
-    const ctx = getActorWorkspaceMembership(req.params.workspaceId, req.user!.id);
+    const ctx = getActorWorkspaceMembership(paramStr(req.params.workspaceId), req.user!.id);
     if (!ctx) {
       res.status(403).json({ error: "Forbidden." });
       return;
@@ -1254,7 +1255,7 @@ workspacesRouter.post(
       .prepare(
         "SELECT * FROM workspace_invitations WHERE id = ? AND workspace_id = ?"
       )
-      .get(req.params.invitationId, ctx.workspace.id) as
+      .get(paramStr(req.params.invitationId), ctx.workspace.id) as
       | WorkspaceInvitationRow
       | undefined;
 
@@ -1397,7 +1398,7 @@ workspacesRouter.post(
 workspacesRouter.post(
   "/:workspaceId/invitations/:invitationId/revoke",
   async (req: Request, res: Response) => {
-    const ctx = getActorWorkspaceMembership(req.params.workspaceId, req.user!.id);
+    const ctx = getActorWorkspaceMembership(paramStr(req.params.workspaceId), req.user!.id);
     if (!ctx) {
       res.status(403).json({ error: "Forbidden." });
       return;
@@ -1414,7 +1415,7 @@ workspacesRouter.post(
       .prepare(
         "SELECT * FROM workspace_invitations WHERE id = ? AND workspace_id = ?"
       )
-      .get(req.params.invitationId, ctx.workspace.id) as
+      .get(paramStr(req.params.invitationId), ctx.workspace.id) as
       | WorkspaceInvitationRow
       | undefined;
 

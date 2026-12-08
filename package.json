@@ -3,10 +3,18 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
   "scripts": {
     "dev": "concurrently -k \"npm:dev:server\" \"npm:dev:client\"",
     "dev:client": "vite",
     "dev:server": "tsx watch server/index.ts",
+    "start": "tsx server/index.ts",
+    "start:prod": "node dist-server/index.js",
+    "typecheck:server": "tsc -p tsconfig.server.json --noEmit",
+    "build:server": "tsc -p tsconfig.server.json",
+    "preflight": "tsx server/scripts/preflight.ts",
     "build": "tsc -b && vite build",
     "preview": "vite preview"
   },
@@ -22,7 +30,8 @@
     "pg": "^8.23.1",
     "react-router-dom": "^7.18.7",
     "resend": "^6.42.0",
-    "tailwind-merge": "^3.0.2"
+    "tailwind-merge": "^3.0.2",
+    "tsx": "^4.23.15"
   },
   "devDependencies": {
     "@types/cookie-parser": "^1.4.10",
@@ -39,7 +48,6 @@
     "react-dom": "^19.0.0",
     "tailwindcss": "^3.4.17",
     "tailwindcss-animate": "^1.0.7",
-    "tsx": "^4.23.15",
     "typescript": "~5.7.2",
     "vite": "^6.2.0"
   }

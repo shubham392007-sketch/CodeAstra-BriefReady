@@ -273,7 +273,7 @@ clientRouter.get("/dashboard", (req: Request, res: Response) => {
 
   const ownedListings = db
     .prepare("SELECT * FROM marketplace_listings WHERE owner_id = ? ORDER BY updated_at DESC")
-    .all(clientId) as ListingRow[];
+    .all(clientId) as unknown as ListingRow[];
 
   const totalOpportunities = ownedListings.length;
   const activeOpportunitiesList = ownedListings.filter(
@@ -299,7 +299,7 @@ clientRouter.get("/dashboard", (req: Request, res: Response) => {
        WHERE l.owner_id = ?
        ORDER BY a.created_at DESC`
     )
-    .all(clientId) as Array<
+    .all(clientId) as unknown as Array<
     ApplicationRow & { listing_title: string; listing_skills_json: string }
   >;
 
@@ -317,7 +317,7 @@ clientRouter.get("/dashboard", (req: Request, res: Response) => {
     .prepare(
       "SELECT * FROM client_projects WHERE client_id = ? ORDER BY updated_at DESC"
     )
-    .all(clientId) as ClientProjectRow[];
+    .all(clientId) as unknown as ClientProjectRow[];
 
   const activeProjectsCount = projects.filter(
     (p) => p.status === "pending_start" || p.status === "active"
@@ -466,7 +466,7 @@ clientRouter.get("/opportunities", (req: Request, res: Response) => {
 
   const allOwned = db
     .prepare("SELECT * FROM marketplace_listings WHERE owner_id = ?")
-    .all(clientId) as ListingRow[];
+    .all(clientId) as unknown as ListingRow[];
 
   const countsByStatus = {
     all: allOwned.length,
@@ -730,6 +730,9 @@ clientRouter.post(
         item.objectPath,
         now
       );
+      if (item.objectPath) {
+        fs.rmSync(file.path, { force: true });
+      }
     }
 
     res.status(201).json({ opportunity: serializeListing(listingById(id)!) });
@@ -749,7 +752,7 @@ clientRouter.get("/opportunities/:id", (req: Request, res: Response) => {
        WHERE a.listing_id = ?
        ORDER BY a.created_at DESC`
     )
-    .all(row.id) as ApplicationRow[];
+    .all(row.id) as unknown as ApplicationRow[];
 
   const applications = apps.map((app) => ({
     ...serializeApplication(app),
@@ -1035,6 +1038,9 @@ clientRouter.post(
         item.objectPath,
         now
       );
+      if (item.objectPath) {
+        fs.rmSync(file.path, { force: true });
+      }
     }
 
     res.json({ opportunity: serializeListing(listingById(row.id)!) });
@@ -1164,7 +1170,7 @@ clientRouter.get("/freelancers", (req: Request, res: Response) => {
          AND mp.allow_client_view_profile = 1
          AND mp.user_id != ?`
     )
-    .all(clientId) as MarketplaceProfileRow[];
+    .all(clientId) as unknown as MarketplaceProfileRow[];
 
   const shortlistedRows = db
     .prepare("SELECT freelancer_id FROM client_shortlisted_freelancers WHERE client_id = ?")
@@ -1557,7 +1563,7 @@ clientRouter.get("/applications", (req: Request, res: Response) => {
        LEFT JOIN marketplace_profiles mp ON mp.user_id = a.applicant_id
        WHERE l.owner_id = ?`
     )
-    .all(clientId) as Array<
+    .all(clientId) as unknown as Array<
     ApplicationRow & { listing_title: string; listing_skills_json: string }
   >;
 
@@ -1811,7 +1817,7 @@ clientRouter.patch("/applications/:id", (req: Request, res: Response) => {
         });
         const created = db
           .prepare("SELECT * FROM client_projects WHERE id = ?")
-          .get(projId) as ClientProjectRow;
+          .get(projId) as unknown as ClientProjectRow;
         createdOrLinkedProject = serializeClientProject(created);
       }
     }
@@ -1828,7 +1834,7 @@ clientRouter.patch("/applications/:id", (req: Request, res: Response) => {
        LEFT JOIN marketplace_profiles mp ON mp.user_id = a.applicant_id
        WHERE a.id = ?`
     )
-    .get(row.id) as ApplicationRow;
+    .get(row.id) as unknown as ApplicationRow;
 
   const existingProject =
     createdOrLinkedProject ??
@@ -1854,7 +1860,7 @@ clientRouter.get("/projects", (req: Request, res: Response) => {
 
   const rows = db
     .prepare("SELECT * FROM client_projects WHERE client_id = ? ORDER BY updated_at DESC")
-    .all(clientId) as ClientProjectRow[];
+    .all(clientId) as unknown as ClientProjectRow[];
 
   const counts = {
     all: rows.length,
@@ -1988,7 +1994,7 @@ clientRouter.post("/projects", (req: Request, res: Response) => {
 
   const created = db
     .prepare("SELECT * FROM client_projects WHERE id = ?")
-    .get(id) as ClientProjectRow;
+    .get(id) as unknown as ClientProjectRow;
   res.status(201).json({ project: serializeClientProject(created) });
 });
 
@@ -2147,7 +2153,7 @@ clientRouter.patch("/projects/:id", (req: Request, res: Response) => {
 
   const updated = db
     .prepare("SELECT * FROM client_projects WHERE id = ?")
-    .get(row.id) as ClientProjectRow;
+    .get(row.id) as unknown as ClientProjectRow;
   res.json({ project: serializeClientProject(updated) });
 });
 
@@ -2207,7 +2213,7 @@ clientRouter.get("/conversations", (req: Request, res: Response) => {
        LEFT JOIN marketplace_profiles mp ON mp.user_id = a.applicant_id
        WHERE l.owner_id = ?`
     )
-    .all(clientId) as Array<ApplicationRow & { listing_title: string }>;
+    .all(clientId) as unknown as Array<ApplicationRow & { listing_title: string }>;
 
   const conversations = rows.map((app) => {
     const lastMsg = db

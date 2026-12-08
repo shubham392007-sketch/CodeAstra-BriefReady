@@ -60,10 +60,7 @@ export type AuthMode =
   | "reset"
   | "verify";
 
-type ActiveAuthAction = "email" | "google" | "github" | "demo" | null;
-
-const DEMO_ACCOUNT_EMAIL = "shubham392007@gmail.com";
-const DEMO_ACCOUNT_PASSWORD = "Shubham@392007";
+type ActiveAuthAction = "email" | "google" | "github" | null;
 
 const GoogleIcon: React.FC = () => (
   <svg aria-hidden="true" className="h-4 w-4 shrink-0" viewBox="0 0 24 24">
@@ -210,27 +207,6 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
       setError(toSafeAuthErrorMessage(err, "signup"));
     } finally {
       setResendingVerify(false);
-    }
-  };
-
-  const handleDemoLogin = async () => {
-    if (activeAction !== null) return;
-    setError(null);
-    setNotice(null);
-    setActiveAction("demo");
-
-    try {
-      const data = await signInWithEmailPassword({
-        email: DEMO_ACCOUNT_EMAIL,
-        password: DEMO_ACCOUNT_PASSWORD,
-      });
-      if (data.session && mode !== "login" && mode !== "signup") {
-        navigate(postAuthDestination, { replace: true });
-      }
-    } catch (err) {
-      setError(toSafeAuthErrorMessage(err, "login"));
-    } finally {
-      setActiveAction(null);
     }
   };
 
@@ -413,20 +389,9 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
 
       <header className="relative z-10 border-b-2 border-ink bg-cream/95 px-4 sm:px-6 py-3.5">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <Link to="/" className="inline-flex items-center gap-2">
-              <Logo />
-            </Link>
-            <button
-              type="button"
-              onClick={handleDemoLogin}
-              disabled={submitting}
-              aria-label="Open Demo Account"
-              className="br-btn br-btn-haldi px-3.5 py-2 text-xs"
-            >
-              {activeAction === "demo" ? "Opening Demo..." : "DEMO"}
-            </button>
-          </div>
+          <Link to="/" className="inline-flex items-center gap-2">
+            <Logo />
+          </Link>
           <div className="flex items-center gap-2">
             <Link
               to="/login"

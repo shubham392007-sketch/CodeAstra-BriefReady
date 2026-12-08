@@ -19,6 +19,8 @@ import {
   DEFAULT_OLLAMA_BASE_URL,
   DEFAULT_ONLINE_MODEL,
   getCentralSarvamApiKey,
+  isCloudDeployment,
+  isLoopbackUrl,
   testOllamaConnection,
   testSarvamConnection,
 } from "../providers.js";
@@ -32,6 +34,7 @@ import {
   deletePrivateStorageObjects,
   isSupabaseConfigured,
 } from "../supabase.js";
+import { paramStr } from "./routeParams.js";
 
 export const projectsRouter = Router();
 projectsRouter.use(requireUser);
@@ -116,6 +119,40 @@ projectsRouter.get("/", async (req: Request, res: Response) => {
   });
 
   res.json({ projects: items });
+});
+
+projectsRouter.get("/capabilities", async (_req: Request, res: Response) => {
+  const cloud = isCloudDeployment();
+  const centralSarvamConfigured = Boolean(getCentralSarvamApiKey());
+  const offlineCheck = await testOllamaConnection(
+    DEFAULT_OLLAMA_BASE_URL,
+    DEFAULT_OFFLINE_MODEL
+  );
+  const offlineAvailable = offlineCheck.status === "Connected";
+
+  res.json({
+    cloud_deployment: cloud,
+    online: {
+      available: centralSarvamConfigured,
+      provider: "sarvam",
+      model: DEFAULT_ONLINE_MODEL,
+      retrieval_mode: "keyword_only",
+      semantic_available: false,
+      rag_status: "cloud_embedding_not_configured",
+      rag_detail:
+        "Online Mode uses Sarvam AI generation with keyword-only SQLite evidence matching; cloud vector embeddings are not configured.",
+    },
+    offline: {
+      available: offlineAvailable,
+      status: offlineCheck.status,
+      detail: offlineCheck.detail,
+      provider: "ollama",
+      model: DEFAULT_OFFLINE_MODEL,
+      base_url_loopback: isLoopbackUrl(DEFAULT_OLLAMA_BASE_URL),
+      retrieval_mode: offlineAvailable ? "hybrid" : "keyword_only",
+      semantic_available: offlineAvailable,
+    },
+  });
 });
 
 projectsRouter.post("/", async (req: Request, res: Response) => {
@@ -253,15 +290,16 @@ projectsRouter.post("/", async (req: Request, res: Response) => {
 });
 
 projectsRouter.get("/:id", async (req: Request, res: Response) => {
+  const projectId = paramStr(req.params.id);
   const db = getDb();
   const localCheck = db
     .prepare("SELECT id FROM projects WHERE id = ?")
-    .get(req.params.id);
+    .get(projectId);
   if (!localCheck) {
     await hydrateWorkspacesForUser(req.user!.id).catch(() => undefined);
     await hydrateUserFromCloud(req.user!.id, true);
   }
-  const access = assertProjectAccess(req.params.id, req.user!.id, res, "read");
+  const access = assertProjectAccess(projectId, req.user!.id, res, "read");
   if (!access) return;
   const project = access.project;
   const cfg = db
@@ -286,7 +324,7 @@ projectsRouter.get("/:id", async (req: Request, res: Response) => {
 });
 
 projectsRouter.patch("/:id", async (req: Request, res: Response) => {
-  const access = assertProjectAccess(req.params.id, req.user!.id, res, "edit");
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
   if (!access) return;
   const project = access.project;
 
@@ -326,7 +364,7 @@ projectsRouter.patch("/:id", async (req: Request, res: Response) => {
 });
 
 projectsRouter.delete("/:id", async (req: Request, res: Response) => {
-  const access = assertProjectAccess(req.params.id, req.user!.id, res, "owner");
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "owner");
   if (!access) return;
   const project = access.project;
 
@@ -385,8 +423,8 @@ projectsRouter.delete("/:id", async (req: Request, res: Response) => {
   res.json({ deleted: true, id: project.id });
 });
 
-projectsRouter.put("/:id/config", (req: Request, res: Response) => {
-  const access = assertProjectAccess(req.params.id, req.user!.id, res, "config");
+projectsRouter.put("/:id/config", async (req: Request, res: Response) => {
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "config");
   if (!access) return;
   const project = access.project;
 
@@ -431,6 +469,8 @@ projectsRouter.put("/:id/config", (req: Request, res: Response) => {
         ? "Ready"
         : "Not Configured"
       : "Ready";
+  let nextLastError: string | null = null;
+  let nextLastTestedAt: string | null = null;
 
   if (clear_api_key === true) {
     encryptedKey = null;
@@ -450,12 +490,19 @@ projectsRouter.put("/:id/config", (req: Request, res: Response) => {
     if (processing_mode === "online") nextStatus = "Saved (Untested)";
   }
 
+  if (processing_mode === "offline") {
+    const check = await testOllamaConnection(nextOllamaUrl, model);
+    nextStatus = check.status;
+    nextLastError = check.status === "Connected" ? null : check.detail;
+    nextLastTestedAt = now;
+  }
+
   if (existing) {
     db.prepare(
       `UPDATE project_processing_config
        SET processing_mode = ?, provider = ?, model_identifier = ?,
            ollama_base_url = ?, encrypted_api_key = ?, key_iv = ?, key_auth_tag = ?,
-           has_api_key = ?, configuration_status = ?, last_error = NULL, updated_at = ?
+           has_api_key = ?, configuration_status = ?, last_error = ?, last_tested_at = COALESCE(?, last_tested_at), updated_at = ?
        WHERE project_id = ?`
     ).run(
       processing_mode,
@@ -467,6 +514,8 @@ projectsRouter.put("/:id/config", (req: Request, res: Response) => {
       keyAuthTag,
       hasApiKey,
       nextStatus,
+      nextLastError,
+      nextLastTestedAt,
       now,
       project.id
     );
@@ -476,7 +525,7 @@ projectsRouter.put("/:id/config", (req: Request, res: Response) => {
         id, project_id, processing_mode, provider, model_identifier,
         ollama_base_url, encrypted_api_key, key_iv, key_auth_tag,
         has_api_key, configuration_status, last_error, last_tested_at, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       `cfg_${crypto.randomUUID().slice(0, 12)}`,
       project.id,
@@ -489,6 +538,8 @@ projectsRouter.put("/:id/config", (req: Request, res: Response) => {
       keyAuthTag,
       hasApiKey,
       nextStatus,
+      nextLastError,
+      nextLastTestedAt,
       now,
       now
     );
@@ -507,7 +558,7 @@ projectsRouter.put("/:id/config", (req: Request, res: Response) => {
 });
 
 projectsRouter.post("/:id/config/test", async (req: Request, res: Response) => {
-  const access = assertProjectAccess(req.params.id, req.user!.id, res, "config");
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "config");
   if (!access) return;
   const project = access.project;
 

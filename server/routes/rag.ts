@@ -2,12 +2,13 @@ import { Router, type Request, type Response } from "express";
 import { requireUser } from "../auth.js";
 import { searchProjectEvidence } from "../intelligence/rag.js";
 import { assertProjectAccess } from "../services/workspaceService.js";
+import { paramStr } from "./routeParams.js";
 
 export const ragRouter = Router({ mergeParams: true });
 ragRouter.use(requireUser);
 
 ragRouter.post("/search", async (req: Request, res: Response) => {
-  const access = assertProjectAccess(req.params.id, req.user!.id, res, "read");
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
   if (!access) return;
   const project = access.project;
 

@@ -1,5 +1,10 @@
 import { getDb } from "../db.js";
-import { DEFAULT_OLLAMA_BASE_URL } from "../providers.js";
+import {
+  DEFAULT_EMBEDDING_MODEL,
+  DEFAULT_OLLAMA_BASE_URL,
+  isCloudDeployment,
+  isLoopbackUrl,
+} from "../providers.js";
 import { runPythonQuery } from "./pipeline.js";
 import type { LocationMetadata } from "./types.js";
 
@@ -14,29 +19,56 @@ export interface RagSearchResult {
   match_type: "hybrid" | "semantic" | "keyword";
 }
 
+export type RagCapabilityStatus =
+  | "operational"
+  | "cloud_embedding_not_configured"
+  | "ollama_unreachable";
+
+export interface RagSearchResponse {
+  results: RagSearchResult[];
+  semantic_available: boolean;
+  retrieval_mode: "hybrid" | "keyword_only";
+  embedding_provider: string | null;
+  capability_status: RagCapabilityStatus;
+  capability_detail: string;
+}
+
 export async function searchProjectEvidence(params: {
   projectId: string;
   query: string;
   sourceId?: string;
   contentType?: string;
   topK?: number;
-}): Promise<{
-  results: RagSearchResult[];
-  semantic_available: boolean;
-}> {
+}): Promise<RagSearchResponse> {
   const { projectId, query, sourceId, contentType, topK = 6 } = params;
   const cleanQuery = query.trim();
-  if (!cleanQuery) {
-    return { results: [], semantic_available: true };
-  }
 
   const db = getDb();
   const cfg = db
     .prepare(
-      "SELECT ollama_base_url FROM project_processing_config WHERE project_id = ?"
+      "SELECT processing_mode, ollama_base_url FROM project_processing_config WHERE project_id = ?"
     )
-    .get(projectId) as { ollama_base_url: string | null } | undefined;
+    .get(projectId) as
+    | { processing_mode?: "online" | "offline"; ollama_base_url: string | null }
+    | undefined;
+  const mode = cfg?.processing_mode ?? "offline";
   const ollamaUrl = cfg?.ollama_base_url || DEFAULT_OLLAMA_BASE_URL;
+
+  if (!cleanQuery) {
+    return {
+      results: [],
+      semantic_available: mode === "offline",
+      retrieval_mode: mode === "offline" ? "hybrid" : "keyword_only",
+      embedding_provider:
+        mode === "offline" ? `ollama/${DEFAULT_EMBEDDING_MODEL}` : null,
+      capability_status:
+        mode === "offline" ? "operational" : "cloud_embedding_not_configured",
+      capability_detail:
+        mode === "offline"
+          ? "Vector semantic retrieval is enabled via local Ollama."
+          : "Vector semantic retrieval is unavailable in Online Mode because no cloud embedding provider is configured.",
+    };
+  }
 
   const sourceLabels = new Map<string, string>();
   const srcRows = db
@@ -44,8 +76,16 @@ export async function searchProjectEvidence(params: {
     .all(projectId) as Array<{ id: string; source_label: string }>;
   for (const s of srcRows) sourceLabels.set(s.id, s.source_label);
 
-  // 1. Semantic retrieval via ChromaDB + nomic-embed-text
-  let semanticAvailable = true;
+  // 1. Semantic retrieval via ChromaDB + Ollama nomic-embed-text (Offline Mode ONLY)
+  let semanticAvailable = false;
+  let capabilityStatus: RagCapabilityStatus =
+    mode === "online" ? "cloud_embedding_not_configured" : "ollama_unreachable";
+  let capabilityDetail =
+    mode === "online"
+      ? "Vector semantic retrieval is unavailable in Online Mode because no cloud embedding provider is configured; returning keyword-matched evidence chunks only."
+      : "Local Ollama embedding service is unreachable; returning keyword-matched evidence chunks only.";
+  let embeddingProvider: string | null = null;
+
   const semanticMap = new Map<
     string,
     {
@@ -58,29 +98,44 @@ export async function searchProjectEvidence(params: {
     }
   >();
 
-  try {
-    const pyRes = (await runPythonQuery({
-      project_id: projectId,
-      query: cleanQuery,
-      source_id: sourceId,
-      top_k: topK * 2,
-      ollama_url: ollamaUrl,
-    })) as {
-      matches?: Array<{
-        chunk_id: string;
-        chunk_text: string;
-        source_id: string;
-        evidence_ids: string[];
-        location_metadata: LocationMetadata;
-        semantic_score: number;
-      }>;
-    };
+  if (mode === "offline") {
+    if (isCloudDeployment() && isLoopbackUrl(ollamaUrl)) {
+      semanticAvailable = false;
+      capabilityStatus = "ollama_unreachable";
+      capabilityDetail = `Offline vector semantic retrieval is unavailable in cloud deployments because local Ollama (${ollamaUrl}) cannot be reached; returning keyword-matched evidence chunks only.`;
+    } else {
+      try {
+        const pyRes = (await runPythonQuery({
+          project_id: projectId,
+          query: cleanQuery,
+          source_id: sourceId,
+          top_k: topK * 2,
+          ollama_url: ollamaUrl,
+        })) as {
+          matches?: Array<{
+            chunk_id: string;
+            chunk_text: string;
+            source_id: string;
+            evidence_ids: string[];
+            location_metadata: LocationMetadata;
+            semantic_score: number;
+          }>;
+        };
 
-    for (const m of pyRes.matches ?? []) {
-      semanticMap.set(m.chunk_id, m);
+        for (const m of pyRes.matches ?? []) {
+          semanticMap.set(m.chunk_id, m);
+        }
+        semanticAvailable = true;
+        embeddingProvider = `ollama/${DEFAULT_EMBEDDING_MODEL}`;
+        capabilityStatus = "operational";
+        capabilityDetail = `Hybrid vector + keyword retrieval active via ChromaDB and Ollama (${DEFAULT_EMBEDDING_MODEL}).`;
+      } catch {
+        semanticAvailable = false;
+        embeddingProvider = null;
+        capabilityStatus = "ollama_unreachable";
+        capabilityDetail = `Local Ollama embedding service at ${ollamaUrl} is unreachable; returning keyword-matched evidence chunks only.`;
+      }
     }
-  } catch {
-    semanticAvailable = false;
   }
 
   // 2. Keyword & exact phrase search over SQLite evidence_chunks (strictly project_id scoped)
@@ -190,5 +245,9 @@ export async function searchProjectEvidence(params: {
   return {
     results: balanced,
     semantic_available: semanticAvailable,
+    retrieval_mode: semanticAvailable ? "hybrid" : "keyword_only",
+    embedding_provider: embeddingProvider,
+    capability_status: capabilityStatus,
+    capability_detail: capabilityDetail,
   };
 }
