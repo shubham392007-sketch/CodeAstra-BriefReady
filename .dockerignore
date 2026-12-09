@@ -1,0 +1,15 @@
+.git
+.env
+.env.*
+!.env.example
+node_modules
+dist
+dist-server
+dist-ssr
+*.tsbuildinfo
+*.log
+server/data
+server/storage
+BriefReady_Round2_PDF_Resources
+.DS_Store
+Thumbs.db

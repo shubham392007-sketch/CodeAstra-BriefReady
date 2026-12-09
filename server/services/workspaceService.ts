@@ -1,0 +1,486 @@
+import crypto from "node:crypto";
+import type { Response } from "express";
+import { getDb } from "../db.js";
+import type { AuthenticatedUser } from "../auth.js";
+
+export type WorkspaceRole = "owner" | "admin" | "editor" | "viewer";
+export type ProjectPermission = "viewer" | "editor";
+export type ProjectScope = "all" | "selected" | "none";
+export type MembershipStatus = "active" | "suspended" | "removed";
+export type InvitationStatus = "pending" | "accepted" | "expired" | "revoked";
+
+export interface WorkspaceRow {
+  id: string;
+  owner_id: string;
+  name: string;
+  max_members: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WorkspaceMemberRow {
+  id: string;
+  workspace_id: string;
+  user_id: string;
+  email: string;
+  display_name: string;
+  avatar_url: string | null;
+  role: WorkspaceRole;
+  status: MembershipStatus;
+  project_scope: ProjectScope;
+  invited_by: string | null;
+  joined_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WorkspaceInvitationRow {
+  id: string;
+  workspace_id: string;
+  invited_by: string;
+  inviter_name: string;
+  email: string;
+  role: "admin" | "editor" | "viewer";
+  project_scope: ProjectScope;
+  project_assignments_json: string;
+  message: string;
+  token_hash: string;
+  status: InvitationStatus;
+  delivery_status: "pending" | "sent" | "failed";
+  delivery_error: string | null;
+  email_message_id: string | null;
+  expires_at: string;
+  sent_at: string | null;
+  accepted_at: string | null;
+  accepted_by: string | null;
+  revoked_at: string | null;
+  revoked_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectRow {
+  id: string;
+  owner_id: string;
+  workspace_id: string | null;
+  name: string;
+  client_name: string | null;
+  category: string | null;
+  description: string | null;
+  status_label: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ResolvedProjectAccess {
+  project: ProjectRow;
+  workspaceId: string | null;
+  workspaceName: string | null;
+  workspaceRole: WorkspaceRole;
+  projectPermission: ProjectPermission;
+  isOwner: boolean;
+  canRead: boolean;
+  canEdit: boolean;
+  canManageConfig: boolean;
+  canDeleteProject: boolean;
+}
+
+export const INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+export function generateInvitationToken(): {
+  rawToken: string;
+  tokenHash: string;
+} {
+  const rawToken = crypto.randomBytes(32).toString("base64url");
+  const tokenHash = hashInvitationToken(rawToken);
+  return { rawToken, tokenHash };
+}
+
+export function hashInvitationToken(rawToken: string): string {
+  return crypto.createHash("sha256").update(rawToken.trim()).digest("hex");
+}
+
+export function maxProjectPermissionForRole(
+  role: WorkspaceRole
+): ProjectPermission {
+  return role === "viewer" ? "viewer" : "editor";
+}
+
+export function clampProjectPermission(
+  role: WorkspaceRole,
+  requested: ProjectPermission
+): ProjectPermission {
+  if (role === "viewer") return "viewer";
+  return requested === "editor" ? "editor" : "viewer";
+}
+
+/**
+ * Ensures the given freelancer user has a primary workspace and an active 'owner' membership row.
+ * Also keeps the owner's email/display_name synced in workspace_members and links unlinked owned projects.
+ */
+export function ensureOwnerWorkspace(user: {
+  id: string;
+  email: string;
+  displayName: string;
+  avatarUrl?: string | null;
+}): WorkspaceRow {
+  const db = getDb();
+  const now = new Date().toISOString();
+  const normalizedEmail = (user.email || "").trim().toLowerCase();
+  const cleanName = (user.displayName || "").trim() || "Freelancer";
+
+  let ws = db
+    .prepare("SELECT * FROM workspaces WHERE owner_id = ?")
+    .get(user.id) as WorkspaceRow | undefined;
+
+  if (!ws) {
+    const wsId = `ws_${crypto.randomUUID().slice(0, 12)}`;
+    const defaultName =
+      cleanName && cleanName !== "Freelancer"
+        ? `${cleanName}'s Workspace`
+        : "BriefReady Studio";
+    db.prepare(
+      `INSERT INTO workspaces (id, owner_id, name, max_members, created_at, updated_at)
+       VALUES (?, ?, ?, 25, ?, ?)`
+    ).run(wsId, user.id, defaultName, now, now);
+
+    ws = db
+      .prepare("SELECT * FROM workspaces WHERE id = ?")
+      .get(wsId) as unknown as WorkspaceRow;
+  }
+
+  const existingMember = db
+    .prepare(
+      "SELECT * FROM workspace_members WHERE workspace_id = ? AND user_id = ?"
+    )
+    .get(ws.id, user.id) as WorkspaceMemberRow | undefined;
+
+  if (!existingMember) {
+    db.prepare(
+      `INSERT INTO workspace_members (
+        id, workspace_id, user_id, email, display_name, avatar_url,
+        role, status, project_scope, invited_by, joined_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 'owner', 'active', 'all', ?, ?, ?, ?)`
+    ).run(
+      `mem_${crypto.randomUUID().slice(0, 12)}`,
+      ws.id,
+      user.id,
+      normalizedEmail,
+      cleanName,
+      user.avatarUrl ?? null,
+      user.id,
+      ws.created_at,
+      now,
+      now
+    );
+  } else if (
+    existingMember.role !== "owner" ||
+    existingMember.status !== "active" ||
+    existingMember.email !== normalizedEmail ||
+    existingMember.display_name !== cleanName
+  ) {
+    db.prepare(
+      `UPDATE workspace_members
+       SET role = 'owner',
+           status = 'active',
+           project_scope = 'all',
+           email = CASE WHEN ? <> '' THEN ? ELSE email END,
+           display_name = CASE WHEN ? <> '' THEN ? ELSE display_name END,
+           avatar_url = COALESCE(?, avatar_url),
+           updated_at = ?
+       WHERE id = ?`
+    ).run(
+      normalizedEmail,
+      normalizedEmail,
+      cleanName,
+      cleanName,
+      user.avatarUrl ?? null,
+      now,
+      existingMember.id
+    );
+  }
+
+  db.prepare(
+    "UPDATE projects SET workspace_id = ? WHERE owner_id = ? AND (workspace_id IS NULL OR workspace_id = '')"
+  ).run(ws.id, user.id);
+
+  return ws;
+}
+
+/**
+ * Keeps active membership profile snapshots fresh when an authenticated teammate hits the API.
+ */
+export function syncAuthenticatedMemberIdentity(user: AuthenticatedUser): void {
+  const db = getDb();
+  const now = new Date().toISOString();
+  const cleanEmail = (user.email || "").trim().toLowerCase();
+  const cleanName = (user.displayName || "").trim();
+  db.prepare(
+    `UPDATE workspace_members
+     SET email = CASE WHEN ? <> '' THEN ? ELSE email END,
+         display_name = CASE WHEN ? <> '' THEN ? ELSE display_name END,
+         avatar_url = COALESCE(?, avatar_url),
+         updated_at = ?
+     WHERE user_id = ? AND status = 'active'`
+  ).run(cleanEmail, cleanEmail, cleanName, cleanName, user.avatarUrl ?? null, now, user.id);
+}
+
+export function expireStaleInvitations(workspaceId?: string): void {
+  const db = getDb();
+  const now = new Date().toISOString();
+  if (workspaceId) {
+    db.prepare(
+      `UPDATE workspace_invitations
+       SET status = 'expired', updated_at = ?
+       WHERE workspace_id = ? AND status = 'pending' AND expires_at <= ?`
+    ).run(now, workspaceId, now);
+  } else {
+    db.prepare(
+      `UPDATE workspace_invitations
+       SET status = 'expired', updated_at = ?
+       WHERE status = 'pending' AND expires_at <= ?`
+    ).run(now, now);
+  }
+}
+
+export function resolveWorkspaceForProject(project: ProjectRow): WorkspaceRow | null {
+  const db = getDb();
+  if (project.workspace_id) {
+    const byId = db
+      .prepare("SELECT * FROM workspaces WHERE id = ?")
+      .get(project.workspace_id) as WorkspaceRow | undefined;
+    if (byId) return byId;
+  }
+  const byOwner = db
+    .prepare("SELECT * FROM workspaces WHERE owner_id = ?")
+    .get(project.owner_id) as WorkspaceRow | undefined;
+  return byOwner ?? null;
+}
+
+export function resolveProjectAccess(
+  projectId: string,
+  userId: string
+): { found: false } | { found: true; access: ResolvedProjectAccess | null; project: ProjectRow } {
+  const db = getDb();
+  const project = db
+    .prepare("SELECT * FROM projects WHERE id = ?")
+    .get(projectId) as ProjectRow | undefined;
+
+  if (!project) {
+    return { found: false };
+  }
+
+  const ws = resolveWorkspaceForProject(project);
+
+  if (project.owner_id === userId) {
+    return {
+      found: true,
+      project,
+      access: {
+        project,
+        workspaceId: ws?.id ?? project.workspace_id ?? null,
+        workspaceName: ws?.name ?? null,
+        workspaceRole: "owner",
+        projectPermission: "editor",
+        isOwner: true,
+        canRead: true,
+        canEdit: true,
+        canManageConfig: true,
+        canDeleteProject: true,
+      },
+    };
+  }
+
+  if (!ws) {
+    return { found: true, project, access: null };
+  }
+
+  const member = db
+    .prepare(
+      `SELECT * FROM workspace_members
+       WHERE workspace_id = ? AND user_id = ? AND status = 'active'`
+    )
+    .get(ws.id, userId) as WorkspaceMemberRow | undefined;
+
+  if (!member) {
+    return { found: true, project, access: null };
+  }
+
+  if (member.role === "owner") {
+    return {
+      found: true,
+      project,
+      access: {
+        project,
+        workspaceId: ws.id,
+        workspaceName: ws.name,
+        workspaceRole: "owner",
+        projectPermission: "editor",
+        isOwner: true,
+        canRead: true,
+        canEdit: true,
+        canManageConfig: true,
+        canDeleteProject: true,
+      },
+    };
+  }
+
+  if (member.project_scope === "none") {
+    return { found: true, project, access: null };
+  }
+
+  let effectivePermission: ProjectPermission;
+  if (member.project_scope === "all") {
+    effectivePermission = maxProjectPermissionForRole(member.role);
+  } else {
+    const grant = db
+      .prepare(
+        `SELECT permission FROM workspace_project_access
+         WHERE workspace_id = ? AND project_id = ? AND user_id = ?`
+      )
+      .get(ws.id, project.id, userId) as { permission: ProjectPermission } | undefined;
+
+    if (!grant) {
+      return { found: true, project, access: null };
+    }
+    effectivePermission = clampProjectPermission(member.role, grant.permission);
+  }
+
+  const canEdit = effectivePermission === "editor" && member.role !== "viewer";
+  const canManageConfig =
+    canEdit && member.role === "admin";
+
+  return {
+    found: true,
+    project,
+    access: {
+      project,
+      workspaceId: ws.id,
+      workspaceName: ws.name,
+      workspaceRole: member.role,
+      projectPermission: effectivePermission,
+      isOwner: false,
+      canRead: true,
+      canEdit,
+      canManageConfig,
+      canDeleteProject: false,
+    },
+  };
+}
+
+export type RequiredProjectLevel = "read" | "edit" | "config" | "owner";
+
+export function assertProjectAccess(
+  projectId: string,
+  userId: string,
+  res: Response,
+  requiredLevel: RequiredProjectLevel = "read"
+): ResolvedProjectAccess | null {
+  const resolution = resolveProjectAccess(projectId, userId);
+  if (!resolution.found) {
+    res.status(404).json({ error: "Project not found." });
+    return null;
+  }
+
+  const access = resolution.access;
+  if (!access || !access.canRead) {
+    res.status(403).json({
+      error: "Forbidden: you do not have access to this project.",
+    });
+    return null;
+  }
+
+  if (requiredLevel === "edit" && !access.canEdit) {
+    res.status(403).json({
+      error: "Forbidden: Viewer permission cannot modify project content.",
+    });
+    return null;
+  }
+
+  if (requiredLevel === "config" && !access.canManageConfig) {
+    res.status(403).json({
+      error: "Forbidden: only workspace owners or admins with edit access can manage project AI configuration.",
+    });
+    return null;
+  }
+
+  if (requiredLevel === "owner" && !access.canDeleteProject) {
+    res.status(403).json({
+      error: "Forbidden: only the workspace owner can perform this operation.",
+    });
+    return null;
+  }
+
+  return access;
+}
+
+export function listAccessibleProjectsForUser(userId: string): Array<{
+  project: ProjectRow;
+  access: ResolvedProjectAccess;
+}> {
+  const db = getDb();
+  const candidates = db
+    .prepare(
+      `SELECT DISTINCT p.*
+       FROM projects p
+       LEFT JOIN workspaces w
+         ON (w.id = p.workspace_id OR (p.workspace_id IS NULL AND w.owner_id = p.owner_id))
+       LEFT JOIN workspace_members wm
+         ON wm.workspace_id = w.id AND wm.user_id = ? AND wm.status = 'active'
+       LEFT JOIN workspace_project_access wpa
+         ON wpa.project_id = p.id AND wpa.user_id = ?
+       WHERE p.owner_id = ?
+          OR (
+            wm.id IS NOT NULL
+            AND (
+              wm.role = 'owner'
+              OR wm.project_scope = 'all'
+              OR (wm.project_scope = 'selected' AND wpa.id IS NOT NULL)
+            )
+          )
+       ORDER BY p.updated_at DESC`
+    )
+    .all(userId, userId, userId) as unknown as ProjectRow[];
+
+  const result: Array<{ project: ProjectRow; access: ResolvedProjectAccess }> = [];
+  for (const proj of candidates) {
+    const resolved = resolveProjectAccess(proj.id, userId);
+    if (resolved.found && resolved.access?.canRead) {
+      result.push({ project: proj, access: resolved.access });
+    }
+  }
+  return result;
+}
+
+export function recordWorkspaceActivity(params: {
+  workspaceId: string;
+  actorId: string;
+  actorName: string;
+  actorEmail: string;
+  action: string;
+  targetUserId?: string | null;
+  targetEmail?: string | null;
+  projectId?: string | null;
+  metadata?: Record<string, unknown>;
+}): void {
+  const db = getDb();
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO workspace_activity (
+      id, workspace_id, actor_id, actor_name, actor_email,
+      action, target_user_id, target_email, project_id, metadata_json, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    `act_${crypto.randomUUID().slice(0, 12)}`,
+    params.workspaceId,
+    params.actorId,
+    params.actorName,
+    params.actorEmail,
+    params.action,
+    params.targetUserId ?? null,
+    params.targetEmail ?? null,
+    params.projectId ?? null,
+    JSON.stringify(params.metadata ?? {}),
+    now
+  );
+}

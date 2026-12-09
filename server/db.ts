@@ -1,21 +1,38 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export const DATA_DIR = path.resolve(__dirname, "data");
-export const STORAGE_DIR = path.resolve(__dirname, "storage", "sources");
-const MIGRATIONS_DIR = path.resolve(__dirname, "migrations");
+const candidateMigrations = path.resolve(__dirname, "migrations");
+const MIGRATIONS_DIR = fs.existsSync(candidateMigrations)
+  ? candidateMigrations
+  : path.resolve(process.cwd(), "server", "migrations");
+const defaultServerRoot = process.env.VERCEL
+  ? path.join(os.tmpdir(), "briefready")
+  : fs.existsSync(candidateMigrations)
+    ? __dirname
+    : path.resolve(process.cwd(), "server");
+
+export const DATA_DIR = process.env.BRIEFREADY_DATA_DIR
+  ? path.resolve(process.env.BRIEFREADY_DATA_DIR)
+  : path.resolve(defaultServerRoot, "data");
+export const STORAGE_DIR = process.env.BRIEFREADY_DATA_DIR
+  ? path.resolve(DATA_DIR, "storage", "sources")
+  : path.resolve(defaultServerRoot, "storage", "sources");
+
+export function getEffectiveDbPath(): string {
+  return process.env.BRIEFREADY_DB_PATH || path.join(DATA_DIR, "briefready.db");
+}
 
 let dbInstance: DatabaseSync | null = null;
 
 export function getDb(): DatabaseSync {
   if (dbInstance) return dbInstance;
 
-  const dbPath =
-    process.env.BRIEFREADY_DB_PATH || path.join(DATA_DIR, "briefready.db");
+  const dbPath = getEffectiveDbPath();
 
   if (dbPath !== ":memory:") {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -55,15 +72,47 @@ function runMigrations(db: DatabaseSync): void {
     const existing = appliedStmt.get(file) as { id: string } | undefined;
     if (!existing) {
       const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, file), "utf8");
-      db.exec(sql);
+      try {
+        db.exec(sql);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!/duplicate column name/i.test(msg)) {
+          throw err;
+        }
+        // Run statement-by-statement so already-applied ADD COLUMN statements are skipped safely
+        const stmts = sql
+          .split(/;\s*(?:\r?\n|$)/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        for (const stmt of stmts) {
+          try {
+            db.exec(`${stmt};`);
+          } catch (stmtErr) {
+            const stmtMsg =
+              stmtErr instanceof Error ? stmtErr.message : String(stmtErr);
+            if (!/duplicate column name/i.test(stmtMsg)) {
+              throw stmtErr;
+            }
+          }
+        }
+      }
       insertStmt.run(file, new Date().toISOString());
     }
   }
 }
 
-export function closeDbForTest(): void {
+export function closeDb(): void {
   if (dbInstance) {
+    try {
+      dbInstance.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    } catch {
+      // Ignore checkpoint errors if database is already closing/readonly
+    }
     dbInstance.close();
     dbInstance = null;
   }
+}
+
+export function closeDbForTest(): void {
+  closeDb();
 }

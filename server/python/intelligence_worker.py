@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional
 
@@ -23,6 +24,11 @@ def http_json(url: str, payload: Dict[str, Any], timeout: int = 45) -> Dict[str,
         headers={"Content-Type": "application/json"},
         method="POST",
     )
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    if host in ("127.0.0.1", "localhost", "::1"):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
@@ -217,7 +223,7 @@ def extract_docx(file_path: str) -> Dict[str, Any]:
         seq += 1
         para_num += 1
 
-    for table in document.tables:
+    for table_idx, table in enumerate(document.tables):
         lines: List[str] = []
         for row in table.rows:
             cells = [c.text.strip().replace("\n", " ") for c in row.cells]
@@ -225,10 +231,10 @@ def extract_docx(file_path: str) -> Dict[str, Any]:
                 lines.append(" | ".join(cells))
         if lines:
             blocks.append({
-                "content": "\n".join(lines),
+                "content": f"[Table {table_idx + 1}]\n" + "\n".join(lines),
                 "content_type": "table",
                 "page_number": None,
-                "paragraph_number": None,
+                "paragraph_number": table_idx + 1,
                 "line_start": None,
                 "line_end": None,
                 "bounding_box": None,
@@ -237,6 +243,31 @@ def extract_docx(file_path: str) -> Dict[str, Any]:
                 "sequence_number": seq,
             })
             seq += 1
+
+    # Extract non-empty header/footer notes if present
+    seen_hf = set()
+    for sec in document.sections:
+        for hf in (sec.header, sec.footer):
+            if not hf:
+                continue
+            for para in hf.paragraphs:
+                text = (para.text or "").strip()
+                if text and text not in seen_hf:
+                    seen_hf.add(text)
+                    blocks.append({
+                        "content": text,
+                        "content_type": "paragraph",
+                        "page_number": None,
+                        "paragraph_number": para_num,
+                        "line_start": None,
+                        "line_end": None,
+                        "bounding_box": None,
+                        "extraction_method": "python_docx_header_footer",
+                        "extraction_confidence": None,
+                        "sequence_number": seq,
+                    })
+                    seq += 1
+                    para_num += 1
 
     if len(blocks) == 0:
         return {"status": "Failed", "blocks": [], "warnings": [], "error": "DOCX document is empty."}

@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { motion, useMotionValue, useReducedMotion, useSpring } from "framer-motion";
 import {
+  BriefcaseBusiness,
+  Building2,
   ArrowRight,
   KeyRound,
   Lock,
@@ -28,6 +30,26 @@ import {
   StudioMarkerSvg,
 } from "@/components/auth/illustrations/FreelancerStudioGear";
 import { useAuth } from "@/context/AuthContext";
+import {
+  evaluatePasswordStrength,
+  toSafeAuthErrorMessage,
+  validateAuthForm,
+} from "@/lib/authFormValidation";
+import {
+  INTENDED_SIGNUP_ROLE_STORAGE_KEY,
+  POST_AUTH_NEXT_STORAGE_KEY,
+  getDefaultDashboardForRole,
+  isPathAllowedForRole,
+  sanitizeReturnToPath,
+} from "@/lib/routeGuardHelpers";
+import {
+  resendSignupVerificationEmail,
+  sendPasswordRecoveryEmail,
+  signInWithEmailPassword,
+  signInWithGitHubOAuth,
+  signInWithGoogleOAuth,
+  signUpWithEmailPassword,
+} from "@/lib/supabaseAuth";
 import { supabase } from "@/lib/supabaseClient";
 import { cn } from "@/lib/utils";
 
@@ -38,34 +60,69 @@ export type AuthMode =
   | "reset"
   | "verify";
 
-function evaluatePasswordStrength(pw: string): {
-  score: number;
-  label: string;
-  barColor: string;
-} {
-  if (!pw) return { score: 0, label: "Minimum 8 characters", barColor: "bg-ink/20" };
-  let score = 0;
-  if (pw.length >= 8) score += 1;
-  if (/[A-Z]/.test(pw) && /[a-z]/.test(pw)) score += 1;
-  if (/\d/.test(pw)) score += 1;
-  if (/[^A-Za-z0-9]/.test(pw)) score += 1;
+type ActiveAuthAction = "email" | "google" | "github" | "demo" | null;
 
-  if (pw.length < 8) {
-    return { score: 1, label: "Too short (minimum 8 characters)", barColor: "bg-kesari" };
-  }
-  if (score <= 2) {
-    return { score: 2, label: "Fair — add numbers or symbols", barColor: "bg-haldi" };
-  }
-  if (score === 3) {
-    return { score: 3, label: "Good password", barColor: "bg-mor" };
-  }
-  return { score: 4, label: "Strong password", barColor: "bg-neem" };
-}
+const DEMO_ACCOUNT_EMAIL = "shubham392007@gmail.com";
+const DEMO_ACCOUNT_PASSWORD = "Shubham@392007";
+
+const GoogleIcon: React.FC = () => (
+  <svg aria-hidden="true" className="h-4 w-4 shrink-0" viewBox="0 0 24 24">
+    <path
+      fill="#4285F4"
+      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+    />
+    <path
+      fill="#34A853"
+      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+    />
+    <path
+      fill="#FBBC05"
+      d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+    />
+    <path
+      fill="#EA4335"
+      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+    />
+  </svg>
+);
+
+const GitHubIcon: React.FC = () => (
+  <svg
+    aria-hidden="true"
+    className="h-4 w-4 shrink-0"
+    viewBox="0 0 24 24"
+    fill="currentColor"
+  >
+    <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.71.08-.71 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.02 11.02 0 0 1 5.8 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.14 0 1.55-.01 2.8-.01 3.18 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z" />
+  </svg>
+);
 
 export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
+  const location = useLocation();
   const navigate = useNavigate();
-  const { user, loading: authLoading } = useAuth();
+  const { isAuthenticated, loading: authLoading, profile, authError } = useAuth();
   const shouldReduce = useReducedMotion();
+
+  const searchParams = useMemo(
+    () => new URLSearchParams(location.search),
+    [location.search]
+  );
+
+  const explicitNextParam = searchParams.get("next");
+  const postAuthDestination = useMemo(() => {
+    const fallback = getDefaultDashboardForRole(profile?.role);
+    const candidate = sanitizeReturnToPath(explicitNextParam, fallback);
+    if (profile?.role && !isPathAllowedForRole(candidate, profile.role)) {
+      return fallback;
+    }
+    return candidate;
+  }, [explicitNextParam, profile?.role]);
+
+  const initialAccountType =
+    searchParams.get("type") === "client" ? "client" : "freelancer";
+  const [accountType, setAccountType] = useState<"freelancer" | "client">(
+    initialAccountType
+  );
 
   const pointerX = useMotionValue(0);
   const pointerY = useMotionValue(0);
@@ -86,21 +143,50 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [focusedField, setFocusedField] = useState<AuthFocusedField>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const [activeAction, setActiveAction] = useState<ActiveAuthAction>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [pendingVerifyEmail, setPendingVerifyEmail] = useState<string | null>(null);
+  const [resendingVerify, setResendingVerify] = useState(false);
+
+  const submitting = activeAction !== null;
 
   useEffect(() => {
     setError(null);
     setNotice(null);
+    setPendingVerifyEmail(null);
     setFocusedField(null);
+    if (mode === "signup") {
+      setAccountType(searchParams.get("type") === "client" ? "client" : "freelancer");
+    }
+
+    if (mode === "verify" && typeof window !== "undefined") {
+      const searchParams = new URLSearchParams(window.location.search);
+      const hashParams = new URLSearchParams(
+        window.location.hash.replace(/^#/, "")
+      );
+      const urlErr =
+        searchParams.get("error_description") ||
+        hashParams.get("error_description") ||
+        searchParams.get("error") ||
+        hashParams.get("error");
+      if (urlErr) {
+        setError(
+          "Your email verification link is invalid or has expired. Request a new verification link below."
+        );
+      }
+    }
   }, [mode]);
 
   useEffect(() => {
-    if (!authLoading && user && (mode === "login" || mode === "signup")) {
-      navigate("/app/dashboard", { replace: true });
+    if (
+      !authLoading &&
+      isAuthenticated &&
+      (mode === "login" || mode === "signup")
+    ) {
+      navigate(postAuthDestination, { replace: true });
     }
-  }, [authLoading, user, mode, navigate]);
+  }, [authLoading, isAuthenticated, mode, navigate, postAuthDestination]);
 
   const passwordStrength = useMemo(
     () => evaluatePasswordStrength(password),
@@ -110,81 +196,162 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
   const passwordsMatch =
     confirmPassword.length > 0 && password === confirmPassword;
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!supabase) {
-      setError("Supabase authentication is not configured in environment.");
-      return;
+  const handleResendVerification = async () => {
+    const targetEmail = (pendingVerifyEmail || email).trim();
+    if (!targetEmail || resendingVerify) return;
+    setError(null);
+    setResendingVerify(true);
+    try {
+      await resendSignupVerificationEmail(targetEmail);
+      setNotice(
+        `Verification email re-sent to ${targetEmail}. Check your inbox and spam folder.`
+      );
+    } catch (err) {
+      setError(toSafeAuthErrorMessage(err, "signup"));
+    } finally {
+      setResendingVerify(false);
     }
+  };
+
+  const handleDemoLogin = async () => {
+    if (activeAction !== null) return;
     setError(null);
     setNotice(null);
-    setSubmitting(true);
+    setActiveAction("demo");
+
+    try {
+      const data = await signInWithEmailPassword({
+        email: DEMO_ACCOUNT_EMAIL,
+        password: DEMO_ACCOUNT_PASSWORD,
+      });
+      if (data.session && mode !== "login" && mode !== "signup") {
+        navigate(postAuthDestination, { replace: true });
+      }
+    } catch (err) {
+      setError(toSafeAuthErrorMessage(err, "login"));
+    } finally {
+      setActiveAction(null);
+    }
+  };
+
+  const handleOAuthStart = async (provider: "google" | "github") => {
+    if (activeAction !== null) return;
+    setError(null);
+    setNotice(null);
+    setActiveAction(provider);
+
+    try {
+      try {
+        if (explicitNextParam) {
+          window.sessionStorage.setItem(
+            POST_AUTH_NEXT_STORAGE_KEY,
+            postAuthDestination
+          );
+        } else {
+          window.sessionStorage.removeItem(POST_AUTH_NEXT_STORAGE_KEY);
+        }
+        if (mode === "signup" && accountType === "client") {
+          window.sessionStorage.setItem(
+            INTENDED_SIGNUP_ROLE_STORAGE_KEY,
+            "client"
+          );
+        } else {
+          window.sessionStorage.removeItem(INTENDED_SIGNUP_ROLE_STORAGE_KEY);
+        }
+      } catch {
+        // ignore storage errors
+      }
+      const result =
+        provider === "google"
+          ? await signInWithGoogleOAuth()
+          : await signInWithGitHubOAuth();
+
+      if (!result.url) {
+        throw new Error("Missing OAuth redirect URL.");
+      }
+      // Supabase SDK handles the browser redirect; keep button disabled until navigation
+    } catch (err) {
+      setError(toSafeAuthErrorMessage(err, "oauth"));
+      setActiveAction(null);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (activeAction !== null) return;
+
+    setError(null);
+    setNotice(null);
+
+    if (mode !== "verify") {
+      const validationError = validateAuthForm(mode, {
+        fullName,
+        email,
+        password,
+        confirmPassword,
+      });
+      if (validationError) {
+        setError(validationError);
+        return;
+      }
+    }
+
+    setActiveAction("email");
 
     try {
       if (mode === "signup") {
-        if (!fullName.trim()) {
-          throw new Error("Full name is required.");
-        }
-        if (password.length < 8) {
-          throw new Error("Password must be at least 8 characters.");
-        }
-        if (password !== confirmPassword) {
-          throw new Error("Passwords do not match.");
-        }
-
-        const { data, error: signUpErr } = await supabase.auth.signUp({
-          email: email.trim(),
+        const data = await signUpWithEmailPassword({
+          email,
           password,
-          options: {
-            emailRedirectTo: `${window.location.origin}/verify-email`,
-            data: {
-              full_name: fullName.trim(),
-            },
-          },
+          fullName,
+          accountType,
         });
-        if (signUpErr) throw signUpErr;
 
-        if (data.session) {
-          navigate("/app/dashboard", { replace: true });
+        if (data.alreadyRegistered) {
+          setError(
+            "An account with this email is already registered (via Email, Google, or GitHub). Please sign in or reset your password."
+          );
           return;
         }
+
+        if (data.session) {
+          navigate(
+            accountType === "client" ? "/client/dashboard" : postAuthDestination,
+            { replace: true }
+          );
+          return;
+        }
+        setPendingVerifyEmail(email.trim());
         setNotice(
-          "Account created! Check your email inbox to verify your freelancer account before signing in."
+          `Account created! Check your email inbox (and spam folder) to verify your ${accountType} account before signing in.`
         );
       } else if (mode === "login") {
-        const { error: signInErr } = await supabase.auth.signInWithPassword({
-          email: email.trim(),
-          password,
-        });
-        if (signInErr) throw signInErr;
-        navigate("/app/dashboard", { replace: true });
+        await signInWithEmailPassword({ email, password });
       } else if (mode === "forgot") {
-        const { error: resetErr } = await supabase.auth.resetPasswordForEmail(
-          email.trim(),
-          { redirectTo: `${window.location.origin}/reset-password` }
-        );
-        if (resetErr) throw resetErr;
+        await sendPasswordRecoveryEmail(email);
         setNotice(
-          "Password reset instructions sent! Check your email to set a new password."
+          "If an account exists for that email, we've sent password reset instructions. Check your inbox."
         );
       } else if (mode === "reset") {
-        if (password.length < 8) {
-          throw new Error("New password must be at least 8 characters.");
-        }
-        if (password !== confirmPassword) {
-          throw new Error("Passwords do not match.");
+        if (!supabase) {
+          throw new Error("Supabase authentication is not configured.");
         }
         const { error: updateErr } = await supabase.auth.updateUser({
           password,
         });
         if (updateErr) throw updateErr;
         setNotice("Password updated! Redirecting to your workspace...");
-        window.setTimeout(() => navigate("/app/dashboard"), 1200);
+        window.setTimeout(
+          () => navigate(getDefaultDashboardForRole(profile?.role)),
+          1200
+        );
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Authentication failed.");
+      setError(
+        toSafeAuthErrorMessage(err, mode === "verify" ? "login" : mode)
+      );
     } finally {
-      setSubmitting(false);
+      setActiveAction(null);
     }
   };
 
@@ -193,19 +360,28 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
     { badge: string; stamp: string; heading: string; subtitle: string }
   > = {
     login: {
-      badge: "FREELANCER WORKSPACE",
+      badge: "BRIEFREADY WORKSPACE",
       stamp: "PRIVATE RLS",
       heading: "Welcome back.",
       subtitle:
-        "Your projects, requirements and evidence-backed briefs are right where you left them.",
+        "Sign in to open your Freelancer Studio or Client Hiring Workspace.",
     },
-    signup: {
-      badge: "FREELANCER WORKSPACE",
-      stamp: "NEW STUDIO",
-      heading: "Let's get your workspace ready.",
-      subtitle:
-        "Create your private space for turning client requests into clear project briefs.",
-    },
+    signup:
+      accountType === "client"
+        ? {
+            badge: "CLIENT WORKSPACE",
+            stamp: "HIRING PORTAL",
+            heading: "Launch your client hiring studio.",
+            subtitle:
+              "Publish opportunities, discover vetted BriefReady freelancers, evaluate applications, and manage projects.",
+          }
+        : {
+            badge: "FREELANCER WORKSPACE",
+            stamp: "NEW STUDIO",
+            heading: "Let's get your workspace ready.",
+            subtitle:
+              "Create your private space for turning client requests into clear project briefs.",
+          },
     forgot: {
       badge: "ACCOUNT RECOVERY",
       stamp: "RESET LINK",
@@ -218,14 +394,14 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
       stamp: "NEW PASSWORD",
       heading: "Set a fresh password.",
       subtitle:
-        "Choose a strong new password for your BriefReady freelancer account.",
+        "Choose a strong new password for your BriefReady account.",
     },
     verify: {
       badge: "EMAIL VERIFICATION",
       stamp: "CONFIRMED",
       heading: "Email verification.",
       subtitle:
-        "Confirm your email address to activate your BriefReady freelancer workspace.",
+        "Confirm your email address to activate your BriefReady workspace.",
     },
   };
 
@@ -237,9 +413,20 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
 
       <header className="relative z-10 border-b-2 border-ink bg-cream/95 px-4 sm:px-6 py-3.5">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
-          <Link to="/" className="inline-flex items-center gap-2">
-            <Logo />
-          </Link>
+          <div className="flex items-center gap-3">
+            <Link to="/" className="inline-flex items-center gap-2">
+              <Logo />
+            </Link>
+            <button
+              type="button"
+              onClick={handleDemoLogin}
+              disabled={submitting}
+              aria-label="Open Demo Account"
+              className="br-btn br-btn-haldi px-3.5 py-2 text-xs"
+            >
+              {activeAction === "demo" ? "Opening Demo..." : "DEMO"}
+            </button>
+          </div>
           <div className="flex items-center gap-2">
             <Link
               to="/login"
@@ -303,7 +490,7 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
               stampText={activeCopy.stamp}
               heading={activeCopy.heading}
               subtitle={activeCopy.subtitle}
-              error={error}
+              error={error ?? authError?.message ?? null}
               notice={notice}
               footer={
                 <div className="flex flex-wrap items-center justify-between gap-2 font-ui text-xs text-ink/80">
@@ -338,21 +525,135 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
                 <div className="mt-6 space-y-4">
                   <div className="rounded-lg border-[1.5px] border-ink bg-cream-2 p-4 font-ui text-xs leading-relaxed text-ink/85">
                     <Mail size={18} className="mb-2 text-ink" />
-                    If you opened your verification link from email, your session
-                    is verified. Continue to sign in or open your dashboard.
+                    {isAuthenticated
+                      ? "Your email address is verified and your BriefReady session is active."
+                      : "If you opened your verification link from email, continue to sign in. If the link expired, enter your email below to resend it."}
                   </div>
+                  {!isAuthenticated && (
+                    <div className="space-y-2.5">
+                      <AuthField
+                        id="verify-resend-email"
+                        label="Email Address"
+                        type="email"
+                        value={email}
+                        onChange={setEmail}
+                        placeholder="you@studio.com"
+                        autoComplete="email"
+                        disabled={resendingVerify}
+                        icon={<Mail size={15} />}
+                      />
+                      <button
+                        type="button"
+                        disabled={resendingVerify || !email.trim()}
+                        onClick={() => void handleResendVerification()}
+                        className="br-btn br-btn-ghost w-full justify-center py-2.5 text-xs disabled:opacity-50"
+                      >
+                        {resendingVerify
+                          ? "Resending..."
+                          : "Resend Verification Email"}
+                      </button>
+                    </div>
+                  )}
                   <Link
-                    to={user ? "/app/dashboard" : "/login"}
+                    to={
+                      isAuthenticated
+                        ? getDefaultDashboardForRole(profile?.role)
+                        : "/login"
+                    }
                     className="br-btn br-btn-haldi w-full justify-center py-3"
                   >
                     <span>
-                      {user ? "Open Dashboard" : "Continue to Sign In"}
+                      {isAuthenticated ? "Open Dashboard" : "Continue to Sign In"}
                     </span>
                     <ArrowRight size={14} />
                   </Link>
                 </div>
               ) : (
-                <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+                <div className="mt-5 space-y-4">
+                  {mode === "signup" && (
+                    <div className="space-y-1.5">
+                      <p className="font-mono text-[10px] font-bold uppercase tracking-wider text-ink/65">
+                        Choose your workspace
+                      </p>
+                      <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Account workspace type">
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={accountType === "freelancer"}
+                          disabled={submitting}
+                          onClick={() => setAccountType("freelancer")}
+                          className={cn(
+                            "flex items-center justify-center gap-2 rounded-lg border-2 border-ink px-3 py-2.5 font-ui text-xs font-bold transition-all",
+                            accountType === "freelancer"
+                              ? "bg-haldi text-ink shadow-sticker"
+                              : "bg-cream text-ink/75 hover:bg-white"
+                          )}
+                        >
+                          <BriefcaseBusiness size={14} />
+                          <span>Freelancer</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={accountType === "client"}
+                          disabled={submitting}
+                          onClick={() => setAccountType("client")}
+                          className={cn(
+                            "flex items-center justify-center gap-2 rounded-lg border-2 border-ink px-3 py-2.5 font-ui text-xs font-bold transition-all",
+                            accountType === "client"
+                              ? "bg-mor text-ink shadow-sticker"
+                              : "bg-cream text-ink/75 hover:bg-white"
+                          )}
+                        >
+                          <Building2 size={14} />
+                          <span>Client</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {(mode === "login" || mode === "signup") && (
+                    <>
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => void handleOAuthStart("google")}
+                          className="br-btn br-btn-ghost w-full justify-center py-2.5 text-xs disabled:opacity-50"
+                        >
+                          <GoogleIcon />
+                          <span>
+                            {activeAction === "google"
+                              ? "Connecting..."
+                              : "Google"}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => void handleOAuthStart("github")}
+                          className="br-btn br-btn-ghost w-full justify-center py-2.5 text-xs disabled:opacity-50"
+                        >
+                          <GitHubIcon />
+                          <span>
+                            {activeAction === "github"
+                              ? "Connecting..."
+                              : "GitHub"}
+                          </span>
+                        </button>
+                      </div>
+
+                      <div className="relative flex items-center py-1">
+                        <div className="flex-grow border-t border-ink/20" />
+                        <span className="mx-3 shrink font-mono text-[10px] font-bold uppercase tracking-wider text-ink/55">
+                          or with email
+                        </span>
+                        <div className="flex-grow border-t border-ink/20" />
+                      </div>
+                    </>
+                  )}
+
+                  <form onSubmit={handleSubmit} className="space-y-4" noValidate>
                   {mode === "signup" && (
                     <AuthField
                       id="auth-full-name"
@@ -364,6 +665,7 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
                       onBlur={() => setFocusedField(null)}
                       placeholder="e.g. Aarav Sharma"
                       autoComplete="name"
+                      disabled={submitting}
                       icon={<User size={15} />}
                     />
                   )}
@@ -379,6 +681,7 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
                       onBlur={() => setFocusedField(null)}
                       placeholder="you@studio.com"
                       autoComplete="email"
+                      disabled={submitting}
                       icon={<Mail size={15} />}
                     />
                   )}
@@ -397,6 +700,7 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
                         mode === "login" ? "current-password" : "new-password"
                       }
                       minLength={8}
+                      disabled={submitting}
                       icon={<Lock size={15} />}
                       hint={
                         mode === "signup" || mode === "reset" ? (
@@ -439,6 +743,7 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
                       placeholder="Re-enter password"
                       autoComplete="new-password"
                       minLength={8}
+                      disabled={submitting}
                       icon={<Lock size={15} />}
                       hint={
                         confirmPassword.length > 0 ? (
@@ -485,18 +790,33 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
                       <KeyRound size={15} />
                     )}
                     <span>
-                      {submitting
+                      {activeAction === "email"
                         ? "Please wait..."
                         : mode === "login"
                           ? "Sign In"
                           : mode === "signup"
-                            ? "Create Freelancer Account"
+                            ? accountType === "client"
+                              ? "Create Client Account"
+                              : "Create Freelancer Account"
                             : mode === "forgot"
                               ? "Send Reset Link"
                               : "Update Password"}
                     </span>
                   </button>
-                </form>
+                  {mode === "signup" && pendingVerifyEmail && (
+                    <button
+                      type="button"
+                      disabled={resendingVerify}
+                      onClick={() => void handleResendVerification()}
+                      className="br-btn br-btn-ghost w-full justify-center py-2.5 text-xs disabled:opacity-50"
+                    >
+                      {resendingVerify
+                        ? "Resending verification email..."
+                        : `Resend verification email to ${pendingVerifyEmail}`}
+                    </button>
+                  )}
+                  </form>
+                </div>
               )}
             </AuthCardShell>
 

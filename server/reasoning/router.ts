@@ -5,6 +5,8 @@ import {
   DEFAULT_OLLAMA_BASE_URL,
   DEFAULT_ONLINE_MODEL,
   getCentralSarvamApiKey,
+  isCloudDeployment,
+  isLoopbackUrl,
 } from "../providers.js";
 import { OllamaReasoningAdapter } from "./ollamaAdapter.js";
 import { SarvamReasoningAdapter } from "./sarvamAdapter.js";
@@ -76,12 +78,19 @@ export function resolveProjectProvider(
     };
   }
 
+  const resolvedOllamaUrl = cfg?.ollama_base_url || DEFAULT_OLLAMA_BASE_URL;
+  if (isCloudDeployment() && isLoopbackUrl(resolvedOllamaUrl)) {
+    throw new Error(
+      `Offline Mode is unavailable in this cloud deployment because local Ollama (${resolvedOllamaUrl}) is not reachable from the server. Switch this project to Online Mode (Sarvam AI) or configure a reachable Ollama endpoint.`
+    );
+  }
+
   return {
     projectId,
     processingMode: "offline",
     provider: "ollama",
     modelIdentifier: DEFAULT_OFFLINE_MODEL,
-    ollamaBaseUrl: cfg?.ollama_base_url || DEFAULT_OLLAMA_BASE_URL,
+    ollamaBaseUrl: resolvedOllamaUrl,
   };
 }
 

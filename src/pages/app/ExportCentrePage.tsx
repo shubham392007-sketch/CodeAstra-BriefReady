@@ -20,7 +20,7 @@ import { useProjects } from "@/context/ProjectContext";
 import type { BriefExportRecord, RealBriefDraft } from "@/data/appTypes";
 import {
   createBriefExportApi,
-  getBriefExportDownloadUrl,
+  downloadBriefExportApi,
   getFullBriefApi,
 } from "@/lib/api";
 import {
@@ -465,11 +465,7 @@ export const ExportCentrePage: React.FC = () => {
     try {
       const rec = await createBriefExportApi(selectedProjectId, fmt);
       setLegacyExports((prev) => [rec, ...prev]);
-      window.open(
-        getBriefExportDownloadUrl(selectedProjectId, rec.id),
-        "_blank",
-        "noopener"
-      );
+      await downloadBriefExportApi(selectedProjectId, rec.id, rec.filename);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Brief export failed.");
     } finally {
@@ -1247,15 +1243,26 @@ export const ExportCentrePage: React.FC = () => {
           {legacyExports.length > 0 && (
             <div className="mt-3 flex flex-wrap gap-2">
               {legacyExports.slice(0, 6).map((e) => (
-                <a
+                <button
                   key={e.id}
-                  href={getBriefExportDownloadUrl(selectedProjectId, e.id)}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                  type="button"
+                  onClick={() => {
+                    void downloadBriefExportApi(
+                      selectedProjectId,
+                      e.id,
+                      e.filename
+                    ).catch((err) =>
+                      setError(
+                        err instanceof Error
+                          ? err.message
+                          : "Export download failed."
+                      )
+                    );
+                  }}
                   className="inline-flex items-center gap-1 rounded border border-ink bg-white px-2.5 py-1 font-mono text-[10px] hover:bg-haldi"
                 >
                   <FileText size={11} /> {e.filename}
-                </a>
+                </button>
               ))}
             </div>
           )}

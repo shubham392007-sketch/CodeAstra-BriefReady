@@ -12,12 +12,14 @@ process.env.BRIEFREADY_ENCRYPTION_KEY =
 
 const { createApp } = await import("./index.js");
 const { closeDbForTest } = await import("./db.js");
+const { createSupabaseTestUser } = await import("./testAuthHelper.js");
 
 const app = createApp();
 const server = app.listen(0, "127.0.0.1");
 await new Promise<void>((resolve) => server.once("listening", resolve));
 const addr = server.address() as { port: number };
 const baseUrl = `http://127.0.0.1:${addr.port}`;
+const cleanups: Array<() => Promise<void>> = [];
 
 async function waitForSourcesSettled(
   projectId: string,
@@ -97,18 +99,10 @@ for idx, text in enumerate(["SCREENSHOT ONE: LOGIN", "SCREENSHOT TWO: CART"], st
 `,
   ]);
 
-  // Register user
-  const regRes = await fetch(`${baseUrl}/api/auth/register`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      email: "p2@test.local",
-      password: "password123",
-      display_name: "Phase 2 Tester",
-    }),
-  });
-  assert.equal(regRes.status, 201);
-  const { token } = (await regRes.json()) as { token: string };
+  // Authenticate Supabase test user
+  const session = await createSupabaseTestUser("Phase 2 Tester", "p2");
+  cleanups.push(session.cleanup);
+  const { token } = session;
 
   // Create Offline Project A
   const projARes = await fetch(`${baseUrl}/api/projects`, {
@@ -309,8 +303,8 @@ for idx, text in enumerate(["SCREENSHOT ONE: LOGIN", "SCREENSHOT TWO: CART"], st
   );
 
   // Verify Online Mode without Sarvam key fails cleanly without falling back to Ollama
-  const prevSarvamKey = process.env.SARVAM_API_KEY;
-  delete process.env.SARVAM_API_KEY;
+  const savedSarvamKey = process.env.SARVAM_API_KEY;
+  process.env.SARVAM_API_KEY = "";
   try {
     const onlineNoKeyRes = await fetch(`${baseUrl}/api/projects`, {
       method: "POST",
@@ -342,12 +336,11 @@ for idx, text in enumerate(["SCREENSHOT ONE: LOGIN", "SCREENSHOT TWO: CART"], st
     const settledOnline = await waitForSourcesSettled(onlineProj.id, token, 1);
     assert.equal(settledOnline[0].processing_status, "Failed");
     assert.ok(
-      settledOnline[0].error_status?.includes("Sarvam API subscription key")
+      settledOnline[0].error_status?.includes("SARVAM_API_KEY") ||
+        settledOnline[0].error_status?.includes("Sarvam API subscription key")
     );
   } finally {
-    if (prevSarvamKey !== undefined) {
-      process.env.SARVAM_API_KEY = prevSarvamKey;
-    }
+    process.env.SARVAM_API_KEY = savedSarvamKey;
   }
 
   // Targeted status semantics coverage:
@@ -410,7 +403,8 @@ for idx, text in enumerate(["SCREENSHOT ONE: LOGIN", "SCREENSHOT TWO: CART"], st
   assert.ok(failAnalysisRes.status >= 400, "Unavailable provider must fail cleanly");
 });
 
-test.after(() => {
+test.after(async () => {
+  await Promise.all(cleanups.map((fn) => fn()));
   server.closeAllConnections?.();
   server.close();
   closeDbForTest();

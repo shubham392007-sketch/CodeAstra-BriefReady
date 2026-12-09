@@ -4,9 +4,12 @@ import { Router, type Request, type Response } from "express";
 import { requireUser } from "../auth.js";
 import {
   deleteProjectFromCloud,
+  hasCompletedFullUserHydration,
   hasLocalProjectsForUser,
   hydrateUserFromCloud,
+  hydrateWorkspacesForUser,
   syncProjectToCloud,
+  syncWorkspaceToCloud,
   triggerProjectCloudSync,
 } from "../cloudSync.js";
 import { decryptSecret, encryptSecret } from "../crypto.js";
@@ -17,25 +20,27 @@ import {
   DEFAULT_OLLAMA_BASE_URL,
   DEFAULT_ONLINE_MODEL,
   getCentralSarvamApiKey,
+  isCloudDeployment,
+  isLoopbackUrl,
   testOllamaConnection,
   testSarvamConnection,
 } from "../providers.js";
 import { ProjectDocumentDataService } from "../services/projectDocumentDataService.js";
+import {
+  assertProjectAccess,
+  ensureOwnerWorkspace,
+  listAccessibleProjectsForUser,
+  type ProjectRow,
+} from "../services/workspaceService.js";
+import { getLocalWorkerAvailability } from "../services/workerOrchestrator.js";
+import {
+  deletePrivateStorageObjects,
+  isSupabaseConfigured,
+} from "../supabase.js";
+import { paramStr } from "./routeParams.js";
 
 export const projectsRouter = Router();
 projectsRouter.use(requireUser);
-
-interface ProjectRow {
-  id: string;
-  owner_id: string;
-  name: string;
-  client_name: string | null;
-  category: string | null;
-  description: string | null;
-  status_label: string;
-  created_at: string;
-  updated_at: string;
-}
 
 interface ConfigRow {
   id: string;
@@ -77,38 +82,25 @@ export function assertProjectOwnership(
   userId: string,
   res: Response
 ): ProjectRow | null {
-  const db = getDb();
-  const project = db
-    .prepare("SELECT * FROM projects WHERE id = ?")
-    .get(projectId) as ProjectRow | undefined;
-
-  if (!project) {
-    res.status(404).json({ error: "Project not found." });
-    return null;
-  }
-
-  if (project.owner_id !== userId) {
-    res
-      .status(403)
-      .json({ error: "Forbidden: you do not own this project." });
-    return null;
-  }
-
-  return project;
+  const access = assertProjectAccess(projectId, userId, res, "read");
+  return access ? access.project : null;
 }
 
 projectsRouter.get("/", async (req: Request, res: Response) => {
-  if (!hasLocalProjectsForUser(req.user!.id)) {
+  await hydrateWorkspacesForUser(req.user!.id).catch(() => undefined);
+  if (
+    !hasLocalProjectsForUser(req.user!.id) ||
+    (process.env.VERCEL && !hasCompletedFullUserHydration(req.user!.id))
+  ) {
     await hydrateUserFromCloud(req.user!.id);
   } else {
     void hydrateUserFromCloud(req.user!.id);
   }
+  const ownedWs = ensureOwnerWorkspace(req.user!);
+  void syncWorkspaceToCloud(ownedWs.id).catch(() => undefined);
+
   const db = getDb();
-  const projects = db
-    .prepare(
-      "SELECT * FROM projects WHERE owner_id = ? ORDER BY updated_at DESC"
-    )
-    .all(req.user!.id) as unknown as ProjectRow[];
+  const accessible = listAccessibleProjectsForUser(req.user!.id);
 
   const configStmt = db.prepare(
     "SELECT * FROM project_processing_config WHERE project_id = ?"
@@ -117,7 +109,7 @@ projectsRouter.get("/", async (req: Request, res: Response) => {
     "SELECT COUNT(*) as total FROM source_documents WHERE project_id = ?"
   );
 
-  const items = projects.map((p) => {
+  const items = accessible.map(({ project: p, access }) => {
     const cfg = configStmt.get(p.id) as ConfigRow | undefined;
     const countRow = countStmt.get(p.id) as { total: number } | undefined;
     return {
@@ -125,10 +117,73 @@ projectsRouter.get("/", async (req: Request, res: Response) => {
       source_count: countRow?.total ?? 0,
       processing_config: cfg ? sanitizeConfig(cfg) : null,
       progress_counts: computeProjectProgressCounts(p.id),
+      access_role: access.workspaceRole,
+      project_permission: access.projectPermission,
+      is_shared: !access.isOwner,
+      workspace_name: access.workspaceName,
     };
   });
 
   res.json({ projects: items });
+});
+
+projectsRouter.get("/capabilities", async (_req: Request, res: Response) => {
+  const cloud = isCloudDeployment();
+  const centralSarvamConfigured = Boolean(getCentralSarvamApiKey());
+  const workerSummary = await getLocalWorkerAvailability();
+
+  let offlineAvailable = false;
+  let offlineStatus = "Unavailable";
+  let offlineDetail = workerSummary.detail;
+
+  if (cloud || process.env.BRIEFREADY_USE_REMOTE_LOCAL_WORKER === "true") {
+    if (
+      (workerSummary.state === "online" || workerSummary.state === "busy") &&
+      workerSummary.models_ready
+    ) {
+      offlineAvailable = true;
+      offlineStatus = "Connected";
+    } else if (workerSummary.state === "offline") {
+      offlineAvailable = false;
+      offlineStatus = "Offline";
+    } else {
+      offlineAvailable = false;
+      offlineStatus = "Unavailable";
+    }
+  } else {
+    const offlineCheck = await testOllamaConnection(
+      DEFAULT_OLLAMA_BASE_URL,
+      DEFAULT_OFFLINE_MODEL
+    );
+    offlineAvailable = offlineCheck.status === "Connected";
+    offlineStatus = offlineCheck.status;
+    offlineDetail = offlineCheck.detail;
+  }
+
+  res.json({
+    cloud_deployment: cloud,
+    online: {
+      available: centralSarvamConfigured,
+      provider: "sarvam",
+      model: DEFAULT_ONLINE_MODEL,
+      retrieval_mode: "keyword_only",
+      semantic_available: false,
+      rag_status: "cloud_embedding_not_configured",
+      rag_detail:
+        "Online Mode uses Sarvam AI generation with keyword-only SQLite evidence matching; cloud vector embeddings are not configured.",
+    },
+    offline: {
+      available: offlineAvailable,
+      status: offlineStatus,
+      detail: offlineDetail,
+      provider: "ollama",
+      model: DEFAULT_OFFLINE_MODEL,
+      base_url_loopback: isLoopbackUrl(DEFAULT_OLLAMA_BASE_URL),
+      retrieval_mode: offlineAvailable ? "hybrid" : "keyword_only",
+      semantic_available: offlineAvailable,
+    },
+    worker: workerSummary,
+  });
 });
 
 projectsRouter.post("/", async (req: Request, res: Response) => {
@@ -193,14 +248,16 @@ projectsRouter.post("/", async (req: Request, res: Response) => {
     initialStatus = check.status;
   }
 
+  const ownerWs = ensureOwnerWorkspace(req.user!);
   db.exec("BEGIN");
   try {
     db.prepare(
-      `INSERT INTO projects (id, owner_id, name, client_name, category, description, status_label, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'Needs Input', ?, ?)`
+      `INSERT INTO projects (id, owner_id, workspace_id, name, client_name, category, description, status_label, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'Needs Input', ?, ?)`
     ).run(
       projectId,
       req.user!.id,
+      ownerWs.id,
       name.trim(),
       typeof client_name === "string" && client_name.trim()
         ? client_name.trim()
@@ -247,6 +304,7 @@ projectsRouter.post("/", async (req: Request, res: Response) => {
     .prepare("SELECT * FROM project_processing_config WHERE id = ?")
     .get(configId) as unknown as ConfigRow;
 
+  await syncWorkspaceToCloud(ownerWs.id).catch(() => undefined);
   await syncProjectToCloud(projectId);
 
   res.status(201).json({
@@ -254,20 +312,27 @@ projectsRouter.post("/", async (req: Request, res: Response) => {
       ...created,
       source_count: 0,
       processing_config: sanitizeConfig(cfg),
+      access_role: "owner",
+      project_permission: "editor",
+      is_shared: false,
+      workspace_name: ownerWs.name,
     },
   });
 });
 
 projectsRouter.get("/:id", async (req: Request, res: Response) => {
+  const projectId = paramStr(req.params.id);
   const db = getDb();
   const localCheck = db
     .prepare("SELECT id FROM projects WHERE id = ?")
-    .get(req.params.id);
+    .get(projectId);
   if (!localCheck) {
+    await hydrateWorkspacesForUser(req.user!.id).catch(() => undefined);
     await hydrateUserFromCloud(req.user!.id, true);
   }
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(projectId, req.user!.id, res, "read");
+  if (!access) return;
+  const project = access.project;
   const cfg = db
     .prepare("SELECT * FROM project_processing_config WHERE project_id = ?")
     .get(project.id) as ConfigRow | undefined;
@@ -281,6 +346,10 @@ projectsRouter.get("/:id", async (req: Request, res: Response) => {
       source_count: countRow?.total ?? 0,
       processing_config: cfg ? sanitizeConfig(cfg) : null,
       progress_counts: computeProjectProgressCounts(project.id),
+      access_role: access.workspaceRole,
+      project_permission: access.projectPermission,
+      is_shared: !access.isOwner,
+      workspace_name: access.workspaceName,
     },
   });
 });
@@ -305,8 +374,9 @@ projectsRouter.get("/:id/document-data", (req: Request, res: Response) => {
 });
 
 projectsRouter.patch("/:id", async (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
 
   const { name, client_name, category, description } = req.body ?? {};
   const nextName =
@@ -344,29 +414,69 @@ projectsRouter.patch("/:id", async (req: Request, res: Response) => {
 });
 
 projectsRouter.delete("/:id", async (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "owner");
+  if (!access) return;
+  const project = access.project;
 
   const db = getDb();
   const sources = db
-    .prepare("SELECT storage_path FROM source_documents WHERE project_id = ?")
-    .all(project.id) as Array<{ storage_path: string | null }>;
+    .prepare(
+      "SELECT storage_path, storage_bucket, storage_object_path FROM source_documents WHERE project_id = ?"
+    )
+    .all(project.id) as Array<{
+    storage_path: string | null;
+    storage_bucket: string | null;
+    storage_object_path: string | null;
+  }>;
+  const exports = db
+    .prepare(
+      "SELECT file_path, storage_bucket, storage_object_path FROM brief_exports WHERE project_id = ?"
+    )
+    .all(project.id) as Array<{
+    file_path: string | null;
+    storage_bucket: string | null;
+    storage_object_path: string | null;
+  }>;
 
   db.prepare("DELETE FROM projects WHERE id = ?").run(project.id);
   await deleteProjectFromCloud(project.id);
+
+  if (isSupabaseConfigured()) {
+    const byBucket = new Map<string, string[]>();
+    for (const item of [...sources, ...exports]) {
+      if (!item.storage_bucket || !item.storage_object_path) continue;
+      byBucket.set(item.storage_bucket, [
+        ...(byBucket.get(item.storage_bucket) ?? []),
+        item.storage_object_path,
+      ]);
+    }
+    for (const [bucket, paths] of byBucket) {
+      await deletePrivateStorageObjects({
+        accessToken: req.user?.accessToken,
+        bucket,
+        paths,
+      }).catch(() => undefined);
+    }
+  }
 
   for (const s of sources) {
     if (s.storage_path && fs.existsSync(s.storage_path)) {
       fs.unlinkSync(s.storage_path);
     }
   }
+  for (const exp of exports) {
+    if (exp.file_path && fs.existsSync(exp.file_path)) {
+      fs.unlinkSync(exp.file_path);
+    }
+  }
 
   res.json({ deleted: true, id: project.id });
 });
 
-projectsRouter.put("/:id/config", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+projectsRouter.put("/:id/config", async (req: Request, res: Response) => {
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "config");
+  if (!access) return;
+  const project = access.project;
 
   const { processing_mode, sarvam_api_key, clear_api_key, ollama_base_url, model_identifier } =
     req.body ?? {};
@@ -409,6 +519,8 @@ projectsRouter.put("/:id/config", (req: Request, res: Response) => {
         ? "Ready"
         : "Not Configured"
       : "Ready";
+  let nextLastError: string | null = null;
+  let nextLastTestedAt: string | null = null;
 
   if (clear_api_key === true) {
     encryptedKey = null;
@@ -428,12 +540,19 @@ projectsRouter.put("/:id/config", (req: Request, res: Response) => {
     if (processing_mode === "online") nextStatus = "Saved (Untested)";
   }
 
+  if (processing_mode === "offline") {
+    const check = await testOllamaConnection(nextOllamaUrl, model);
+    nextStatus = check.status;
+    nextLastError = check.status === "Connected" ? null : check.detail;
+    nextLastTestedAt = now;
+  }
+
   if (existing) {
     db.prepare(
       `UPDATE project_processing_config
        SET processing_mode = ?, provider = ?, model_identifier = ?,
            ollama_base_url = ?, encrypted_api_key = ?, key_iv = ?, key_auth_tag = ?,
-           has_api_key = ?, configuration_status = ?, last_error = NULL, updated_at = ?
+           has_api_key = ?, configuration_status = ?, last_error = ?, last_tested_at = COALESCE(?, last_tested_at), updated_at = ?
        WHERE project_id = ?`
     ).run(
       processing_mode,
@@ -445,6 +564,8 @@ projectsRouter.put("/:id/config", (req: Request, res: Response) => {
       keyAuthTag,
       hasApiKey,
       nextStatus,
+      nextLastError,
+      nextLastTestedAt,
       now,
       project.id
     );
@@ -454,7 +575,7 @@ projectsRouter.put("/:id/config", (req: Request, res: Response) => {
         id, project_id, processing_mode, provider, model_identifier,
         ollama_base_url, encrypted_api_key, key_iv, key_auth_tag,
         has_api_key, configuration_status, last_error, last_tested_at, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       `cfg_${crypto.randomUUID().slice(0, 12)}`,
       project.id,
@@ -467,6 +588,8 @@ projectsRouter.put("/:id/config", (req: Request, res: Response) => {
       keyAuthTag,
       hasApiKey,
       nextStatus,
+      nextLastError,
+      nextLastTestedAt,
       now,
       now
     );
@@ -485,8 +608,9 @@ projectsRouter.put("/:id/config", (req: Request, res: Response) => {
 });
 
 projectsRouter.post("/:id/config/test", async (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "config");
+  if (!access) return;
+  const project = access.project;
 
   const db = getDb();
   const cfg = db
@@ -516,6 +640,21 @@ projectsRouter.post("/:id/config/test", async (req: Request, res: Response) => {
       );
     }
     result = await testSarvamConnection(plaintextKey);
+  } else if (
+    isCloudDeployment() ||
+    process.env.BRIEFREADY_USE_REMOTE_LOCAL_WORKER === "true"
+  ) {
+    const workerSummary = await getLocalWorkerAvailability();
+    result = {
+      status:
+        (workerSummary.state === "online" || workerSummary.state === "busy") &&
+        workerSummary.models_ready
+          ? ("Connected" as const)
+          : workerSummary.state === "offline"
+            ? ("Connection Failed" as const)
+            : ("Unavailable" as const),
+      detail: workerSummary.detail,
+    };
   } else {
     result = await testOllamaConnection(
       cfg.ollama_base_url,

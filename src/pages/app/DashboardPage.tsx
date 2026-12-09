@@ -265,19 +265,26 @@ export const DashboardPage: React.FC = () => {
                   >
                     <div>
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span
-                          className={cn(
-                            "inline-flex items-center gap-1.5 rounded-[6px] border-[1.5px] border-ink px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase",
-                            isOnline ? "bg-[#DDF0FA]" : "bg-[#D7F7E3]"
-                          )}
-                        >
-                          {isOnline ? <Globe size={11} /> : <Cpu size={11} />}
-                          <span>
-                            {isOnline
-                              ? "Online · Sarvam AI"
-                              : `Offline · ${cfg?.model_identifier || "qwen3:8b"}`}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={cn(
+                              "inline-flex items-center gap-1.5 rounded-[6px] border-[1.5px] border-ink px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase",
+                              isOnline ? "bg-[#DDF0FA]" : "bg-[#D7F7E3]"
+                            )}
+                          >
+                            {isOnline ? <Globe size={11} /> : <Cpu size={11} />}
+                            <span>
+                              {isOnline
+                                ? "Online · Sarvam AI"
+                                : `Offline · ${cfg?.model_identifier || "qwen3:8b"}`}
+                            </span>
                           </span>
-                        </span>
+                          {project.is_shared && (
+                            <span className="inline-flex items-center rounded-[6px] border-[1.5px] border-ink bg-haldi px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-ink">
+                              Shared · {project.project_permission || "viewer"}
+                            </span>
+                          )}
+                        </div>
 
                         <span className="rounded border border-ink/30 bg-cream px-2 py-0.5 font-mono text-[10px] font-bold text-ink">
                           {cfg?.configuration_status ?? "Not Configured"}

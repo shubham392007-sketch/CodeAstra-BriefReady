@@ -4,12 +4,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { getDb } from "../db.js";
+import { DATA_DIR, getDb } from "../db.js";
 import { getFullBriefState } from "./generator.js";
 
 const execFileAsync = promisify(execFile);
 
-const EXPORTS_ROOT = path.resolve(process.cwd(), "server", "data", "exports");
+const EXPORTS_ROOT = path.join(DATA_DIR, "exports");
 const WORKER_SCRIPT = path.resolve(
   process.cwd(),
   "server",

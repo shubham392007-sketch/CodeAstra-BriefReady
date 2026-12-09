@@ -27,6 +27,7 @@ import {
   getSourceDetails,
   listProjectSources,
   listProjects,
+  openSourceFileApi,
   pollAnalysisJobApi,
   runProjectAnalysisApi,
   updateRequirementApi,
@@ -496,26 +497,18 @@ export const WorkspacePage: React.FC = () => {
             <span>Generate Document</span>
           </button>
           <Link
-            to={`/app/clarifications/${project.id}`}
-            className="br-btn br-btn-mor px-4 py-2.5"
-          >
-            <MessageSquareQuote size={14} />
-            <span>
-              Clarifications ({counts?.open_clarifications ?? 0})
-            </span>
-          </Link>
-          <Link
             to={
               analysisBundle && (counts?.open_clarifications ?? 0) === 0
                 ? `/app/brief/${project.id}`
                 : `/app/clarifications/${project.id}`
             }
-            className="br-btn br-btn-dark px-4 py-2.5"
+            className="br-btn br-btn-mor px-4 py-2.5"
           >
+            <MessageSquareQuote size={14} />
             <span>
               {analysisBundle && (counts?.open_clarifications ?? 0) === 0
                 ? "Next: Brief Studio"
-                : "Next: Clarification Centre"}
+                : `Next: Clarifications (${counts?.open_clarifications ?? 0})`}
             </span>
             <ArrowRight size={14} />
           </Link>
@@ -606,6 +599,24 @@ export const WorkspacePage: React.FC = () => {
               </button>
             </div>
 
+            <div className="mt-2 rounded border border-ink/20 bg-cream-2 px-2.5 py-1.5 font-mono text-[10px] text-ink/80">
+              {project.processing_config?.processing_mode === "offline" ? (
+                project.processing_config.configuration_status === "Unavailable" ? (
+                  <span>
+                    Offline AI: Central Local AI Server unavailable · Jobs will queue or switch to Online Mode.
+                  </span>
+                ) : (
+                  <span>
+                    Offline AI: Central Local AI Server (Ollama qwen3:8b · OCR · ChromaDB hybrid RAG).
+                  </span>
+                )
+              ) : (
+                <span>
+                  Online AI (Sarvam): Keyword-only SQLite evidence matching (cloud embeddings not configured).
+                </span>
+              )}
+            </div>
+
             {sources.length === 0 ? (
               <div className="mt-4 rounded-md border-2 border-dashed border-ink/40 bg-cream p-5 text-center">
                 <p className="font-ui text-xs font-semibold text-ink/80">
@@ -649,18 +660,25 @@ export const WorkspacePage: React.FC = () => {
                         {activeSource.processing_status}
                       </span>
                       {activeSource.has_file && (
-                        <a
-                          href={`/api/projects/${encodeURIComponent(
-                            project.id
-                          )}/sources/${encodeURIComponent(
-                            activeSource.id
-                          )}/file`}
-                          target="_blank"
-                          rel="noreferrer"
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void openSourceFileApi(
+                              project.id,
+                              activeSource.id,
+                              activeSource.original_filename || undefined
+                            ).catch((err) =>
+                              setError(
+                                err instanceof Error
+                                  ? err.message
+                                  : "Failed to open source file."
+                              )
+                            );
+                          }}
                           className="font-bold text-ink underline decoration-kesari"
                         >
                           Open Original File →
-                        </a>
+                        </button>
                       )}
                     </div>
 
@@ -849,7 +867,7 @@ export const WorkspacePage: React.FC = () => {
               <div className="mt-4 flex items-center justify-between gap-2">
                 <p className="font-ui text-[11px] font-medium text-ink/75">
                   {project.processing_config?.processing_mode === "offline"
-                    ? "Running local Ollama (qwen3:8b)..."
+                    ? "Running on Central Local AI Server (Ollama qwen3:8b)..."
                     : "Running Sarvam AI (sarvam-105b)..."}
                 </p>
                 {activeJobId && (

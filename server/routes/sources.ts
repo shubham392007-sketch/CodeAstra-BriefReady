@@ -15,10 +15,13 @@ import {
   buildOriginalObjectPath,
   createPrivateSignedUrl,
   deletePrivateStorageObjects,
+  downloadPrivateStorageObject,
   isSupabaseConfigured,
+  resolveProjectStorageAuth,
   uploadPrivateStorageObject,
 } from "../supabase.js";
-import { assertProjectOwnership } from "./projects.js";
+import { assertProjectAccess } from "../services/workspaceService.js";
+import { paramStr } from "./routeParams.js";
 
 export const sourcesRouter = Router({ mergeParams: true });
 sourcesRouter.use(requireUser);
@@ -52,7 +55,7 @@ function classifyFileType(
 
 const storage = multer.diskStorage({
   destination: (req, _file, cb) => {
-    const projectDir = path.join(STORAGE_DIR, req.params.id);
+    const projectDir = path.join(STORAGE_DIR, paramStr(req.params.id));
     fs.mkdirSync(projectDir, { recursive: true });
     cb(null, projectDir);
   },
@@ -122,7 +125,9 @@ function sanitizeSource(row: SourceRow) {
     sender_name: row.sender_name,
     source_type: row.source_type,
     mime_type: row.mime_type,
-    has_file: Boolean(row.storage_path || row.storage_object_path),
+    has_file: Boolean(
+      row.storage_path || (row.storage_bucket && row.storage_object_path)
+    ),
     storage_bucket: row.storage_bucket ?? null,
     storage_object_path: row.storage_object_path ?? null,
     raw_text: row.raw_text,
@@ -163,8 +168,9 @@ function getProjectMode(projectId: string): {
 }
 
 sourcesRouter.get("/", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
+  if (!access) return;
+  const project = access.project;
 
   const db = getDb();
   const rows = db
@@ -177,8 +183,9 @@ sourcesRouter.get("/", (req: Request, res: Response) => {
 });
 
 sourcesRouter.post("/message", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
 
   const { content, source_label, sender_name } = req.body ?? {};
   if (typeof content !== "string" || content.trim().length === 0) {
@@ -262,8 +269,9 @@ sourcesRouter.post("/message", (req: Request, res: Response) => {
 });
 
 sourcesRouter.post("/upload", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
 
   upload.array("files", 10)(req, res, async (err) => {
     if (err) {
@@ -282,8 +290,8 @@ sourcesRouter.post("/upload", (req: Request, res: Response) => {
     const cfg = getProjectMode(project.id);
     const createdJobs: Array<{ sourceId: string; jobId: string }> = [];
     const uploadedStoragePaths: string[] = [];
-    const useSupabaseStorage =
-      Boolean(req.user?.accessToken) && isSupabaseConfigured();
+    const useSupabaseStorage = isSupabaseConfigured();
+    const storageAuth = resolveProjectStorageAuth(project.owner_id, req.user);
 
     try {
       const prepared = await Promise.all(
@@ -298,13 +306,13 @@ sourcesRouter.post("/upload", (req: Request, res: Response) => {
           if (useSupabaseStorage) {
             storageBucket = BUCKET_ORIGINALS;
             storageObjectPath = buildOriginalObjectPath(
-              req.user!.id,
+              project.owner_id,
               project.id,
               sourceId,
               file.originalname
             );
             await uploadPrivateStorageObject({
-              accessToken: req.user!.accessToken,
+              ...storageAuth,
               bucket: BUCKET_ORIGINALS,
               objectPath: storageObjectPath,
               buffer: fs.readFileSync(file.path),
@@ -392,9 +400,9 @@ sourcesRouter.post("/upload", (req: Request, res: Response) => {
         db.exec("COMMIT");
       } catch (dbErr) {
         db.exec("ROLLBACK");
-        if (uploadedStoragePaths.length > 0 && req.user?.accessToken) {
+        if (uploadedStoragePaths.length > 0) {
           await deletePrivateStorageObjects({
-            accessToken: req.user.accessToken,
+            ...storageAuth,
             bucket: BUCKET_ORIGINALS,
             paths: uploadedStoragePaths,
           }).catch(() => undefined);
@@ -405,6 +413,16 @@ sourcesRouter.post("/upload", (req: Request, res: Response) => {
         throw dbErr;
       }
     } catch (uploadErr) {
+      if (uploadedStoragePaths.length > 0) {
+        await deletePrivateStorageObjects({
+          ...storageAuth,
+          bucket: BUCKET_ORIGINALS,
+          paths: uploadedStoragePaths,
+        }).catch(() => undefined);
+      }
+      for (const file of files) {
+        if (fs.existsSync(file.path)) fs.unlinkSync(file.path);
+      }
       res.status(400).json({
         error:
           uploadErr instanceof Error
@@ -431,45 +449,72 @@ sourcesRouter.post("/upload", (req: Request, res: Response) => {
   });
 });
 
-sourcesRouter.get("/:sourceId/file", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+sourcesRouter.get("/:sourceId/file", async (req: Request, res: Response) => {
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
+  if (!access) return;
+  const project = access.project;
 
   const db = getDb();
   const row = db
     .prepare(
       "SELECT * FROM source_documents WHERE id = ? AND project_id = ?"
     )
-    .get(req.params.sourceId, project.id) as SourceRow | undefined;
+    .get(paramStr(req.params.sourceId), project.id) as SourceRow | undefined;
 
   if (!row) {
     res.status(404).json({ error: "Source not found." });
     return;
   }
 
-  if (!row.storage_path || !fs.existsSync(row.storage_path)) {
-    res.status(404).json({ error: "No stored binary file for this source." });
+  if (row.storage_path && fs.existsSync(row.storage_path)) {
+    res.setHeader("Content-Type", row.mime_type);
+    res.setHeader(
+      "Content-Disposition",
+      `inline; filename="${encodeURIComponent(row.original_filename || row.source_label)}"`
+    );
+    fs.createReadStream(row.storage_path).pipe(res);
     return;
   }
 
-  res.setHeader("Content-Type", row.mime_type);
-  res.setHeader(
-    "Content-Disposition",
-    `inline; filename="${encodeURIComponent(row.original_filename || row.source_label)}"`
-  );
-  fs.createReadStream(row.storage_path).pipe(res);
+  if (row.storage_bucket && row.storage_object_path && isSupabaseConfigured()) {
+    try {
+      const buf = await downloadPrivateStorageObject({
+        ...resolveProjectStorageAuth(project.owner_id, req.user),
+        bucket: row.storage_bucket,
+        objectPath: row.storage_object_path,
+      });
+      res.setHeader("Content-Type", row.mime_type);
+      res.setHeader(
+        "Content-Disposition",
+        `inline; filename="${encodeURIComponent(row.original_filename || row.source_label)}"`
+      );
+      res.send(buf);
+      return;
+    } catch (err) {
+      res.status(503).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : "Could not retrieve source file from private storage.",
+      });
+      return;
+    }
+  }
+
+  res.status(404).json({ error: "No stored binary file for this source." });
 });
 
 sourcesRouter.post("/:sourceId/retry", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
 
   const db = getDb();
   const row = db
     .prepare(
       "SELECT * FROM source_documents WHERE id = ? AND project_id = ?"
     )
-    .get(req.params.sourceId, project.id) as SourceRow | undefined;
+    .get(paramStr(req.params.sourceId), project.id) as SourceRow | undefined;
 
   if (!row) {
     res.status(404).json({ error: "Source not found." });
@@ -510,15 +555,16 @@ sourcesRouter.post("/:sourceId/retry", (req: Request, res: Response) => {
 });
 
 sourcesRouter.get("/:sourceId/details", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
+  if (!access) return;
+  const project = access.project;
 
   const db = getDb();
   const row = db
     .prepare(
       "SELECT * FROM source_documents WHERE id = ? AND project_id = ?"
     )
-    .get(req.params.sourceId, project.id) as SourceRow | undefined;
+    .get(paramStr(req.params.sourceId), project.id) as SourceRow | undefined;
 
   if (!row) {
     res.status(404).json({ error: "Source not found." });
@@ -554,14 +600,15 @@ sourcesRouter.get("/:sourceId/details", (req: Request, res: Response) => {
 sourcesRouter.get(
   "/:sourceId/signed-url",
   async (req: Request, res: Response) => {
-    const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-    if (!project) return;
+    const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
+    if (!access) return;
+    const project = access.project;
     const db = getDb();
     const row = db
       .prepare(
         "SELECT storage_bucket, storage_object_path FROM source_documents WHERE id = ? AND project_id = ?"
       )
-      .get(req.params.sourceId, project.id) as
+      .get(paramStr(req.params.sourceId), project.id) as
       | { storage_bucket?: string | null; storage_object_path?: string | null }
       | undefined;
 
@@ -572,7 +619,7 @@ sourcesRouter.get(
 
     try {
       const signedUrl = await createPrivateSignedUrl({
-        accessToken: req.user?.accessToken,
+        ...resolveProjectStorageAuth(project.owner_id, req.user),
         bucket: row.storage_bucket,
         objectPath: row.storage_object_path,
         expiresInSeconds: 120,
@@ -587,15 +634,16 @@ sourcesRouter.get(
 );
 
 sourcesRouter.delete("/:sourceId", async (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
 
   const db = getDb();
   const row = db
     .prepare(
       "SELECT * FROM source_documents WHERE id = ? AND project_id = ?"
     )
-    .get(req.params.sourceId, project.id) as
+    .get(paramStr(req.params.sourceId), project.id) as
     | (SourceRow & {
         storage_bucket?: string | null;
         storage_object_path?: string | null;
@@ -610,9 +658,9 @@ sourcesRouter.delete("/:sourceId", async (req: Request, res: Response) => {
   db.prepare("DELETE FROM source_documents WHERE id = ?").run(row.id);
   await deleteSourceFromVectorIndex(project.id, row.id);
 
-  if (row.storage_bucket && row.storage_object_path && req.user?.accessToken) {
+  if (row.storage_bucket && row.storage_object_path) {
     await deletePrivateStorageObjects({
-      accessToken: req.user.accessToken,
+      ...resolveProjectStorageAuth(project.owner_id, req.user),
       bucket: row.storage_bucket,
       paths: [row.storage_object_path],
     }).catch(() => undefined);

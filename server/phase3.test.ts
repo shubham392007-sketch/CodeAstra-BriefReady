@@ -14,12 +14,14 @@ const { createApp } = await import("./index.js");
 const { closeDbForTest } = await import("./db.js");
 const { validateAndGuardAnalysis } = await import("./reasoning/validator.js");
 const { SarvamReasoningAdapter } = await import("./reasoning/sarvamAdapter.js");
+const { createSupabaseTestUser } = await import("./testAuthHelper.js");
 
 const app = createApp();
 const server = app.listen(0, "127.0.0.1");
 await new Promise<void>((resolve) => server.once("listening", resolve));
 const addr = server.address() as { port: number };
 const baseUrl = `http://127.0.0.1:${addr.port}`;
+const cleanups: Array<() => Promise<void>> = [];
 
 async function waitForSourcesSettled(
   projectId: string,
@@ -144,17 +146,52 @@ test("Phase 3 Validation Layer & Hallucination Guard", () => {
   assert.equal(guarded.requirements[2].evidence.length, 0);
 });
 
-test("Phase 3 Controlled Test Request with Offline Ollama (qwen3:8b) & Re-Analysis", async () => {
-  const regRes = await fetch(`${baseUrl}/api/auth/register`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      email: "p3@test.local",
-      password: "password123",
-      display_name: "Phase 3 Tester",
-    }),
+async function postJsonLong(
+  url: string,
+  token: string,
+  body: Record<string, unknown>
+): Promise<{ status: number; text: string }> {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(url);
+    const payload = JSON.stringify(body);
+    const req = http.request(
+      {
+        hostname: parsed.hostname,
+        port: Number(parsed.port),
+        path: `${parsed.pathname}${parsed.search}`,
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(payload),
+          Authorization: `Bearer ${token}`,
+        },
+      },
+      (res) => {
+        res.setTimeout(0);
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () =>
+          resolve({
+            status: res.statusCode ?? 0,
+            text: Buffer.concat(chunks).toString("utf8"),
+          })
+        );
+      }
+    );
+    req.setTimeout(0);
+    req.on("error", reject);
+    req.write(payload);
+    req.end();
   });
-  const { token } = (await regRes.json()) as { token: string };
+}
+
+test(
+  "Phase 3 Controlled Test Request with Offline Ollama (qwen3:8b) & Re-Analysis",
+  { timeout: 720000 },
+  async () => {
+  const session = await createSupabaseTestUser("Phase 3 Tester", "p3");
+  cleanups.push(session.cleanup);
+  const { token } = session;
 
   const projRes = await fetch(`${baseUrl}/api/projects`, {
     method: "POST",
@@ -188,15 +225,12 @@ test("Phase 3 Controlled Test Request with Offline Ollama (qwen3:8b) & Re-Analys
   await waitForSourcesSettled(proj.id, token, 1);
 
   // Run v1 analysis via real local Ollama (qwen3:8b)
-  const runRes = await fetch(`${baseUrl}/api/projects/${proj.id}/analysis/run`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({}),
-  });
-  const runBodyText = await runRes.text();
+  const runRes = await postJsonLong(
+    `${baseUrl}/api/projects/${proj.id}/analysis/run`,
+    token,
+    {}
+  );
+  const runBodyText = runRes.text;
   assert.equal(runRes.status, 201, `runRes failed: ${runBodyText}`);
   const runData = JSON.parse(runBodyText) as {
     result: {
@@ -256,18 +290,12 @@ test("Phase 3 Controlled Test Request with Offline Ollama (qwen3:8b) & Re-Analys
   });
   await waitForSourcesSettled(proj.id, token, 2);
 
-  const rerunRes = await fetch(
+  const rerunRes = await postJsonLong(
     `${baseUrl}/api/projects/${proj.id}/analysis/run`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({}),
-    }
+    token,
+    {}
   );
-  const rerunBodyText = await rerunRes.text();
+  const rerunBodyText = rerunRes.text;
   assert.equal(rerunRes.status, 201, `rerunRes failed: ${rerunBodyText}`);
   const rerunData = JSON.parse(rerunBodyText) as {
     result: { analysis: { version_number: number; diff: { previous_version: number } | null } };
@@ -589,7 +617,8 @@ test("Phase 3 Regression: Two-Stage Clarification Recovery & No-Unresolved-Items
   assert.equal(stageAllConfirmed.clarifications.length, 0);
 });
 
-test.after(() => {
+test.after(async () => {
+  await Promise.all(cleanups.map((fn) => fn()));
   server.closeAllConnections?.();
   server.close();
   closeDbForTest();

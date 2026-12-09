@@ -1,11 +1,23 @@
 import "dotenv/config";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { getDb } from "./db.js";
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
 let pool: pg.Pool | null = null;
+let poolFallbackPromise: Promise<pg.Pool> | null = null;
+let usingPooler = false;
 let schemaReadyPromise: Promise<void> | null = null;
+let marketplaceHydratedAt = 0;
+let marketplaceHydration: Promise<void> | null = null;
 const hydratedUsers = new Map<string, number>();
+const hydratedWorkspaces = new Map<string, number>();
 const inflightHydrations = new Map<string, Promise<void>>();
+const inflightWorkspaceHydrations = new Map<string, Promise<void>>();
+const inflightProjectHydrations = new Map<string, Promise<void>>();
 const inflightProjectSyncs = new Map<string, Promise<void>>();
 
 const HYDRATE_TTL_MS = 60_000;
@@ -18,46 +30,323 @@ export function hasLocalProjectsForUser(userId: string): boolean {
   return Boolean(row);
 }
 
+export function hasCompletedFullUserHydration(userId: string): boolean {
+  return hydratedUsers.has(userId);
+}
+
 export function isCloudSyncEnabled(): boolean {
   if (!process.env.DATABASE_URL) return false;
   if (process.env.BRIEFREADY_DISABLE_CLOUD_SYNC === "true") return false;
-  // Isolated unit tests use temporary SQLite paths and should not touch production Postgres
-  if (process.env.BRIEFREADY_DB_PATH) return false;
   return true;
+}
+
+const PEM_CERT_BLOCK_RE =
+  /-----BEGIN CERTIFICATE-----\s*([\s\S]+?)\s*-----END CERTIFICATE-----/g;
+
+/**
+ * Resolves and validates `SUPABASE_DB_CA_CERT` from either:
+ * 1. Inline PEM certificate content (supports escaped `\n` sequences), or
+ * 2. A filesystem path to a `.crt`/`.pem` certificate bundle (e.g. Render Secret File).
+ *
+ * Throws on missing files or malformed PEM content; never silently disables TLS.
+ */
+export function resolveSupabaseCaCert(rawInput: string): string {
+  const trimmed = rawInput.trim();
+  if (!trimmed) {
+    throw new Error("SUPABASE_DB_CA_CERT is empty.");
+  }
+
+  let pemContent: string;
+  if (trimmed.includes("-----BEGIN")) {
+    pemContent = trimmed.replace(/\\n/g, "\n").replace(/\r\n/g, "\n");
+  } else {
+    const resolvedPath = path.resolve(trimmed);
+    if (!fs.existsSync(resolvedPath)) {
+      throw new Error(
+        `SUPABASE_DB_CA_CERT path does not exist (${path.basename(resolvedPath) || "invalid path"}) and value is not inline PEM content.`
+      );
+    }
+    const stat = fs.statSync(resolvedPath);
+    if (!stat.isFile()) {
+      throw new Error("SUPABASE_DB_CA_CERT path does not point to a file.");
+    }
+    pemContent = fs.readFileSync(resolvedPath, "utf8").replace(/\r\n/g, "\n");
+  }
+
+  const blocks = [...pemContent.matchAll(PEM_CERT_BLOCK_RE)];
+  if (blocks.length === 0) {
+    throw new Error(
+      "Malformed SUPABASE_DB_CA_CERT: expected PEM content with BEGIN/END CERTIFICATE markers."
+    );
+  }
+
+  for (const match of blocks) {
+    const body = (match[1] || "").replace(/\s+/g, "");
+    if (!body || !/^[A-Za-z0-9+/=]+$/.test(body)) {
+      throw new Error(
+        "Malformed SUPABASE_DB_CA_CERT: certificate block contains invalid or empty base64 data."
+      );
+    }
+  }
+
+  return pemContent;
+}
+
+/**
+ * Builds PostgreSQL TLS configuration.
+ * - Production (`NODE_ENV=production` or `RENDER=true`) NEVER disables certificate verification.
+ * - When `SUPABASE_DB_CA_CERT` is provided, it validates PEM/file content and sets `rejectUnauthorized: true`.
+ */
+function getBundledSupabaseCaCert(): string | undefined {
+  const candidates = [
+    path.resolve(__dirname, "certs", "supabase-ca.pem"),
+    path.resolve(process.cwd(), "server", "certs", "supabase-ca.pem"),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return fs.readFileSync(candidate, "utf8");
+    }
+  }
+  return undefined;
+}
+
+export function buildPgSslConfig(
+  env: NodeJS.ProcessEnv = process.env
+): { rejectUnauthorized: boolean; ca?: string } {
+  const rawCa = (env.SUPABASE_DB_CA_CERT || "").trim();
+  if (rawCa) {
+    return {
+      rejectUnauthorized: true,
+      ca: resolveSupabaseCaCert(rawCa),
+    };
+  }
+  const isProd = env.NODE_ENV === "production" || env.RENDER === "true";
+  if (isProd || env.BRIEFREADY_DB_SSL_STRICT === "true") {
+    const bundledCa = getBundledSupabaseCaCert();
+    return bundledCa
+      ? { rejectUnauthorized: true, ca: bundledCa }
+      : { rejectUnauthorized: true };
+  }
+  return { rejectUnauthorized: false };
+}
+
+function buildPoolerConfig(): pg.PoolConfig | null {
+  const rawUrl = process.env.DATABASE_URL;
+  if (!rawUrl) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (!parsed.hostname.startsWith("db.") || !parsed.hostname.endsWith(".supabase.co")) {
+      return null;
+    }
+    const ref = parsed.hostname.replace(/^db\./, "").replace(/\.supabase\.co$/, "");
+    return {
+      host:
+        process.env.SUPABASE_DB_POOLER_HOST ||
+        "aws-1-ap-northeast-2.pooler.supabase.com",
+      port: process.env.VERCEL
+        ? 6543
+        : Number(process.env.SUPABASE_DB_POOLER_PORT || 5432),
+      database: parsed.pathname.replace(/^\//, "") || "postgres",
+      user: `postgres.${ref}`,
+      password: decodeURIComponent(parsed.password),
+      ssl: buildPgSslConfig(),
+      max: process.env.VERCEL ? 4 : 5,
+      idleTimeoutMillis: process.env.VERCEL ? 10_000 : 30_000,
+      connectionTimeoutMillis: 10_000,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function attachPoolErrorHandler(p: pg.Pool): pg.Pool {
+  p.on("error", (err) => {
+    console.warn(
+      "[BriefReady:CloudSync] Postgres pool error:",
+      err instanceof Error ? err.message : err
+    );
+  });
+  return p;
+}
+
+async function attachClientErrorHandler(client: pg.PoolClient): Promise<pg.PoolClient> {
+  if ((client as unknown as { __briefreadyErrAttached?: boolean }).__briefreadyErrAttached) {
+    return client;
+  }
+  (client as unknown as { __briefreadyErrAttached?: boolean }).__briefreadyErrAttached = true;
+  client.on("error", (err) => {
+    console.warn(
+      "[BriefReady:CloudSync] Postgres client error:",
+      err instanceof Error ? err.message : err
+    );
+  });
+  return client;
+}
+
+async function connectWithFallback(): Promise<pg.PoolClient> {
+  try {
+    return await attachClientErrorHandler(await getPool().connect());
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    const msg = err instanceof Error ? err.message : "";
+    const poolerCfg = buildPoolerConfig();
+    if (
+      !usingPooler &&
+      poolerCfg &&
+      (code === "ENOTFOUND" ||
+        code === "EAI_AGAIN" ||
+        code === "ENETUNREACH" ||
+        code === "ETIMEDOUT" ||
+        /timeout/i.test(msg))
+    ) {
+      if (!poolFallbackPromise) {
+        poolFallbackPromise = (async () => {
+          const oldPool = pool;
+          usingPooler = true;
+          const nextPool = attachPoolErrorHandler(new pg.Pool(poolerCfg));
+          pool = nextPool;
+          await oldPool?.end().catch(() => undefined);
+          return nextPool;
+        })().finally(() => {
+          poolFallbackPromise = null;
+        });
+      }
+      const nextPool = await poolFallbackPromise;
+      return await attachClientErrorHandler(await nextPool.connect());
+    }
+    throw err;
+  }
 }
 
 function getPool(): pg.Pool {
   if (!pool) {
-    pool = new pg.Pool({
-      connectionString: process.env.DATABASE_URL,
-      ssl: { rejectUnauthorized: false },
-      max: 5,
-      idleTimeoutMillis: 30_000,
-      connectionTimeoutMillis: 8_000,
-    });
+    if (process.env.VERCEL) {
+      const poolerCfg = buildPoolerConfig();
+      if (poolerCfg) {
+        usingPooler = true;
+        pool = attachPoolErrorHandler(new pg.Pool(poolerCfg));
+        return pool;
+      }
+    }
+    pool = attachPoolErrorHandler(
+      new pg.Pool({
+        connectionString: process.env.DATABASE_URL,
+        ssl: buildPgSslConfig(),
+        max: 5,
+        idleTimeoutMillis: 30_000,
+        connectionTimeoutMillis: 3_000,
+      })
+    );
   }
   return pool;
+}
+
+export async function closeCloudSyncPool(): Promise<void> {
+  if (pool) {
+    const active = pool;
+    pool = null;
+    await active.end().catch(() => undefined);
+  }
 }
 
 export async function ensureCloudSchema(): Promise<void> {
   if (!isCloudSyncEnabled()) return;
   if (!schemaReadyPromise) {
     schemaReadyPromise = (async () => {
-      const client = await getPool().connect();
+      const client = await connectWithFallback();
       try {
+        const probe = await client
+          .query<{ ready: string | null }>(
+            "SELECT to_regclass('public.local_workers')::text AS ready"
+          )
+          .catch(() => null);
+        if (probe?.rows[0]?.ready) {
+          return;
+        }
         await client.query(`
-          CREATE TABLE IF NOT EXISTS users (
+          CREATE TABLE IF NOT EXISTS workspaces (
             id TEXT PRIMARY KEY,
-            email TEXT NOT NULL UNIQUE,
-            display_name TEXT NOT NULL,
-            password_hash TEXT NOT NULL,
-            is_guest INTEGER NOT NULL DEFAULT 0,
+            owner_id UUID NOT NULL UNIQUE REFERENCES auth.users(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            max_members INTEGER NOT NULL DEFAULT 25,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_pg_workspaces_owner ON workspaces(owner_id);
+
+          CREATE TABLE IF NOT EXISTS workspace_members (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+            email TEXT NOT NULL DEFAULT '',
+            display_name TEXT NOT NULL DEFAULT '',
+            avatar_url TEXT,
+            role TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active',
+            project_scope TEXT NOT NULL DEFAULT 'selected',
+            invited_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+            joined_at TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (workspace_id, user_id)
+          );
+
+          CREATE TABLE IF NOT EXISTS workspace_invitations (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            invited_by UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+            inviter_name TEXT NOT NULL DEFAULT '',
+            email TEXT NOT NULL,
+            role TEXT NOT NULL,
+            project_scope TEXT NOT NULL DEFAULT 'selected',
+            project_assignments_json TEXT NOT NULL DEFAULT '[]',
+            message TEXT NOT NULL DEFAULT '',
+            token_hash TEXT NOT NULL UNIQUE,
+            status TEXT NOT NULL DEFAULT 'pending',
+            delivery_status TEXT NOT NULL DEFAULT 'pending',
+            delivery_error TEXT,
+            email_message_id TEXT,
+            expires_at TEXT NOT NULL,
+            sent_at TEXT,
+            accepted_at TEXT,
+            accepted_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+            revoked_at TEXT,
+            revoked_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS workspace_project_access (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            project_id TEXT NOT NULL,
+            member_id TEXT NOT NULL REFERENCES workspace_members(id) ON DELETE CASCADE,
+            user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+            permission TEXT NOT NULL,
+            granted_by UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (project_id, user_id)
+          );
+
+          CREATE TABLE IF NOT EXISTS workspace_activity (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            actor_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+            actor_name TEXT NOT NULL DEFAULT '',
+            actor_email TEXT NOT NULL DEFAULT '',
+            action TEXT NOT NULL,
+            target_user_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+            target_email TEXT,
+            project_id TEXT,
+            metadata_json TEXT NOT NULL DEFAULT '{}',
             created_at TEXT NOT NULL
           );
 
           CREATE TABLE IF NOT EXISTS projects (
             id TEXT PRIMARY KEY,
-            owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            owner_id TEXT NOT NULL,
+            workspace_id TEXT REFERENCES workspaces(id) ON DELETE SET NULL,
             name TEXT NOT NULL,
             client_name TEXT,
             category TEXT,
@@ -66,7 +355,9 @@ export async function ensureCloudSchema(): Promise<void> {
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
           );
+          ALTER TABLE projects ADD COLUMN IF NOT EXISTS workspace_id TEXT REFERENCES workspaces(id) ON DELETE SET NULL;
           CREATE INDEX IF NOT EXISTS idx_pg_projects_owner ON projects(owner_id);
+          CREATE INDEX IF NOT EXISTS idx_pg_projects_workspace ON projects(workspace_id);
 
           CREATE TABLE IF NOT EXISTS project_processing_config (
             id TEXT PRIMARY KEY,
@@ -89,7 +380,7 @@ export async function ensureCloudSchema(): Promise<void> {
           CREATE TABLE IF NOT EXISTS source_documents (
             id TEXT PRIMARY KEY,
             project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-            owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            owner_id TEXT NOT NULL,
             source_label TEXT NOT NULL,
             original_filename TEXT,
             sender_name TEXT,
@@ -178,8 +469,12 @@ export async function ensureCloudSchema(): Promise<void> {
             open_decisions_json TEXT NOT NULL DEFAULT '[]',
             warnings_json TEXT NOT NULL DEFAULT '[]',
             diff_json TEXT,
+            included_source_ids_json TEXT NOT NULL DEFAULT '[]',
+            source_coverage_json TEXT NOT NULL DEFAULT '[]',
             created_at TEXT NOT NULL
           );
+          ALTER TABLE analyses ADD COLUMN IF NOT EXISTS included_source_ids_json TEXT NOT NULL DEFAULT '[]';
+          ALTER TABLE analyses ADD COLUMN IF NOT EXISTS source_coverage_json TEXT NOT NULL DEFAULT '[]';
 
           CREATE TABLE IF NOT EXISTS requirements (
             id TEXT PRIMARY KEY,
@@ -313,6 +608,287 @@ export async function ensureCloudSchema(): Promise<void> {
             byte_size INTEGER NOT NULL,
             created_at TEXT NOT NULL
           );
+
+          CREATE TABLE IF NOT EXISTS local_workers (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            token_hash TEXT NOT NULL UNIQUE,
+            token_prefix TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'offline',
+            capabilities_json TEXT NOT NULL DEFAULT '{}',
+            active_job_id TEXT,
+            active_job_type TEXT,
+            last_heartbeat_at TEXT,
+            last_seen_at TEXT,
+            revoked_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_pg_local_workers_status
+            ON local_workers(status, last_heartbeat_at DESC);
+
+          CREATE TABLE IF NOT EXISTS processing_jobs (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            source_id TEXT REFERENCES source_documents(id) ON DELETE SET NULL,
+            processing_mode TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            model_identifier TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'Queued',
+            error_message TEXT,
+            external_job_id TEXT,
+            execution_target TEXT NOT NULL DEFAULT 'cloud',
+            worker_id TEXT,
+            lease_token TEXT,
+            lease_expires_at TEXT,
+            heartbeat_at TEXT,
+            attempt_count INTEGER NOT NULL DEFAULT 0,
+            max_attempts INTEGER NOT NULL DEFAULT 3,
+            progress_percent INTEGER NOT NULL DEFAULT 0,
+            progress_stage TEXT,
+            checkpoint_json TEXT,
+            idempotency_key TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          ALTER TABLE processing_jobs ADD COLUMN IF NOT EXISTS execution_target TEXT NOT NULL DEFAULT 'cloud';
+          ALTER TABLE processing_jobs ADD COLUMN IF NOT EXISTS worker_id TEXT;
+          ALTER TABLE processing_jobs ADD COLUMN IF NOT EXISTS lease_token TEXT;
+          ALTER TABLE processing_jobs ADD COLUMN IF NOT EXISTS lease_expires_at TEXT;
+          ALTER TABLE processing_jobs ADD COLUMN IF NOT EXISTS heartbeat_at TEXT;
+          ALTER TABLE processing_jobs ADD COLUMN IF NOT EXISTS attempt_count INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE processing_jobs ADD COLUMN IF NOT EXISTS max_attempts INTEGER NOT NULL DEFAULT 3;
+          ALTER TABLE processing_jobs ADD COLUMN IF NOT EXISTS progress_percent INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE processing_jobs ADD COLUMN IF NOT EXISTS progress_stage TEXT;
+          ALTER TABLE processing_jobs ADD COLUMN IF NOT EXISTS checkpoint_json TEXT;
+          ALTER TABLE processing_jobs ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
+          CREATE INDEX IF NOT EXISTS idx_pg_processing_jobs_project
+            ON processing_jobs(project_id, created_at DESC);
+          CREATE INDEX IF NOT EXISTS idx_pg_processing_jobs_worker_queue
+            ON processing_jobs(execution_target, status, created_at ASC);
+
+          CREATE TABLE IF NOT EXISTS analysis_jobs (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            analysis_id TEXT,
+            provider TEXT NOT NULL,
+            model_identifier TEXT NOT NULL,
+            status TEXT NOT NULL,
+            confirm_replace_approved INTEGER NOT NULL DEFAULT 0,
+            error_message TEXT,
+            diagnostics_json TEXT,
+            started_at TEXT,
+            completed_at TEXT,
+            execution_target TEXT NOT NULL DEFAULT 'cloud',
+            worker_id TEXT,
+            lease_token TEXT,
+            lease_expires_at TEXT,
+            heartbeat_at TEXT,
+            attempt_count INTEGER NOT NULL DEFAULT 0,
+            max_attempts INTEGER NOT NULL DEFAULT 3,
+            progress_percent INTEGER NOT NULL DEFAULT 0,
+            progress_stage TEXT,
+            checkpoint_json TEXT,
+            idempotency_key TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          ALTER TABLE analysis_jobs ADD COLUMN IF NOT EXISTS execution_target TEXT NOT NULL DEFAULT 'cloud';
+          ALTER TABLE analysis_jobs ADD COLUMN IF NOT EXISTS worker_id TEXT;
+          ALTER TABLE analysis_jobs ADD COLUMN IF NOT EXISTS lease_token TEXT;
+          ALTER TABLE analysis_jobs ADD COLUMN IF NOT EXISTS lease_expires_at TEXT;
+          ALTER TABLE analysis_jobs ADD COLUMN IF NOT EXISTS heartbeat_at TEXT;
+          ALTER TABLE analysis_jobs ADD COLUMN IF NOT EXISTS attempt_count INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE analysis_jobs ADD COLUMN IF NOT EXISTS max_attempts INTEGER NOT NULL DEFAULT 3;
+          ALTER TABLE analysis_jobs ADD COLUMN IF NOT EXISTS progress_percent INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE analysis_jobs ADD COLUMN IF NOT EXISTS progress_stage TEXT;
+          ALTER TABLE analysis_jobs ADD COLUMN IF NOT EXISTS checkpoint_json TEXT;
+          ALTER TABLE analysis_jobs ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
+          CREATE INDEX IF NOT EXISTS idx_pg_analysis_jobs_project
+            ON analysis_jobs(project_id, created_at DESC);
+          CREATE INDEX IF NOT EXISTS idx_pg_analysis_jobs_worker_queue
+            ON analysis_jobs(execution_target, status, created_at ASC);
+
+          CREATE TABLE IF NOT EXISTS marketplace_profiles (
+            user_id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+            display_name TEXT NOT NULL DEFAULT '',
+            headline TEXT NOT NULL DEFAULT '',
+            role TEXT NOT NULL DEFAULT '',
+            experience TEXT NOT NULL DEFAULT '',
+            availability TEXT NOT NULL DEFAULT '',
+            location TEXT NOT NULL DEFAULT '',
+            bio TEXT NOT NULL DEFAULT '',
+            skills_json TEXT NOT NULL DEFAULT '[]',
+            github_url TEXT NOT NULL DEFAULT '',
+            linkedin_url TEXT NOT NULL DEFAULT '',
+            instagram_url TEXT NOT NULL DEFAULT '',
+            portfolio_links_json TEXT NOT NULL DEFAULT '[]',
+            show_briefready_projects INTEGER NOT NULL DEFAULT 0,
+            allow_client_view_profile INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL
+          );
+          ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS display_name TEXT NOT NULL DEFAULT '';
+          ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS headline TEXT NOT NULL DEFAULT '';
+          ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT '';
+          ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS experience TEXT NOT NULL DEFAULT '';
+          ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS availability TEXT NOT NULL DEFAULT '';
+          ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS location TEXT NOT NULL DEFAULT '';
+          ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS linkedin_url TEXT NOT NULL DEFAULT '';
+          ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS instagram_url TEXT NOT NULL DEFAULT '';
+          ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS allow_client_view_profile INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS account_role TEXT NOT NULL DEFAULT 'freelancer';
+
+          CREATE TABLE IF NOT EXISTS marketplace_listings (
+            id TEXT PRIMARY KEY,
+            owner_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            description TEXT NOT NULL,
+            skills_json TEXT NOT NULL DEFAULT '[]',
+            project_type TEXT NOT NULL,
+            budget TEXT NOT NULL,
+            timeline TEXT NOT NULL,
+            location TEXT,
+            status TEXT NOT NULL DEFAULT 'open',
+            lifecycle_status TEXT NOT NULL DEFAULT 'open',
+            category TEXT NOT NULL DEFAULT '',
+            budget_type TEXT NOT NULL DEFAULT 'fixed',
+            budget_min DOUBLE PRECISION,
+            budget_max DOUBLE PRECISION,
+            currency TEXT NOT NULL DEFAULT 'INR',
+            deadline TEXT,
+            experience_level TEXT NOT NULL DEFAULT '',
+            work_mode TEXT NOT NULL DEFAULT 'remote',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          ALTER TABLE marketplace_listings ADD COLUMN IF NOT EXISTS lifecycle_status TEXT NOT NULL DEFAULT 'open';
+          ALTER TABLE marketplace_listings ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT '';
+          ALTER TABLE marketplace_listings ADD COLUMN IF NOT EXISTS budget_type TEXT NOT NULL DEFAULT 'fixed';
+          ALTER TABLE marketplace_listings ADD COLUMN IF NOT EXISTS budget_min DOUBLE PRECISION;
+          ALTER TABLE marketplace_listings ADD COLUMN IF NOT EXISTS budget_max DOUBLE PRECISION;
+          ALTER TABLE marketplace_listings ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'INR';
+          ALTER TABLE marketplace_listings ADD COLUMN IF NOT EXISTS deadline TEXT;
+          ALTER TABLE marketplace_listings ADD COLUMN IF NOT EXISTS experience_level TEXT NOT NULL DEFAULT '';
+          ALTER TABLE marketplace_listings ADD COLUMN IF NOT EXISTS work_mode TEXT NOT NULL DEFAULT 'remote';
+          CREATE INDEX IF NOT EXISTS idx_pg_marketplace_listings_status
+            ON marketplace_listings(status, created_at DESC);
+
+          CREATE TABLE IF NOT EXISTS marketplace_attachments (
+            id TEXT PRIMARY KEY,
+            listing_id TEXT NOT NULL REFERENCES marketplace_listings(id) ON DELETE CASCADE,
+            original_name TEXT NOT NULL,
+            stored_name TEXT NOT NULL,
+            mime_type TEXT NOT NULL,
+            file_size INTEGER NOT NULL DEFAULT 0,
+            storage_bucket TEXT,
+            storage_object_path TEXT,
+            created_at TEXT NOT NULL
+          );
+          ALTER TABLE marketplace_attachments ADD COLUMN IF NOT EXISTS storage_bucket TEXT;
+          ALTER TABLE marketplace_attachments ADD COLUMN IF NOT EXISTS storage_object_path TEXT;
+
+          CREATE TABLE IF NOT EXISTS marketplace_applications (
+            id TEXT PRIMARY KEY,
+            listing_id TEXT NOT NULL REFERENCES marketplace_listings(id) ON DELETE CASCADE,
+            applicant_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+            proposal TEXT NOT NULL,
+            proposed_changes TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'submitted',
+            is_shortlisted INTEGER NOT NULL DEFAULT 0,
+            shortlisted_at TEXT,
+            client_feedback TEXT NOT NULL DEFAULT '',
+            client_last_read_at TEXT,
+            applicant_last_read_at TEXT,
+            status_history_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (listing_id, applicant_id)
+          );
+          ALTER TABLE marketplace_applications ADD COLUMN IF NOT EXISTS is_shortlisted INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE marketplace_applications ADD COLUMN IF NOT EXISTS shortlisted_at TEXT;
+          ALTER TABLE marketplace_applications ADD COLUMN IF NOT EXISTS client_feedback TEXT NOT NULL DEFAULT '';
+          ALTER TABLE marketplace_applications ADD COLUMN IF NOT EXISTS client_last_read_at TEXT;
+          ALTER TABLE marketplace_applications ADD COLUMN IF NOT EXISTS applicant_last_read_at TEXT;
+          ALTER TABLE marketplace_applications ADD COLUMN IF NOT EXISTS status_history_json TEXT NOT NULL DEFAULT '[]';
+          CREATE INDEX IF NOT EXISTS idx_pg_marketplace_applications_listing
+            ON marketplace_applications(listing_id, created_at DESC);
+
+          CREATE TABLE IF NOT EXISTS marketplace_messages (
+            id TEXT PRIMARY KEY,
+            application_id TEXT NOT NULL REFERENCES marketplace_applications(id) ON DELETE CASCADE,
+            sender_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+            body TEXT NOT NULL,
+            created_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_pg_marketplace_messages_application
+            ON marketplace_messages(application_id, created_at ASC);
+
+          CREATE TABLE IF NOT EXISTS client_profiles (
+            user_id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+            full_name TEXT NOT NULL DEFAULT '',
+            organization_name TEXT NOT NULL DEFAULT '',
+            client_type TEXT NOT NULL DEFAULT 'individual',
+            industry TEXT NOT NULL DEFAULT '',
+            location TEXT NOT NULL DEFAULT '',
+            description TEXT NOT NULL DEFAULT '',
+            website TEXT NOT NULL DEFAULT '',
+            contact_preferences_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS client_shortlisted_freelancers (
+            id TEXT PRIMARY KEY,
+            client_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+            freelancer_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+            listing_id TEXT REFERENCES marketplace_listings(id) ON DELETE SET NULL,
+            application_id TEXT REFERENCES marketplace_applications(id) ON DELETE SET NULL,
+            note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            UNIQUE (client_id, freelancer_id)
+          );
+
+          CREATE TABLE IF NOT EXISTS client_projects (
+            id TEXT PRIMARY KEY,
+            client_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+            freelancer_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+            listing_id TEXT REFERENCES marketplace_listings(id) ON DELETE SET NULL,
+            application_id TEXT UNIQUE REFERENCES marketplace_applications(id) ON DELETE SET NULL,
+            title TEXT NOT NULL,
+            summary TEXT NOT NULL DEFAULT '',
+            requirements TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending_start',
+            start_date TEXT,
+            expected_deadline TEXT,
+            budget TEXT NOT NULL DEFAULT '',
+            timeline TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS client_project_activity (
+            id TEXT PRIMARY KEY,
+            client_project_id TEXT NOT NULL REFERENCES client_projects(id) ON DELETE CASCADE,
+            actor_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+            actor_name TEXT NOT NULL DEFAULT '',
+            actor_role TEXT NOT NULL DEFAULT 'client',
+            event_type TEXT NOT NULL,
+            title TEXT NOT NULL,
+            body TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS opportunity_invitations (
+            id TEXT PRIMARY KEY,
+            listing_id TEXT NOT NULL REFERENCES marketplace_listings(id) ON DELETE CASCADE,
+            client_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+            freelancer_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+            message TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'sent',
+            created_at TEXT NOT NULL,
+            UNIQUE (listing_id, freelancer_id)
+          );
         `);
       } finally {
         client.release();
@@ -329,11 +905,15 @@ async function upsertPgRows(
   client: pg.PoolClient,
   table: string,
   columns: string[],
-  rows: Array<Record<string, unknown>>
+  rows: Array<Record<string, unknown>>,
+  conflictKey = "id"
 ): Promise<void> {
   if (rows.length === 0) return;
-  const updateCols = columns.filter((c) => c !== "id");
+  const updateCols = columns.filter((c) => c !== conflictKey);
   const updateSet = updateCols.map((c) => `${c} = EXCLUDED.${c}`).join(", ");
+  const updateGuard = columns.includes("updated_at")
+    ? ` WHERE EXCLUDED.updated_at > ${table}.updated_at`
+    : "";
 
   for (const row of rows) {
     const placeholders = columns.map((_, idx) => `$${idx + 1}`).join(", ");
@@ -343,22 +923,30 @@ async function upsertPgRows(
     await client.query(
       `INSERT INTO ${table} (${columns.join(", ")})
        VALUES (${placeholders})
-       ON CONFLICT (id) DO UPDATE SET ${updateSet}`,
+       ON CONFLICT (${conflictKey}) DO UPDATE SET ${updateSet}${updateGuard}`,
       values
     );
   }
 }
 
-function upsertSqliteRows(
+export function upsertSqliteRows(
   table: string,
   columns: string[],
-  rows: Array<Record<string, unknown>>
+  rows: Array<Record<string, unknown>>,
+  conflictKey = "id"
 ): void {
   if (rows.length === 0) return;
   const db = getDb();
   const placeholders = columns.map(() => "?").join(", ");
+  const updateCols = columns.filter((c) => c !== conflictKey);
+  const conflictClause =
+    updateCols.length > 0
+      ? `ON CONFLICT(${conflictKey}) DO UPDATE SET ${updateCols
+          .map((c) => `${c} = excluded.${c}`)
+          .join(", ")}`
+      : `ON CONFLICT(${conflictKey}) DO NOTHING`;
   const stmt = db.prepare(
-    `INSERT OR REPLACE INTO ${table} (${columns.join(", ")}) VALUES (${placeholders})`
+    `INSERT INTO ${table} (${columns.join(", ")}) VALUES (${placeholders}) ${conflictClause}`
   );
   for (const row of rows) {
     stmt.run(
@@ -376,6 +964,7 @@ const TABLE_SPECS: Array<{ table: string; columns: string[] }> = [
     columns: [
       "id",
       "owner_id",
+      "workspace_id",
       "name",
       "client_name",
       "category",
@@ -508,6 +1097,8 @@ const TABLE_SPECS: Array<{ table: string; columns: string[] }> = [
       "open_decisions_json",
       "warnings_json",
       "diff_json",
+      "included_source_ids_json",
+      "source_coverage_json",
       "created_at",
     ],
   },
@@ -660,7 +1251,65 @@ const TABLE_SPECS: Array<{ table: string; columns: string[] }> = [
       "created_at",
     ],
   },
+  {
+    table: "processing_jobs",
+    columns: [
+      "id",
+      "project_id",
+      "source_id",
+      "processing_mode",
+      "provider",
+      "model_identifier",
+      "status",
+      "error_message",
+      "external_job_id",
+      "execution_target",
+      "worker_id",
+      "lease_token",
+      "lease_expires_at",
+      "heartbeat_at",
+      "attempt_count",
+      "max_attempts",
+      "progress_percent",
+      "progress_stage",
+      "checkpoint_json",
+      "idempotency_key",
+      "created_at",
+      "updated_at",
+    ],
+  },
+  {
+    table: "analysis_jobs",
+    columns: [
+      "id",
+      "project_id",
+      "analysis_id",
+      "provider",
+      "model_identifier",
+      "status",
+      "confirm_replace_approved",
+      "error_message",
+      "diagnostics_json",
+      "started_at",
+      "completed_at",
+      "execution_target",
+      "worker_id",
+      "lease_token",
+      "lease_expires_at",
+      "heartbeat_at",
+      "attempt_count",
+      "max_attempts",
+      "progress_percent",
+      "progress_stage",
+      "checkpoint_json",
+      "idempotency_key",
+      "created_at",
+      "updated_at",
+    ],
+  },
 ];
+
+export const PROJECT_CLOUD_SYNC_TABLES = TABLE_SPECS.map((s) => s.table);
 
 export async function syncProjectToCloud(projectId: string): Promise<void> {
   if (!isCloudSyncEnabled()) return;
@@ -674,22 +1323,11 @@ export async function syncProjectToCloud(projectId: string): Promise<void> {
       const project = db
         .prepare("SELECT * FROM projects WHERE id = ?")
         .get(projectId) as Record<string, unknown> | undefined;
-      if (!project) return;
+      if (!project || !project.owner_id) return;
 
-      const owner = db
-        .prepare("SELECT * FROM users WHERE id = ?")
-        .get(String(project.owner_id)) as Record<string, unknown> | undefined;
-      if (!owner) return;
-
-      const client = await getPool().connect();
+      const client = await connectWithFallback();
       try {
         await client.query("BEGIN");
-        await upsertPgRows(
-          client,
-          "users",
-          ["id", "email", "display_name", "password_hash", "is_guest", "created_at"],
-          [owner]
-        );
 
         for (const spec of TABLE_SPECS) {
           const whereCol = spec.table === "projects" ? "id" : "project_id";
@@ -755,15 +1393,54 @@ export async function deleteProjectFromCloud(projectId: string): Promise<void> {
 }
 
 export async function deleteUserFromCloud(userId: string): Promise<void> {
+  hydratedUsers.delete(userId);
+  if (!isCloudSyncEnabled()) return;
+  await ensureCloudSchema();
+  const p = getPool();
+  await p.query("DELETE FROM workspace_project_access WHERE user_id::text = $1 OR granted_by::text = $1", [userId]);
+  await p.query("DELETE FROM workspace_activity WHERE actor_id::text = $1", [userId]);
+  await p.query("DELETE FROM workspace_invitations WHERE invited_by::text = $1", [userId]);
+  await p.query("DELETE FROM workspace_members WHERE user_id::text = $1", [userId]);
+  await p.query("DELETE FROM workspaces WHERE owner_id::text = $1", [userId]);
+  await p.query("DELETE FROM projects WHERE owner_id::text = $1", [userId]);
+  await p.query("DELETE FROM client_project_activity WHERE actor_id::text = $1", [userId]);
+  await p.query("DELETE FROM client_projects WHERE client_id::text = $1", [userId]);
+  await p.query("UPDATE client_projects SET freelancer_id = NULL WHERE freelancer_id::text = $1", [userId]);
+  await p.query("DELETE FROM opportunity_invitations WHERE client_id::text = $1 OR freelancer_id::text = $1", [userId]);
+  await p.query("DELETE FROM client_shortlisted_freelancers WHERE client_id::text = $1 OR freelancer_id::text = $1", [userId]);
+  await p.query("DELETE FROM client_profiles WHERE user_id::text = $1", [userId]);
+  await p.query("DELETE FROM marketplace_messages WHERE sender_id::text = $1", [userId]);
+  await p.query("DELETE FROM marketplace_applications WHERE applicant_id::text = $1", [userId]);
+  await p.query("DELETE FROM marketplace_listings WHERE owner_id::text = $1", [userId]);
+  await p.query("DELETE FROM marketplace_profiles WHERE user_id::text = $1", [userId]);
+}
+
+export async function deleteMarketplaceRowFromCloud(
+  table: "marketplace_listings" | "marketplace_attachments",
+  id: string
+): Promise<void> {
   if (!isCloudSyncEnabled()) return;
   try {
     await ensureCloudSchema();
-    await getPool().query("DELETE FROM users WHERE id = $1", [userId]);
+    await getPool().query(`DELETE FROM ${table} WHERE id = $1`, [id]);
   } catch (err) {
-    console.warn(
-      "[BriefReady:CloudSync] deleteUserFromCloud failed:",
-      err instanceof Error ? err.message : err
+    console.warn("[BriefReady:CloudSync] Delete marketplace row failed:", err instanceof Error ? err.message : err);
+  }
+}
+
+export async function deleteShortlistFromCloud(
+  clientId: string,
+  freelancerId: string
+): Promise<void> {
+  if (!isCloudSyncEnabled()) return;
+  try {
+    await ensureCloudSchema();
+    await getPool().query(
+      "DELETE FROM client_shortlisted_freelancers WHERE client_id::text = $1 AND freelancer_id::text = $2",
+      [clientId, freelancerId]
     );
+  } catch (err) {
+    console.warn("[BriefReady:CloudSync] Delete shortlist failed:", err instanceof Error ? err.message : err);
   }
 }
 
@@ -784,7 +1461,7 @@ export async function hydrateUserFromCloud(
     try {
       await ensureCloudSchema();
       const db = getDb();
-      const client = await getPool().connect();
+      const client = await connectWithFallback();
       try {
         // 1. Push any local-only projects for this user that don't exist in Postgres yet
         const localProjects = db
@@ -792,7 +1469,7 @@ export async function hydrateUserFromCloud(
           .all(userId) as Array<{ id: string }>;
         if (localProjects.length > 0) {
           const pgProjRes = await client.query<{ id: string }>(
-            "SELECT id FROM projects WHERE owner_id = $1",
+            "SELECT id FROM projects WHERE owner_id::text = $1",
             [userId]
           );
           const pgSet = new Set(pgProjRes.rows.map((r) => r.id));
@@ -803,9 +1480,25 @@ export async function hydrateUserFromCloud(
           }
         }
 
-        // 2. Pull all projects + child rows owned by this user from Postgres
+        // 2. Pull all projects + child rows owned by OR shared with this user from Postgres
         const projRes = await client.query<Record<string, unknown>>(
-          "SELECT * FROM projects WHERE owner_id = $1",
+          `SELECT DISTINCT p.*
+           FROM projects p
+           LEFT JOIN workspaces w
+             ON (w.id = p.workspace_id OR (p.workspace_id IS NULL AND w.owner_id::text = p.owner_id::text))
+           LEFT JOIN workspace_members wm
+             ON wm.workspace_id = w.id AND wm.user_id::text = $1 AND wm.status = 'active'
+           LEFT JOIN workspace_project_access wpa
+             ON wpa.project_id = p.id AND wpa.user_id::text = $1
+           WHERE p.owner_id::text = $1
+              OR (
+                wm.id IS NOT NULL
+                AND (
+                  wm.role = 'owner'
+                  OR wm.project_scope = 'all'
+                  OR (wm.project_scope = 'selected' AND wpa.id IS NOT NULL)
+                )
+              )`,
           [userId]
         );
         const pgProjects = projRes.rows;
@@ -815,21 +1508,21 @@ export async function hydrateUserFromCloud(
         }
 
         const projectIds = pgProjects.map((p) => String(p.id));
-        const p = getPool();
-        const [userRes, ...tableResults] = await Promise.all([
-          p.query<Record<string, unknown>>(
-            "SELECT * FROM users WHERE id = $1",
-            [userId]
-          ),
-          ...TABLE_SPECS.map((spec) =>
-            spec.table === "projects"
-              ? Promise.resolve({ rows: pgProjects })
-              : p.query<Record<string, unknown>>(
-                  `SELECT * FROM ${spec.table} WHERE project_id = ANY($1::text[])`,
-                  [projectIds]
-                )
-          ),
-        ]);
+        const activePool = getPool();
+        const tableResults = await Promise.all(
+          TABLE_SPECS.map((spec) => {
+            if (spec.table === "projects") {
+              return Promise.resolve({ rows: pgProjects });
+            }
+            if (spec.table === "rag_chunks") {
+              return Promise.resolve({ rows: [] as Array<Record<string, unknown>> });
+            }
+            return activePool.query<Record<string, unknown>>(
+              `SELECT * FROM ${spec.table} WHERE project_id = ANY($1::text[])`,
+              [projectIds]
+            );
+          })
+        );
 
         const tableData = new Map<string, Array<Record<string, unknown>>>();
         TABLE_SPECS.forEach((spec, idx) => {
@@ -839,13 +1532,6 @@ export async function hydrateUserFromCloud(
         // Upsert into local SQLite inside a transaction
         db.exec("BEGIN");
         try {
-          if (userRes.rows.length > 0) {
-            upsertSqliteRows(
-              "users",
-              ["id", "email", "display_name", "password_hash", "is_guest", "created_at"],
-              userRes.rows
-            );
-          }
           for (const spec of TABLE_SPECS) {
             upsertSqliteRows(
               spec.table,
@@ -875,4 +1561,616 @@ export async function hydrateUserFromCloud(
 
   inflightHydrations.set(userId, task);
   return task;
+}
+
+export async function hydrateSingleProjectFromCloud(
+  projectId: string,
+  userId: string
+): Promise<void> {
+  if (!isCloudSyncEnabled()) return;
+  const key = `${userId}:${projectId}`;
+  const inflight = inflightProjectHydrations.get(key);
+  if (inflight) return inflight;
+
+  const task = (async () => {
+    try {
+      await ensureCloudSchema();
+      const db = getDb();
+      const client = await connectWithFallback();
+      try {
+        const projRes = await client.query<Record<string, unknown>>(
+          `SELECT DISTINCT p.*
+           FROM projects p
+           LEFT JOIN workspaces w
+             ON (w.id = p.workspace_id OR (p.workspace_id IS NULL AND w.owner_id::text = p.owner_id::text))
+           LEFT JOIN workspace_members wm
+             ON wm.workspace_id = w.id AND wm.user_id::text = $1 AND wm.status = 'active'
+           LEFT JOIN workspace_project_access wpa
+             ON wpa.project_id = p.id AND wpa.user_id::text = $1
+           WHERE p.id = $2
+             AND (
+               p.owner_id::text = $1
+               OR (
+                 wm.id IS NOT NULL
+                 AND (
+                   wm.role = 'owner'
+                   OR wm.project_scope = 'all'
+                   OR (wm.project_scope = 'selected' AND wpa.id IS NOT NULL)
+                 )
+               )
+             )`,
+          [userId, projectId]
+        );
+        const pgProjects = projRes.rows;
+        if (pgProjects.length === 0) return;
+
+        const tableData = new Map<string, Array<Record<string, unknown>>>();
+        const activePool = getPool();
+        await Promise.all(
+          TABLE_SPECS.map(async (spec) => {
+            if (spec.table === "projects") {
+              tableData.set(spec.table, pgProjects);
+              return;
+            }
+            try {
+              const res = await activePool.query<Record<string, unknown>>(
+                `SELECT * FROM ${spec.table} WHERE project_id = $1`,
+                [projectId]
+              );
+              tableData.set(spec.table, res.rows);
+            } catch (tableErr) {
+              if (spec.table === "rag_chunks") {
+                tableData.set(spec.table, []);
+              } else {
+                throw tableErr;
+              }
+            }
+          })
+        );
+
+        db.exec("BEGIN");
+        try {
+          for (const spec of TABLE_SPECS) {
+            upsertSqliteRows(
+              spec.table,
+              spec.columns,
+              tableData.get(spec.table) ?? []
+            );
+          }
+          db.exec("COMMIT");
+        } catch (err) {
+          db.exec("ROLLBACK");
+          throw err;
+        }
+      } finally {
+        client.release();
+      }
+    } catch (err) {
+      console.warn(
+        "[BriefReady:CloudSync] hydrateSingleProjectFromCloud failed:",
+        err instanceof Error ? err.message : err
+      );
+    } finally {
+      inflightProjectHydrations.delete(key);
+    }
+  })();
+
+  inflightProjectHydrations.set(key, task);
+  return task;
+}
+
+const MARKETPLACE_SPECS: Array<{ table: string; columns: string[]; conflictKey?: string }> = [
+  {
+    table: "marketplace_profiles",
+    conflictKey: "user_id",
+    columns: ["user_id", "display_name", "headline", "role", "experience", "availability", "location", "bio", "skills_json", "github_url", "linkedin_url", "instagram_url", "portfolio_links_json", "show_briefready_projects", "allow_client_view_profile", "account_role", "updated_at"],
+  },
+  {
+    table: "marketplace_listings",
+    columns: ["id", "owner_id", "title", "summary", "description", "skills_json", "project_type", "budget", "timeline", "location", "status", "lifecycle_status", "category", "budget_type", "budget_min", "budget_max", "currency", "deadline", "experience_level", "work_mode", "created_at", "updated_at"],
+  },
+  {
+    table: "marketplace_attachments",
+    columns: ["id", "listing_id", "original_name", "stored_name", "mime_type", "file_size", "storage_bucket", "storage_object_path", "created_at"],
+  },
+  {
+    table: "marketplace_applications",
+    columns: ["id", "listing_id", "applicant_id", "proposal", "proposed_changes", "status", "is_shortlisted", "shortlisted_at", "client_feedback", "client_last_read_at", "applicant_last_read_at", "status_history_json", "created_at", "updated_at"],
+  },
+  {
+    table: "marketplace_messages",
+    columns: ["id", "application_id", "sender_id", "body", "created_at"],
+  },
+  {
+    table: "client_profiles",
+    conflictKey: "user_id",
+    columns: ["user_id", "full_name", "organization_name", "client_type", "industry", "location", "description", "website", "contact_preferences_json", "created_at", "updated_at"],
+  },
+  {
+    table: "client_shortlisted_freelancers",
+    columns: ["id", "client_id", "freelancer_id", "listing_id", "application_id", "note", "created_at"],
+  },
+  {
+    table: "client_projects",
+    columns: ["id", "client_id", "freelancer_id", "listing_id", "application_id", "title", "summary", "requirements", "status", "start_date", "expected_deadline", "budget", "timeline", "created_at", "updated_at"],
+  },
+  {
+    table: "client_project_activity",
+    columns: ["id", "client_project_id", "actor_id", "actor_name", "actor_role", "event_type", "title", "body", "created_at"],
+  },
+  {
+    table: "opportunity_invitations",
+    columns: ["id", "listing_id", "client_id", "freelancer_id", "message", "status", "created_at"],
+  },
+];
+
+/** Mirror the small beta Marketplace dataset through the app's shared Postgres connection. */
+export async function syncMarketplaceToCloud(): Promise<void> {
+  if (!isCloudSyncEnabled()) return;
+  try {
+    await ensureCloudSchema();
+    const db = getDb();
+    const rowsByTable = new Map<string, Array<Record<string, unknown>>>();
+    for (const spec of MARKETPLACE_SPECS) {
+      rowsByTable.set(
+        spec.table,
+        db.prepare(`SELECT * FROM ${spec.table}`).all() as Array<Record<string, unknown>>
+      );
+    }
+    const client = await connectWithFallback();
+    try {
+      await client.query("BEGIN");
+      for (const spec of MARKETPLACE_SPECS) {
+        await upsertPgRows(client, spec.table, spec.columns, rowsByTable.get(spec.table) ?? [], spec.conflictKey);
+      }
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    console.warn("[BriefReady:CloudSync] Marketplace sync failed:", err instanceof Error ? err.message : err);
+  }
+}
+
+/** Pull shared Marketplace rows into the local SQLite cache used by the existing API. */
+export async function hydrateMarketplaceFromCloud(force = false): Promise<void> {
+  if (!isCloudSyncEnabled()) return;
+  if (!force && Date.now() - marketplaceHydratedAt < 5_000) return;
+  if (marketplaceHydration) return marketplaceHydration;
+
+  marketplaceHydration = (async () => {
+    try {
+      await ensureCloudSchema();
+      const client = await connectWithFallback();
+      const tableResults: Array<{ rows: Array<Record<string, unknown>> }> = [];
+      try {
+        for (const spec of MARKETPLACE_SPECS) {
+          tableResults.push(
+            await client.query<Record<string, unknown>>(`SELECT * FROM ${spec.table}`)
+          );
+        }
+      } finally {
+        client.release();
+      }
+      const db = getDb();
+      db.exec("BEGIN");
+      try {
+        for (const [index, spec] of MARKETPLACE_SPECS.entries()) {
+          upsertSqliteRows(
+            spec.table,
+            spec.columns,
+            tableResults[index].rows,
+            spec.conflictKey ?? "id"
+          );
+        }
+        db.exec("COMMIT");
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+      marketplaceHydratedAt = Date.now();
+    } catch (err) {
+      console.warn("[BriefReady:CloudSync] Marketplace hydration failed:", err instanceof Error ? err.message : err);
+      throw err;
+    } finally {
+      marketplaceHydration = null;
+    }
+  })();
+  return marketplaceHydration;
+}
+
+const WORKSPACE_SPECS: Array<{ table: string; columns: string[]; whereCol: string }> = [
+  {
+    table: "workspaces",
+    whereCol: "id",
+    columns: ["id", "owner_id", "name", "max_members", "created_at", "updated_at"],
+  },
+  {
+    table: "workspace_members",
+    whereCol: "workspace_id",
+    columns: [
+      "id",
+      "workspace_id",
+      "user_id",
+      "email",
+      "display_name",
+      "avatar_url",
+      "role",
+      "status",
+      "project_scope",
+      "invited_by",
+      "joined_at",
+      "created_at",
+      "updated_at",
+    ],
+  },
+  {
+    table: "workspace_invitations",
+    whereCol: "workspace_id",
+    columns: [
+      "id",
+      "workspace_id",
+      "invited_by",
+      "inviter_name",
+      "email",
+      "role",
+      "project_scope",
+      "project_assignments_json",
+      "message",
+      "token_hash",
+      "status",
+      "delivery_status",
+      "delivery_error",
+      "email_message_id",
+      "expires_at",
+      "sent_at",
+      "accepted_at",
+      "accepted_by",
+      "revoked_at",
+      "revoked_by",
+      "created_at",
+      "updated_at",
+    ],
+  },
+  {
+    table: "workspace_project_access",
+    whereCol: "workspace_id",
+    columns: [
+      "id",
+      "workspace_id",
+      "project_id",
+      "member_id",
+      "user_id",
+      "permission",
+      "granted_by",
+      "created_at",
+      "updated_at",
+    ],
+  },
+  {
+    table: "workspace_activity",
+    whereCol: "workspace_id",
+    columns: [
+      "id",
+      "workspace_id",
+      "actor_id",
+      "actor_name",
+      "actor_email",
+      "action",
+      "target_user_id",
+      "target_email",
+      "project_id",
+      "metadata_json",
+      "created_at",
+    ],
+  },
+];
+
+export async function syncWorkspaceToCloud(workspaceId: string): Promise<void> {
+  if (!isCloudSyncEnabled()) return;
+  try {
+    await ensureCloudSchema();
+    const db = getDb();
+    const ws = db
+      .prepare("SELECT * FROM workspaces WHERE id = ?")
+      .get(workspaceId) as Record<string, unknown> | undefined;
+    if (!ws) return;
+
+    const client = await connectWithFallback();
+    try {
+      await client.query("BEGIN");
+      for (const spec of WORKSPACE_SPECS) {
+        const rows = db
+          .prepare(`SELECT * FROM ${spec.table} WHERE ${spec.whereCol} = ?`)
+          .all(workspaceId) as Array<Record<string, unknown>>;
+
+        if (spec.table === "workspace_project_access") {
+          const ids = rows.map((r) => String(r.id));
+          if (ids.length === 0) {
+            await client.query(
+              "DELETE FROM workspace_project_access WHERE workspace_id = $1",
+              [workspaceId]
+            );
+          } else {
+            await client.query(
+              "DELETE FROM workspace_project_access WHERE workspace_id = $1 AND NOT (id = ANY($2::text[]))",
+              [workspaceId, ids]
+            );
+          }
+        }
+        await upsertPgRows(client, spec.table, spec.columns, rows);
+      }
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    console.warn(
+      "[BriefReady:CloudSync] syncWorkspaceToCloud failed:",
+      err instanceof Error ? err.message : err
+    );
+  }
+}
+
+export async function hydrateWorkspacesForUser(
+  userId: string,
+  force = false
+): Promise<void> {
+  if (!isCloudSyncEnabled()) return;
+  const lastSync = hydratedWorkspaces.get(userId);
+  if (!force && lastSync && Date.now() - lastSync < HYDRATE_TTL_MS) {
+    return;
+  }
+
+  const inflight = inflightWorkspaceHydrations.get(userId);
+  if (inflight) return inflight;
+
+  const task = (async () => {
+    try {
+      await ensureCloudSchema();
+      const client = await connectWithFallback();
+      try {
+        const wsRes = await client.query<{ id: string }>(
+          `SELECT DISTINCT w.id
+           FROM workspaces w
+           LEFT JOIN workspace_members wm ON wm.workspace_id = w.id
+           WHERE w.owner_id::text = $1
+              OR (wm.user_id::text = $1 AND wm.status = 'active')`,
+          [userId]
+        );
+        const wsIds = wsRes.rows.map((r) => r.id);
+        if (wsIds.length === 0) {
+          hydratedWorkspaces.set(userId, Date.now());
+          return;
+        }
+
+        const activePool = getPool();
+        const results = await Promise.all(
+          WORKSPACE_SPECS.map((spec) =>
+            activePool.query<Record<string, unknown>>(
+              `SELECT * FROM ${spec.table} WHERE ${spec.whereCol} = ANY($1::text[])`,
+              [wsIds]
+            )
+          )
+        );
+
+        const db = getDb();
+        db.exec("BEGIN");
+        try {
+          for (const [idx, spec] of WORKSPACE_SPECS.entries()) {
+            upsertSqliteRows(spec.table, spec.columns, results[idx].rows);
+          }
+          db.exec("COMMIT");
+        } catch (err) {
+          db.exec("ROLLBACK");
+          throw err;
+        }
+        hydratedWorkspaces.set(userId, Date.now());
+      } finally {
+        client.release();
+      }
+    } catch (err) {
+      console.warn(
+        "[BriefReady:CloudSync] hydrateWorkspacesForUser failed:",
+        err instanceof Error ? err.message : err
+      );
+    } finally {
+      inflightWorkspaceHydrations.delete(userId);
+    }
+  })();
+
+  inflightWorkspaceHydrations.set(userId, task);
+  return task;
+}
+
+export async function hydrateInvitationByTokenHashFromCloud(
+  tokenHash: string
+): Promise<void> {
+  if (!isCloudSyncEnabled()) return;
+  try {
+    await ensureCloudSchema();
+    const client = await connectWithFallback();
+    try {
+      const invRes = await client.query<Record<string, unknown>>(
+        "SELECT * FROM workspace_invitations WHERE token_hash = $1 LIMIT 1",
+        [tokenHash]
+      );
+      const inv = invRes.rows[0];
+      if (!inv) return;
+      const wsRes = await client.query<Record<string, unknown>>(
+        "SELECT * FROM workspaces WHERE id = $1 LIMIT 1",
+        [inv.workspace_id]
+      );
+      const db = getDb();
+      db.exec("BEGIN");
+      try {
+        upsertSqliteRows("workspaces", WORKSPACE_SPECS[0].columns, wsRes.rows);
+        upsertSqliteRows("workspace_invitations", WORKSPACE_SPECS[2].columns, [inv]);
+        db.exec("COMMIT");
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    console.warn(
+      "[BriefReady:CloudSync] hydrateInvitationByTokenHashFromCloud failed:",
+      err instanceof Error ? err.message : err
+    );
+  }
+}
+
+const LOCAL_WORKER_COLUMNS = [
+  "id",
+  "name",
+  "token_hash",
+  "token_prefix",
+  "status",
+  "capabilities_json",
+  "active_job_id",
+  "active_job_type",
+  "last_heartbeat_at",
+  "last_seen_at",
+  "revoked_at",
+  "created_at",
+  "updated_at",
+];
+
+export async function pingCloudPostgres(): Promise<{
+  enabled: boolean;
+  connected: boolean;
+  error?: string;
+}> {
+  if (!isCloudSyncEnabled()) {
+    return { enabled: false, connected: false };
+  }
+  try {
+    const client = await connectWithFallback();
+    try {
+      await client.query("SELECT 1");
+      return { enabled: true, connected: true };
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    return {
+      enabled: true,
+      connected: false,
+      error: err instanceof Error ? err.message : "Postgres ping failed",
+    };
+  }
+}
+
+export async function syncLocalWorkerToCloud(workerId: string): Promise<void> {
+  if (!isCloudSyncEnabled()) return;
+  try {
+    await ensureCloudSchema();
+    const db = getDb();
+    const row = db
+      .prepare("SELECT * FROM local_workers WHERE id = ?")
+      .get(workerId) as Record<string, unknown> | undefined;
+    if (!row) return;
+    const client = await connectWithFallback();
+    try {
+      await upsertPgRows(client, "local_workers", LOCAL_WORKER_COLUMNS, [row]);
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    console.warn(
+      "[BriefReady:CloudSync] syncLocalWorkerToCloud failed:",
+      err instanceof Error ? err.message : err
+    );
+  }
+}
+
+export async function hydrateLocalWorkersFromCloud(): Promise<void> {
+  if (!isCloudSyncEnabled()) return;
+  try {
+    await ensureCloudSchema();
+    const client = await connectWithFallback();
+    try {
+      const res = await client.query<Record<string, unknown>>(
+        "SELECT * FROM local_workers"
+      );
+      if (res.rows.length > 0) {
+        upsertSqliteRows("local_workers", LOCAL_WORKER_COLUMNS, res.rows);
+      }
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    console.warn(
+      "[BriefReady:CloudSync] hydrateLocalWorkersFromCloud failed:",
+      err instanceof Error ? err.message : err
+    );
+  }
+}
+
+export async function hydratePendingWorkerJobsFromCloud(): Promise<void> {
+  if (!isCloudSyncEnabled()) return;
+  try {
+    await ensureCloudSchema();
+    const client = await connectWithFallback();
+    try {
+      const procRows = await client.query<{ project_id: string }>(
+        `SELECT DISTINCT project_id FROM processing_jobs
+         WHERE execution_target = 'local_worker'
+           AND status IN ('Queued', 'Extracting', 'Normalizing', 'Indexing')`
+      );
+      const analRows = await client.query<{ project_id: string }>(
+        `SELECT DISTINCT project_id FROM analysis_jobs
+         WHERE execution_target = 'local_worker'
+           AND status IN ('queued', 'initializing', 'retrieving_evidence', 'analyzing', 'generating_clarifications', 'validating')`
+      );
+      const projectIds = Array.from(
+        new Set([
+          ...procRows.rows.map((r) => r.project_id),
+          ...analRows.rows.map((r) => r.project_id),
+        ])
+      );
+      if (projectIds.length === 0) return;
+
+      const activePool = getPool();
+      const results = await Promise.all(
+        TABLE_SPECS.map((spec) => {
+          if (spec.table === "rag_chunks") {
+            return Promise.resolve({ rows: [] as Array<Record<string, unknown>> });
+          }
+          const col = spec.table === "projects" ? "id" : "project_id";
+          return activePool.query<Record<string, unknown>>(
+            `SELECT * FROM ${spec.table} WHERE ${col} = ANY($1::text[])`,
+            [projectIds]
+          );
+        })
+      );
+
+      const db = getDb();
+      db.exec("BEGIN");
+      try {
+        for (const [idx, spec] of TABLE_SPECS.entries()) {
+          upsertSqliteRows(spec.table, spec.columns, results[idx].rows);
+        }
+        db.exec("COMMIT");
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    console.warn(
+      "[BriefReady:CloudSync] hydratePendingWorkerJobsFromCloud failed:",
+      err instanceof Error ? err.message : err
+    );
+  }
 }

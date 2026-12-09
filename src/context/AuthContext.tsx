@@ -1,84 +1,112 @@
 import React, {
   createContext,
+  useCallback,
   useContext,
   useEffect,
+  useMemo,
+  useRef,
   useState,
 } from "react";
 import type { Session, User } from "@supabase/supabase-js";
+import {
+  type AuthErrorState,
+  type AuthSnapshot,
+  type AuthStatus,
+  type FreelancerProfile,
+  createAuthSessionController,
+} from "@/lib/authSessionManager";
 import {
   isSupabaseBrowserConfigured,
   supabase,
 } from "@/lib/supabaseClient";
 
-interface AuthContextValue {
-  session: Session | null;
+export type { AuthErrorState, AuthStatus, FreelancerProfile };
+
+export interface AuthContextValue {
   user: User | null;
+  session: Session | null;
+  profile: FreelancerProfile | null;
   loading: boolean;
+  isAuthenticated: boolean;
+  isProfileLoading: boolean;
+  authStatus: AuthStatus;
+  authError: AuthErrorState | null;
   configured: boolean;
+  passwordRecoveryActive: boolean;
+  refreshSession: () => Promise<Session | null>;
+  refreshProfile: () => Promise<FreelancerProfile | null>;
   signOut: () => Promise<void>;
 }
 
-const AuthContext = createContext<AuthContextValue>({
-  session: null,
+const DEFAULT_SNAPSHOT: AuthSnapshot = {
   user: null,
-  loading: true,
+  session: null,
+  profile: null,
+  loading: isSupabaseBrowserConfigured,
+  isAuthenticated: false,
+  isProfileLoading: false,
+  authStatus: isSupabaseBrowserConfigured ? "initializing" : "unauthenticated",
+  authError: null,
+  passwordRecoveryActive: false,
+};
+
+const AuthContext = createContext<AuthContextValue>({
+  ...DEFAULT_SNAPSHOT,
   configured: isSupabaseBrowserConfigured,
+  refreshSession: async () => null,
+  refreshProfile: async () => null,
   signOut: async () => undefined,
 });
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
-  const [session, setSession] = useState<Session | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [snapshot, setSnapshot] = useState<AuthSnapshot>(DEFAULT_SNAPSHOT);
+  const controllerRef = useRef<ReturnType<
+    typeof createAuthSessionController
+  > | null>(null);
 
   useEffect(() => {
-    if (!supabase) {
-      setLoading(false);
-      return;
-    }
-
-    supabase.auth
-      .getSession()
-      .then(({ data }) => {
-        setSession(data.session ?? null);
-      })
-      .finally(() => setLoading(false));
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      setSession(nextSession ?? null);
-      setLoading(false);
+    const controller = createAuthSessionController({
+      client: supabase,
+      onSnapshot: setSnapshot,
     });
-
+    controllerRef.current = controller;
+    setSnapshot(controller.getSnapshot());
+    const stop = controller.start();
     return () => {
-      subscription.unsubscribe();
+      stop();
     };
   }, []);
 
-  const signOut = async () => {
-    if (supabase) {
-      await supabase.auth.signOut();
-    }
-    setSession(null);
-  };
+  const refreshSession = useCallback(async () => {
+    return controllerRef.current ? controllerRef.current.refreshSession() : null;
+  }, []);
 
-  return (
-    <AuthContext.Provider
-      value={{
-        session,
-        user: session?.user ?? null,
-        loading,
-        configured: isSupabaseBrowserConfigured,
-        signOut,
-      }}
-    >
-      {children}
-    </AuthContext.Provider>
+  const refreshProfile = useCallback(async () => {
+    return controllerRef.current ? controllerRef.current.refreshProfile() : null;
+  }, []);
+
+  const signOut = useCallback(async () => {
+    if (controllerRef.current) {
+      await controllerRef.current.signOut();
+    }
+  }, []);
+
+  const value = useMemo<AuthContextValue>(
+    () => ({
+      ...snapshot,
+      configured: isSupabaseBrowserConfigured,
+      refreshSession,
+      refreshProfile,
+      signOut,
+    }),
+    [snapshot, refreshSession, refreshProfile, signOut]
   );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 };
 
-export function useAuth() {
+export function useAuth(): AuthContextValue {
   return useContext(AuthContext);
 }

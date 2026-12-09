@@ -1,29 +1,47 @@
 import crypto from "node:crypto";
 import { triggerProjectCloudSync } from "../cloudSync.js";
-import { decryptSecret } from "../crypto.js";
 import { getDb } from "../db.js";
+import { shouldUseRemoteLocalWorker } from "../intelligence/pipeline.js";
 import { searchProjectEvidence } from "../intelligence/rag.js";
-import { DEFAULT_OLLAMA_BASE_URL } from "../providers.js";
 import { generateOrUpdateProjectBrief } from "../briefs/generator.js";
 import {
   generateValidatedClarifications,
   type PreviousClarificationSnapshot,
 } from "./clarifications.js";
-import { OllamaReasoningAdapter } from "./ollamaAdapter.js";
-import {
-  SarvamReasoningAdapter,
-  buildStandardBriefSections,
-} from "./sarvamAdapter.js";
 import type {
-  AIReasoningProvider,
   AnalysisContextInput,
   AnalysisJobStatus,
   GenerationDiagnostics,
 } from "./types.js";
-import { validateAndGuardAnalysis } from "./validator.js";
+import {
+  mergeValidatedAnalyses,
+  validateAndGuardAnalysis,
+  type ValidatedAnalysisOutput,
+} from "./validator.js";
 import { resolveReasoningAdapter } from "./router.js";
 
 const activeJobAbortControllers = new Map<string, AbortController>();
+const scheduledAnalysisJobIds = new Set<string>();
+const cancelledAnalysisJobIds = new Set<string>();
+
+const ACTIVE_ANALYSIS_JOB_STATUSES = [
+  "queued",
+  "initializing",
+  "retrieving_evidence",
+  "analyzing",
+  "generating_clarifications",
+  "validating",
+] as const;
+
+function isJobCancelled(jobId: string | undefined, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  if (!jobId) return false;
+  if (cancelledAnalysisJobIds.has(jobId)) return true;
+  const row = getDb()
+    .prepare("SELECT status FROM analysis_jobs WHERE id = ?")
+    .get(jobId) as { status: string } | undefined;
+  return row?.status === "cancelled";
+}
 
 function updateJobRow(
   jobId: string | undefined,
@@ -38,6 +56,12 @@ function updateJobRow(
 ) {
   if (!jobId) return;
   const db = getDb();
+  const current = db
+    .prepare("SELECT project_id, status FROM analysis_jobs WHERE id = ?")
+    .get(jobId) as { project_id: string; status: string } | undefined;
+  if (current?.status === "cancelled" && fields.status !== "cancelled") {
+    return;
+  }
   const now = new Date().toISOString();
   const sets: string[] = ["updated_at = ?"];
   const vals: Array<string | null> = [now];
@@ -69,35 +93,164 @@ function updateJobRow(
   db.prepare(`UPDATE analysis_jobs SET ${sets.join(", ")} WHERE id = ?`).run(
     ...vals
   );
-}
-
-function reconcileOrphanedJobs(projectId: string) {
-  const db = getDb();
-  const activeRows = db
-    .prepare(
-      `SELECT id FROM analysis_jobs
-       WHERE project_id = ?
-         AND status IN ('queued','initializing','retrieving_evidence','analyzing','generating_clarifications','validating')`
-    )
-    .all(projectId) as Array<{ id: string }>;
-
-  const now = new Date().toISOString();
-  for (const r of activeRows) {
-    if (!activeJobAbortControllers.has(r.id)) {
-      db.prepare(
-        `UPDATE analysis_jobs
-         SET status = 'failed',
-             error_message = 'Previous analysis worker was interrupted before completion. Please retry.',
-             completed_at = ?,
-             updated_at = ?
-         WHERE id = ?`
-      ).run(now, now, r.id);
-    }
+  if (current?.project_id) {
+    triggerProjectCloudSync(current.project_id);
   }
 }
 
+function scheduleAnalysisJobExecution(params: {
+  jobId: string;
+  projectId: string;
+  confirmReplaceApproved: boolean;
+}): boolean {
+  const { jobId, projectId, confirmReplaceApproved } = params;
+  if (
+    scheduledAnalysisJobIds.has(jobId) ||
+    activeJobAbortControllers.has(jobId) ||
+    isJobCancelled(jobId)
+  ) {
+    return false;
+  }
+
+  scheduledAnalysisJobIds.add(jobId);
+  const ctrl = new AbortController();
+  activeJobAbortControllers.set(jobId, ctrl);
+
+  void (async () => {
+    try {
+      if (isJobCancelled(jobId, ctrl.signal)) {
+        return;
+      }
+      await runProjectAnalysis({
+        projectId,
+        confirmReplaceApproved,
+        jobId,
+        signal: ctrl.signal,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Analysis failed.";
+      const isCancelled =
+        isJobCancelled(jobId, ctrl.signal) ||
+        msg.toLowerCase().includes("cancelled");
+      updateJobRow(jobId, {
+        status: isCancelled ? "cancelled" : "failed",
+        error_message: isCancelled ? "Cancelled by user." : msg,
+        completed_at: new Date().toISOString(),
+      });
+    } finally {
+      activeJobAbortControllers.delete(jobId);
+      scheduledAnalysisJobIds.delete(jobId);
+    }
+  })();
+
+  return true;
+}
+
+/**
+ * Recovers queued and interrupted analysis jobs from SQLite on application startup.
+ * Interrupted in-flight jobs are reset to 'queued' (never marked successful) and
+ * scheduled at most once per active project job.
+ */
+export function recoverInterruptedAnalysisJobs(): number {
+  const db = getDb();
+  const placeholders = ACTIVE_ANALYSIS_JOB_STATUSES.map(() => "?").join(", ");
+  const activeRows = db
+    .prepare(
+      `SELECT id, project_id, status, confirm_replace_approved, diagnostics_json
+       FROM analysis_jobs
+       WHERE execution_target = 'cloud'
+         AND status IN (${placeholders})
+       ORDER BY created_at ASC`
+    )
+    .all(...ACTIVE_ANALYSIS_JOB_STATUSES) as Array<{
+    id: string;
+    project_id: string;
+    status: string;
+    confirm_replace_approved: number;
+    diagnostics_json: string | null;
+  }>;
+
+  if (activeRows.length === 0) return 0;
+
+  const latestByProject = new Map<string, (typeof activeRows)[number]>();
+  const supersededRows: Array<(typeof activeRows)[number]> = [];
+
+  for (const row of activeRows) {
+    const prev = latestByProject.get(row.project_id);
+    if (prev) {
+      supersededRows.push(prev);
+    }
+    latestByProject.set(row.project_id, row);
+  }
+
+  const now = new Date().toISOString();
+  for (const old of supersededRows) {
+    db.prepare(
+      `UPDATE analysis_jobs
+       SET status = 'failed',
+           error_message = 'Superseded by newer analysis job.',
+           completed_at = ?,
+           updated_at = ?
+       WHERE id = ?`
+    ).run(now, now, old.id);
+    triggerProjectCloudSync(old.project_id);
+  }
+
+  let recoveredCount = 0;
+  for (const job of latestByProject.values()) {
+    if (
+      scheduledAnalysisJobIds.has(job.id) ||
+      activeJobAbortControllers.has(job.id)
+    ) {
+      continue;
+    }
+
+    if (job.status !== "queued") {
+      let existingDiag: Record<string, unknown> = {};
+      if (job.diagnostics_json) {
+        try {
+          existingDiag = JSON.parse(job.diagnostics_json) as Record<
+            string,
+            unknown
+          >;
+        } catch {
+          existingDiag = {};
+        }
+      }
+      db.prepare(
+        `UPDATE analysis_jobs
+         SET status = 'queued',
+             error_message = NULL,
+             diagnostics_json = ?,
+             updated_at = ?
+         WHERE id = ?`
+      ).run(
+        JSON.stringify({
+          ...existingDiag,
+          recovered_from_status: job.status,
+          recovered_at: now,
+        }),
+        now,
+        job.id
+      );
+      triggerProjectCloudSync(job.project_id);
+    }
+
+    if (
+      scheduleAnalysisJobExecution({
+        jobId: job.id,
+        projectId: job.project_id,
+        confirmReplaceApproved: Boolean(job.confirm_replace_approved),
+      })
+    ) {
+      recoveredCount += 1;
+    }
+  }
+
+  return recoveredCount;
+}
+
 export function getAnalysisJob(projectId: string, jobId: string) {
-  reconcileOrphanedJobs(projectId);
   const db = getDb();
   const row = db
     .prepare("SELECT * FROM analysis_jobs WHERE id = ? AND project_id = ?")
@@ -113,16 +266,18 @@ export function getAnalysisJob(projectId: string, jobId: string) {
 }
 
 export function getActiveAnalysisJob(projectId: string) {
-  reconcileOrphanedJobs(projectId);
   const db = getDb();
+  const placeholders = ACTIVE_ANALYSIS_JOB_STATUSES.map(() => "?").join(", ");
   const row = db
     .prepare(
       `SELECT * FROM analysis_jobs
        WHERE project_id = ?
-         AND status IN ('queued','initializing','retrieving_evidence','analyzing','generating_clarifications','validating')
+         AND status IN (${placeholders})
        ORDER BY created_at DESC LIMIT 1`
     )
-    .get(projectId) as Record<string, unknown> | undefined;
+    .get(projectId, ...ACTIVE_ANALYSIS_JOB_STATUSES) as
+    | Record<string, unknown>
+    | undefined;
   if (!row) return null;
   return {
     ...row,
@@ -140,11 +295,13 @@ export function cancelAnalysisJob(projectId: string, jobId: string) {
     .get(jobId, projectId) as { id: string; status: string } | undefined;
   if (!row) return null;
 
+  cancelledAnalysisJobIds.add(jobId);
   const ctrl = activeJobAbortControllers.get(jobId);
   if (ctrl) {
     ctrl.abort();
     activeJobAbortControllers.delete(jobId);
   }
+  scheduledAnalysisJobIds.delete(jobId);
 
   if (
     !["completed", "failed", "cancelled"].includes(row.status)
@@ -176,47 +333,39 @@ export function startProjectAnalysisJob(params: {
     | { processing_mode: string; model_identifier: string }
     | undefined;
 
+  const mode: "online" | "offline" =
+    cfg?.processing_mode === "online" ? "online" : "offline";
+  const remoteWorker = shouldUseRemoteLocalWorker(mode);
   const jobId = `job_${crypto.randomUUID().slice(0, 12)}`;
   const now = new Date().toISOString();
   db.prepare(
     `INSERT INTO analysis_jobs (
       id, project_id, analysis_id, provider, model_identifier, status,
       confirm_replace_approved, error_message, diagnostics_json,
+      execution_target, progress_stage, idempotency_key,
       started_at, completed_at, created_at, updated_at
-    ) VALUES (?, ?, NULL, ?, ?, 'queued', ?, NULL, NULL, NULL, NULL, ?, ?)`
+    ) VALUES (?, ?, NULL, ?, ?, 'queued', ?, NULL, NULL, ?, ?, ?, NULL, NULL, ?, ?)`
   ).run(
     jobId,
     projectId,
-    cfg?.processing_mode === "online" ? "sarvam" : "ollama",
+    mode === "online" ? "sarvam" : "ollama",
     cfg?.model_identifier || "qwen3:8b",
     confirmReplaceApproved ? 1 : 0,
+    remoteWorker ? "local_worker" : "cloud",
+    remoteWorker ? "queued_for_local_worker" : "queued",
+    `anljob:${projectId}:${jobId}`,
     now,
     now
   );
+  triggerProjectCloudSync(projectId);
 
-  const ctrl = new AbortController();
-  activeJobAbortControllers.set(jobId, ctrl);
-
-  void (async () => {
-    try {
-      await runProjectAnalysis({
-        projectId,
-        confirmReplaceApproved,
-        jobId,
-        signal: ctrl.signal,
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Analysis failed.";
-      const isCancelled = ctrl.signal.aborted || msg.toLowerCase().includes("cancelled");
-      updateJobRow(jobId, {
-        status: isCancelled ? "cancelled" : "failed",
-        error_message: msg,
-        completed_at: new Date().toISOString(),
-      });
-    } finally {
-      activeJobAbortControllers.delete(jobId);
-    }
-  })();
+  if (!remoteWorker) {
+    scheduleAnalysisJobExecution({
+      jobId,
+      projectId,
+      confirmReplaceApproved,
+    });
+  }
 
   return { job: getAnalysisJob(projectId, jobId), duplicate: false };
 }
@@ -274,22 +423,80 @@ export async function runProjectAnalysis(params: {
     throw new Error("Project processing configuration not found.");
   }
 
-  const sources = db
-    .prepare(
-      "SELECT id, source_label, source_type, raw_text FROM source_documents WHERE project_id = ? ORDER BY uploaded_at ASC"
-    )
-    .all(projectId) as Array<{
-    id: string;
-    source_label: string;
-    source_type: string;
-    raw_text: string | null;
-  }>;
+  const loadProjectSourcesSnapshot = () =>
+    db
+      .prepare(
+        `SELECT sd.id, sd.source_label, sd.source_type,
+                sd.processing_status, sd.extraction_status, sd.error_status,
+                COALESCE(NULLIF(sd.raw_text, ''), se.extracted_text) AS raw_text
+         FROM source_documents sd
+         LEFT JOIN source_extractions se ON se.source_id = sd.id
+         WHERE sd.project_id = ?
+         ORDER BY sd.uploaded_at ASC`
+      )
+      .all(projectId) as Array<{
+      id: string;
+      source_label: string;
+      source_type: string;
+      processing_status: string;
+      extraction_status: string;
+      error_status: string | null;
+      raw_text: string | null;
+    }>;
 
-  if (sources.length === 0) {
+  let rawSources = loadProjectSourcesSnapshot();
+  if (rawSources.length === 0) {
     throw new Error(
       "Add at least one client message or document before running requirement analysis."
     );
   }
+
+  // Wait for any active background source extraction/indexing jobs to settle (max 60s)
+  const ACTIVE_SOURCE_STATES = new Set([
+    "Queued",
+    "Extracting",
+    "Normalizing",
+    "Indexing",
+  ]);
+  const waitDeadline = Date.now() + 60_000;
+  while (
+    rawSources.some((s) => ACTIVE_SOURCE_STATES.has(s.processing_status)) &&
+    Date.now() < waitDeadline
+  ) {
+    if (signal?.aborted) {
+      throw new Error("Analysis was cancelled.");
+    }
+    await new Promise((r) => setTimeout(r, 300));
+    rawSources = loadProjectSourcesSnapshot();
+  }
+
+  const stillActive = rawSources.filter((s) =>
+    ACTIVE_SOURCE_STATES.has(s.processing_status)
+  );
+  if (stillActive.length > 0) {
+    throw new Error(
+      `Source "${stillActive[0].source_label}" is still ${stillActive[0].processing_status}. Wait for extraction to finish before running analysis.`
+    );
+  }
+
+  const failedSources = rawSources.filter(
+    (s) => s.processing_status === "Failed" || s.extraction_status === "Failed"
+  );
+  if (failedSources.length > 0) {
+    const first = failedSources[0];
+    throw new Error(
+      `Source "${first.source_label}" failed extraction${
+        first.error_status ? `: ${first.error_status}` : "."
+      } Retry or remove the failed source before running analysis.`
+    );
+  }
+
+  const sources = rawSources.map((s) => ({
+    id: s.id,
+    source_label: s.source_label,
+    source_type: s.source_type,
+    raw_text: s.raw_text,
+  }));
 
   const evidenceRows = db
     .prepare(
@@ -313,6 +520,17 @@ export async function runProjectAnalysis(params: {
       unknown
     >,
   }));
+
+  const emptySources = sources.filter(
+    (s) =>
+      (!s.raw_text || !s.raw_text.trim()) &&
+      !evidenceUnits.some((ev) => ev.source_id === s.id)
+  );
+  if (emptySources.length > 0) {
+    throw new Error(
+      `Source "${emptySources[0].source_label}" has no extracted text content. Retry extraction or remove it before analyzing.`
+    );
+  }
 
   updateJobRow(jobId, { status: "retrieving_evidence" });
   const ragOut = await searchProjectEvidence({
@@ -356,7 +574,7 @@ export async function runProjectAnalysis(params: {
         .prepare(
           "SELECT title, question, status, client_reply FROM clarifications WHERE analysis_id = ?"
         )
-        .all(prevAnalysis.id) as PreviousClarificationSnapshot[])
+        .all(prevAnalysis.id) as unknown as PreviousClarificationSnapshot[])
     : [];
 
   const adapter = resolveReasoningAdapter(projectId);
@@ -384,20 +602,170 @@ export async function runProjectAnalysis(params: {
   };
 
   let genDiagnostics: GenerationDiagnostics | null = null;
+  let recoveryAttempts = 0;
   updateJobRow(jobId, { status: "analyzing" });
-  const rawPayload = await adapter.analyze_requirements(input, {
-    signal,
-    onDiagnostics: (d) => {
-      genDiagnostics = d;
-    },
-  });
 
-  if (signal?.aborted) {
-    throw new Error("Analysis was cancelled.");
+  const totalEvidenceChars =
+    evidenceUnits.reduce((acc, ev) => acc + ev.exact_quote.length, 0) ||
+    sources.reduce((acc, s) => acc + (s.raw_text?.length ?? 0), 0);
+
+  const totalEvidenceUnits = evidenceUnits.length;
+  let validated: ValidatedAnalysisOutput;
+
+  if (totalEvidenceChars <= 3_500 && totalEvidenceUnits <= 30) {
+    const rawPayload = await adapter.analyze_requirements(input, {
+      signal,
+      onDiagnostics: (d) => {
+        genDiagnostics = d;
+      },
+    });
+    if (signal?.aborted) {
+      throw new Error("Analysis was cancelled.");
+    }
+    updateJobRow(jobId, { status: "validating" });
+    validated = validateAndGuardAnalysis(rawPayload, input);
+  } else {
+    // Hierarchical chunking across sources and within large documents (<=30 units / <=3500 chars per call)
+    const batches: Array<{
+      sources: typeof sources;
+      evidenceUnits: typeof evidenceUnits;
+    }> = [];
+    let curSources: typeof sources = [];
+    let curUnits: typeof evidenceUnits = [];
+    let curChars = 0;
+
+    for (const s of sources) {
+      const sUnits = evidenceUnits.filter((u) => u.source_id === s.id);
+      if (sUnits.length === 0) {
+        const sChars = s.raw_text?.length ?? 0;
+        if (curSources.length > 0 && curChars + sChars > 3_500) {
+          batches.push({ sources: curSources, evidenceUnits: curUnits });
+          curSources = [];
+          curUnits = [];
+          curChars = 0;
+        }
+        curSources.push(s);
+        curChars += sChars;
+        continue;
+      }
+
+      for (const u of sUnits) {
+        if (
+          curUnits.length > 0 &&
+          (curUnits.length >= 30 || curChars + u.exact_quote.length > 3_500)
+        ) {
+          batches.push({ sources: curSources, evidenceUnits: curUnits });
+          curSources = [];
+          curUnits = [];
+          curChars = 0;
+        }
+        if (!curSources.some((cs) => cs.id === s.id)) {
+          curSources.push(s);
+        }
+        curUnits.push(u);
+        curChars += u.exact_quote.length;
+      }
+    }
+    if (curSources.length > 0 || curUnits.length > 0) {
+      batches.push({ sources: curSources, evidenceUnits: curUnits });
+    }
+
+    const batchValidated: ValidatedAnalysisOutput[] = [];
+    for (const batch of batches) {
+      if (signal?.aborted) throw new Error("Analysis was cancelled.");
+      const batchInput: AnalysisContextInput = {
+        ...input,
+        sources: batch.sources,
+        evidenceUnits: batch.evidenceUnits,
+        ragPassages: input.ragPassages.filter((p) =>
+          batch.sources.some((s) => s.id === p.source_id)
+        ),
+      };
+      const rawBatch = await adapter.analyze_requirements(batchInput, {
+        signal,
+        onDiagnostics: (d) => {
+          genDiagnostics = d;
+        },
+      });
+      batchValidated.push(validateAndGuardAnalysis(rawBatch, batchInput));
+    }
+    updateJobRow(jobId, { status: "validating" });
+    validated = mergeValidatedAnalyses(batchValidated);
   }
 
-  updateJobRow(jobId, { status: "validating" });
-  const validated = validateAndGuardAnalysis(rawPayload, input);
+  // Coverage & empty-output recovery: ensure every eligible source is represented
+  const getCoveredSourceIds = (v: ValidatedAnalysisOutput) => {
+    const set = new Set<string>();
+    for (const req of v.requirements) {
+      for (const ev of req.evidence) {
+        if (ev.source_id) set.add(ev.source_id);
+      }
+    }
+    return set;
+  };
+
+  let coveredSources = getCoveredSourceIds(validated);
+  const uncoveredSources = sources.filter(
+    (s) =>
+      !coveredSources.has(s.id) &&
+      (evidenceUnits.some((u) => u.source_id === s.id) ||
+        Boolean(s.raw_text?.trim()))
+  );
+
+  if (
+    (validated.requirements.length === 0 || uncoveredSources.length > 0) &&
+    !signal?.aborted
+  ) {
+    const targets =
+      validated.requirements.length === 0 ? sources : uncoveredSources;
+    const recoveredBatches: ValidatedAnalysisOutput[] =
+      validated.requirements.length > 0 ? [validated] : [];
+
+    for (const targetSrc of targets) {
+      if (signal?.aborted) throw new Error("Analysis was cancelled.");
+      recoveryAttempts += 1;
+      const targetUnits = evidenceUnits.filter(
+        (u) => u.source_id === targetSrc.id
+      );
+      const recInput: AnalysisContextInput = {
+        ...input,
+        sources: [targetSrc],
+        evidenceUnits: targetUnits,
+        ragPassages: input.ragPassages.filter(
+          (p) => p.source_id === targetSrc.id
+        ),
+      };
+      const recRaw = await adapter.analyze_requirements(recInput, { signal });
+      recoveredBatches.push(validateAndGuardAnalysis(recRaw, recInput));
+    }
+
+    if (recoveredBatches.length > 0) {
+      validated = mergeValidatedAnalyses(recoveredBatches);
+      coveredSources = getCoveredSourceIds(validated);
+    }
+  }
+
+  if (validated.requirements.length === 0) {
+    throw new Error(
+      "AI analysis did not extract any structured requirements from the project sources. Please retry."
+    );
+  }
+
+  const includedSourceIds = sources.map((s) => s.id);
+  const sourceCoverage = sources.map((s) => {
+    const totalUnits = evidenceUnits.filter((u) => u.source_id === s.id).length;
+    const citedReqs = validated.requirements.filter((r) =>
+      r.evidence.some((e) => e.source_id === s.id)
+    ).length;
+    return {
+      source_id: s.id,
+      source_label: s.source_label,
+      source_type: s.source_type,
+      evidence_units: totalUnits,
+      cited_requirements: citedReqs,
+      covered: citedReqs > 0 || coveredSources.has(s.id),
+    };
+  });
 
   updateJobRow(jobId, { status: "generating_clarifications" });
   const clarStage = await generateValidatedClarifications({
@@ -407,12 +775,89 @@ export async function runProjectAnalysis(params: {
     signal,
   });
 
-  const briefSections = await adapter.generate_brief_sections(
+  await adapter.generate_brief_sections(
     validated.summary,
     validated.requirements
   );
 
-  // Compute re-analysis diff if previous version exists
+  if (isJobCancelled(jobId, signal)) {
+    throw new Error("Analysis was cancelled.");
+  }
+
+  return persistCompletedAnalysisOutcome({
+    projectId: project.id,
+    jobId,
+    providerName: adapter.providerName,
+    modelIdentifier: adapter.modelIdentifier,
+    validated,
+    clarStage,
+    includedSourceIds,
+    sourceCoverage,
+    confirmReplaceApproved,
+    genDiagnostics,
+    recoveryAttempts,
+    prevAnalysis,
+    prevReqs,
+  });
+}
+
+export function persistCompletedAnalysisOutcome(params: {
+  projectId: string;
+  jobId?: string;
+  providerName: string;
+  modelIdentifier: string;
+  validated: ValidatedAnalysisOutput;
+  clarStage: Awaited<ReturnType<typeof generateValidatedClarifications>>;
+  includedSourceIds: string[];
+  sourceCoverage: Array<Record<string, unknown>>;
+  confirmReplaceApproved: boolean;
+  genDiagnostics?: GenerationDiagnostics | null;
+  recoveryAttempts?: number;
+  prevAnalysis?: { id: string; version_number: number } | undefined;
+  prevReqs?: Array<{
+    id: string;
+    title: string;
+    description: string;
+    status: string;
+    priority: string;
+    manually_edited: number;
+    user_approved: number;
+    reviewed: number;
+    rejected: number;
+    freelancer_note: string | null;
+  }>;
+}) {
+  const {
+    projectId,
+    jobId,
+    providerName,
+    modelIdentifier,
+    validated,
+    clarStage,
+    includedSourceIds,
+    sourceCoverage,
+    confirmReplaceApproved,
+    genDiagnostics,
+    recoveryAttempts = 0,
+  } = params;
+  const db = getDb();
+
+  const prevAnalysis =
+    params.prevAnalysis ??
+    (db
+      .prepare(
+        "SELECT id, version_number FROM analyses WHERE project_id = ? ORDER BY version_number DESC LIMIT 1"
+      )
+      .get(projectId) as { id: string; version_number: number } | undefined);
+
+  const prevReqs =
+    params.prevReqs ??
+    (prevAnalysis
+      ? (db
+          .prepare("SELECT * FROM requirements WHERE analysis_id = ?")
+          .all(prevAnalysis.id) as NonNullable<typeof params.prevReqs>)
+      : []);
+
   let diff: AnalysisDiff | null = null;
   if (prevAnalysis) {
     const prevByTitle = new Map(
@@ -463,14 +908,14 @@ export async function runProjectAnalysis(params: {
       `INSERT INTO analyses (
         id, project_id, version_number, provider, model_identifier, summary,
         vague_terms_json, missing_info_json, conflicts_json, open_decisions_json,
-        warnings_json, diff_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        warnings_json, diff_json, included_source_ids_json, source_coverage_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       analysisId,
-      project.id,
+      projectId,
       versionNumber,
-      adapter.providerName,
-      adapter.modelIdentifier,
+      providerName,
+      modelIdentifier,
       validated.summary,
       JSON.stringify(validated.vague_terms),
       JSON.stringify(validated.missing_information),
@@ -478,6 +923,8 @@ export async function runProjectAnalysis(params: {
       JSON.stringify(validated.open_decisions),
       JSON.stringify(validated.analysis_warnings),
       diff ? JSON.stringify(diff) : null,
+      JSON.stringify(includedSourceIds),
+      JSON.stringify(sourceCoverage),
       now
     );
 
@@ -526,7 +973,7 @@ export async function runProjectAnalysis(params: {
       insertReq.run(
         reqId,
         analysisId,
-        project.id,
+        projectId,
         req.req_code,
         preservePrev ? prevMatch!.title : req.title,
         preservePrev ? prevMatch!.description : req.description,
@@ -555,7 +1002,7 @@ export async function runProjectAnalysis(params: {
       insertClar.run(
         `clr_${crypto.randomUUID().slice(0, 12)}`,
         analysisId,
-        project.id,
+        projectId,
         linkedReqId,
         clar.req_code,
         clar.title,
@@ -577,7 +1024,7 @@ export async function runProjectAnalysis(params: {
     );
     db.prepare(
       "UPDATE projects SET status_label = ?, updated_at = ? WHERE id = ?"
-    ).run(hasUnclear ? "Needs Clarification" : "Brief Ready", now, project.id);
+    ).run(hasUnclear ? "Needs Clarification" : "Brief Ready", now, projectId);
 
     db.exec("COMMIT");
   } catch (err) {
@@ -586,7 +1033,7 @@ export async function runProjectAnalysis(params: {
   }
 
   generateOrUpdateProjectBrief({
-    projectId: project.id,
+    projectId,
     createdBy: "BriefReady Analysis",
     changeSummary: `Generated evidence-backed brief from Analysis v${versionNumber}.`,
     preserveManualEdits: true,
@@ -595,9 +1042,9 @@ export async function runProjectAnalysis(params: {
   const diagnosticsSummary = {
     analysis_id: analysisId,
     job_id: jobId ?? null,
-    project_id: project.id,
-    provider: adapter.providerName,
-    model: adapter.modelIdentifier,
+    project_id: projectId,
+    provider: providerName,
+    model: modelIdentifier,
     ...(genDiagnostics ?? {}),
     requirement_count: validated.requirements.length,
     unresolved_count: validated.requirements.filter(
@@ -605,7 +1052,7 @@ export async function runProjectAnalysis(params: {
     ).length,
     clarification_count_before: clarStage.countBeforeValidation,
     clarification_count_after: clarStage.countAfterValidation,
-    recovery_attempts: clarStage.recoveryAttempts,
+    recovery_attempts: recoveryAttempts + clarStage.recoveryAttempts,
     final_status: "completed",
   };
   console.info("[BriefReady:Analysis]", JSON.stringify(diagnosticsSummary));
@@ -617,8 +1064,8 @@ export async function runProjectAnalysis(params: {
     completed_at: new Date().toISOString(),
   });
 
-  triggerProjectCloudSync(project.id);
-  return getLatestAnalysisForProject(project.id);
+  triggerProjectCloudSync(projectId);
+  return getLatestAnalysisForProject(projectId);
 }
 
 export interface ProjectProgressCounts {
@@ -709,6 +1156,8 @@ export function getLatestAnalysisForProject(projectId: string) {
         open_decisions_json: string;
         warnings_json: string;
         diff_json: string | null;
+        included_source_ids_json?: string;
+        source_coverage_json?: string;
         created_at: string;
       }
     | undefined;
@@ -746,6 +1195,10 @@ export function getLatestAnalysisForProject(projectId: string) {
       open_decisions: JSON.parse(analysis.open_decisions_json),
       warnings: JSON.parse(analysis.warnings_json),
       diff: analysis.diff_json ? JSON.parse(analysis.diff_json) : null,
+      included_source_ids: JSON.parse(
+        analysis.included_source_ids_json || "[]"
+      ),
+      source_coverage: JSON.parse(analysis.source_coverage_json || "[]"),
       created_at: analysis.created_at,
     },
     requirements: reqs.map((r) => ({

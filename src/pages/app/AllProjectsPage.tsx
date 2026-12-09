@@ -246,25 +246,34 @@ export const AllProjectsPage: React.FC = () => {
                   >
                     <div>
                       <div className="flex items-start justify-between gap-2">
-                        <span
-                          className={cn(
-                            "inline-flex items-center gap-1.5 rounded-[6px] border-[1.5px] border-ink px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase",
-                            isOnline ? "bg-[#DDF0FA]" : "bg-[#D7F7E3]"
-                          )}
-                        >
-                          {isOnline ? <Globe size={11} /> : <Cpu size={11} />}
-                          <span>
-                            {isOnline ? "Online · Sarvam" : "Offline · Ollama"}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={cn(
+                              "inline-flex items-center gap-1.5 rounded-[6px] border-[1.5px] border-ink px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase",
+                              isOnline ? "bg-[#DDF0FA]" : "bg-[#D7F7E3]"
+                            )}
+                          >
+                            {isOnline ? <Globe size={11} /> : <Cpu size={11} />}
+                            <span>
+                              {isOnline ? "Online · Sarvam" : "Offline · Ollama"}
+                            </span>
                           </span>
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleDelete(project)}
-                          aria-label={`Delete ${project.name}`}
-                          className="inline-flex h-7 w-7 items-center justify-center rounded border border-ink/25 bg-cream text-ink/70 hover:bg-[#FFD9C2] hover:text-ink"
-                        >
-                          <Trash2 size={13} />
-                        </button>
+                          {project.is_shared && (
+                            <span className="inline-flex items-center rounded-[6px] border-[1.5px] border-ink bg-haldi px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-ink">
+                              Shared · {project.project_permission || "viewer"}
+                            </span>
+                          )}
+                        </div>
+                        {!project.is_shared && (
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(project)}
+                            aria-label={`Delete ${project.name}`}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded border border-ink/25 bg-cream text-ink/70 hover:bg-[#FFD9C2] hover:text-ink"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
                       </div>
 
                       <h2 className="mt-3 font-display text-2xl uppercase text-ink">
@@ -309,9 +318,16 @@ export const AllProjectsPage: React.FC = () => {
                     className="flex flex-col gap-3 rounded-lg border-2 border-ink bg-white p-4 shadow-sticker sm:flex-row sm:items-center sm:justify-between"
                   >
                     <div className="min-w-0 flex-1">
-                      <h2 className="font-display text-xl uppercase text-ink">
-                        {project.name}
-                      </h2>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="font-display text-xl uppercase text-ink">
+                          {project.name}
+                        </h2>
+                        {project.is_shared && (
+                          <span className="inline-flex items-center rounded-[6px] border-[1.5px] border-ink bg-haldi px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-ink">
+                            Shared · {project.project_permission || "viewer"}
+                          </span>
+                        )}
+                      </div>
                       <p className="font-ui text-xs text-ink/75 truncate">
                         {[
                           project.client_name,

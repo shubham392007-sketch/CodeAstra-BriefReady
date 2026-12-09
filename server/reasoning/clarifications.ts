@@ -30,8 +30,8 @@ export interface ClarificationStageResult {
   recoveryAttempts: number;
 }
 
-function normText(s: string): string {
-  return s.toLowerCase().replace(/\s+/g, " ").trim();
+function normText(s: unknown): string {
+  return (typeof s === "string" ? s : "").toLowerCase().replace(/\s+/g, " ").trim();
 }
 
 function isUsableQuestion(q: string | null | undefined): q is string {

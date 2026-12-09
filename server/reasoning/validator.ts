@@ -117,8 +117,8 @@ export const VAGUE_TERMS_LEXICON: Array<{
   },
 ];
 
-function norm(s: string): string {
-  return s.toLowerCase().replace(/\s+/g, " ").trim();
+function norm(s: unknown): string {
+  return (typeof s === "string" ? s : "").toLowerCase().replace(/\s+/g, " ").trim();
 }
 
 export interface ValidatedRequirement extends RawRequirementItem {
@@ -165,8 +165,32 @@ export function validateAndGuardAnalysis(
     }
 
     const titleKey = norm(r.title);
-    if (seenTitles.has(titleKey)) {
-      analysisWarnings.push(`Deduplicated repeated requirement "${r.title}".`);
+    const existingReq = validatedReqs.find((x) => norm(x.title) === titleKey);
+    if (seenTitles.has(titleKey) && existingReq) {
+      // Consolidate multi-source evidence onto the existing requirement
+      if (Array.isArray(r.evidence)) {
+        for (const ev of r.evidence) {
+          if (!ev?.exact_quote?.trim()) continue;
+          const qn = norm(ev.exact_quote);
+          const matchedUnit =
+            (ev.evidence_id ? evidenceMap.get(ev.evidence_id) : undefined) ||
+            input.evidenceUnits.find(
+              (u) => norm(u.exact_quote).includes(qn) || qn.includes(norm(u.exact_quote))
+            );
+          if (
+            matchedUnit &&
+            !existingReq.evidence.some((e) => e.evidence_id === matchedUnit.id)
+          ) {
+            existingReq.evidence.push({
+              evidence_id: matchedUnit.id,
+              source_id: matchedUnit.source_id,
+              exact_quote: ev.exact_quote.trim(),
+              location: matchedUnit.location_metadata,
+            });
+          }
+        }
+      }
+      analysisWarnings.push(`Consolidated repeated requirement "${r.title}".`);
       continue;
     }
     seenTitles.add(titleKey);
@@ -292,7 +316,10 @@ export function validateAndGuardAnalysis(
 
   // Deterministic extensible vague-term scan across stored evidenceUnits
   const vagueTerms: VagueTermItem[] = Array.isArray(raw.vague_terms)
-    ? [...raw.vague_terms]
+    ? raw.vague_terms.filter(
+        (v): v is VagueTermItem =>
+          Boolean(v) && typeof v.phrase === "string" && v.phrase.trim().length > 0
+      )
     : [];
   const seenVague = new Set(vagueTerms.map((v) => norm(v.phrase)));
 
@@ -321,7 +348,7 @@ export function validateAndGuardAnalysis(
 
   // Ensure detected conflicts & missing_information also appear as actionable requirements/clarifications
   for (const c of conflicts) {
-    if (!c?.title) continue;
+    if (!c || typeof c.title !== "string" || !c.title.trim()) continue;
     const exists = validatedReqs.some(
       (r) =>
         r.status === "conflicting" &&
@@ -337,8 +364,14 @@ export function validateAndGuardAnalysis(
         category: "Scope Conflict",
         status: "conflicting",
         priority: "high",
-        evidence: (c.statements ?? [])
-          .filter((s) => s.statement && combinedSourceNorm.includes(norm(s.statement)))
+        evidence: (Array.isArray(c.statements) ? c.statements : [])
+          .filter(
+            (s) =>
+              Boolean(s) &&
+              typeof s.statement === "string" &&
+              s.statement.trim().length > 0 &&
+              combinedSourceNorm.includes(norm(s.statement))
+          )
           .map((s) => ({
             evidence_id: s.evidence_id || input.evidenceUnits[0]?.id || "",
             source_id: s.source_id || input.sources[0]?.id || "",
@@ -346,7 +379,7 @@ export function validateAndGuardAnalysis(
             location: {},
           })),
         ambiguity: c.explanation || null,
-        conflicts: c.statements ?? [],
+        conflicts: Array.isArray(c.statements) ? c.statements : [],
         clarification_needed: true,
         clarification_question:
           c.suggested_resolution ||
@@ -358,7 +391,7 @@ export function validateAndGuardAnalysis(
   }
 
   for (const m of missingInfo) {
-    if (!m?.field) continue;
+    if (!m || typeof m.field !== "string" || !m.field.trim()) continue;
     const exists = validatedReqs.some(
       (r) =>
         r.status === "missing" &&
@@ -388,6 +421,7 @@ export function validateAndGuardAnalysis(
   }
 
   if (
+    validatedReqs.length > 0 &&
     validatedReqs.every((r) => r.status === "confirmed") &&
     vagueTerms.length > 0
   ) {
@@ -429,5 +463,89 @@ export function validateAndGuardAnalysis(
     conflicts,
     open_decisions: Array.isArray(raw.open_decisions) ? raw.open_decisions : [],
     analysis_warnings: analysisWarnings,
+  };
+}
+
+export function mergeValidatedAnalyses(
+  batches: ValidatedAnalysisOutput[]
+): ValidatedAnalysisOutput {
+  if (batches.length === 1) return batches[0];
+
+  const reqByTitle = new Map<string, ValidatedRequirement>();
+  const vagueMap = new Map<string, VagueTermItem>();
+  const missingMap = new Map<string, ValidatedAnalysisOutput["missing_information"][number]>();
+  const conflictMap = new Map<string, ValidatedAnalysisOutput["conflicts"][number]>();
+  const openMap = new Map<string, ValidatedAnalysisOutput["open_decisions"][number]>();
+  const warnings = new Set<string>();
+  const summaries: string[] = [];
+
+  for (const b of batches) {
+    if (
+      b.summary &&
+      b.summary !== "Requirement analysis completed from project sources."
+    ) {
+      summaries.push(b.summary);
+    }
+    for (const w of b.analysis_warnings) warnings.add(w);
+    for (const v of b.vague_terms) {
+      const k = norm(v.phrase);
+      if (!vagueMap.has(k)) vagueMap.set(k, v);
+    }
+    for (const m of b.missing_information) {
+      const k = norm(m.field);
+      if (!missingMap.has(k)) missingMap.set(k, m);
+    }
+    for (const c of b.conflicts) {
+      const k = norm(c.title);
+      if (!conflictMap.has(k)) conflictMap.set(k, c);
+    }
+    for (const o of b.open_decisions) {
+      const k = norm(o.topic);
+      if (!openMap.has(k)) openMap.set(k, o);
+    }
+    for (const r of b.requirements) {
+      const k = norm(r.title);
+      const existing = reqByTitle.get(k);
+      if (!existing) {
+        reqByTitle.set(k, {
+          ...r,
+          evidence: [...r.evidence],
+          conflicts: [...r.conflicts],
+          validation_warnings: [...r.validation_warnings],
+        });
+      } else {
+        for (const ev of r.evidence) {
+          if (
+            !existing.evidence.some(
+              (e) =>
+                e.evidence_id === ev.evidence_id &&
+                norm(e.exact_quote) === norm(ev.exact_quote)
+            )
+          ) {
+            existing.evidence.push(ev);
+          }
+        }
+        if (r.status === "conflicting" && existing.status !== "conflicting") {
+          existing.status = "conflicting";
+          existing.clarification_needed = true;
+        }
+      }
+    }
+  }
+
+  const mergedReqs = Array.from(reqByTitle.values()).map((r, idx) => ({
+    ...r,
+    req_code: `REQ-${String(idx + 1).padStart(2, "0")}`,
+  }));
+
+  return {
+    summary:
+      summaries[0] || "Consolidated requirement analysis completed across project sources.",
+    requirements: mergedReqs,
+    vague_terms: Array.from(vagueMap.values()),
+    missing_information: Array.from(missingMap.values()),
+    conflicts: Array.from(conflictMap.values()),
+    open_decisions: Array.from(openMap.values()),
+    analysis_warnings: Array.from(warnings),
   };
 }

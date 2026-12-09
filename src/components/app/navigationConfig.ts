@@ -1,6 +1,7 @@
 import type React from "react";
 import {
   Download,
+  BriefcaseBusiness,
   FileEdit,
   FileSpreadsheet,
   FileText,
@@ -13,6 +14,7 @@ import {
   MessageSquareQuote,
   Settings,
   Sparkles,
+  UserRound,
   Users,
 } from "lucide-react";
 
@@ -30,6 +32,8 @@ export type AppSectionId =
   | "exports"
   | "versions"
   | "team"
+  | "marketplace"
+  | "freelancer-profile"
   | "settings";
 
 export interface NavItemConfig {
@@ -150,6 +154,18 @@ export const APP_NAVIGATION_CONFIG: NavGroupConfig[] = [
   {
     heading: "WORKSPACE",
     items: [
+      {
+        id: "marketplace",
+        label: "Marketplace",
+        icon: BriefcaseBusiness,
+        buildPath: () => "/app/marketplace",
+      },
+      {
+        id: "freelancer-profile",
+        label: "My Freelancer Profile",
+        icon: UserRound,
+        buildPath: () => "/app/profile",
+      },
       {
         id: "team",
         label: "Collaboration & Members",

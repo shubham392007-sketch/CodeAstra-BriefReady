@@ -1,0 +1,9 @@
+# Python 3.11 runtime dependencies for server/python/intelligence_worker.py
+# and server/python/export_worker.py.
+# Verified against local Python 3.11.9 imports (pymupdf 2.2, python-docx 1.2.0,
+# chardet 7.7.0, pillow 13.0.0, chromadb 1.5.9).
+pymupdf>=1.24.0,<3.0.0
+python-docx>=1.2.0,<2.0.0
+chardet>=5.2.0,<8.0.0
+pillow>=10.4.0,<14.0.0
+chromadb>=1.5.0,<2.0.0

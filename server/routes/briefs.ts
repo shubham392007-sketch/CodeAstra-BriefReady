@@ -20,16 +20,19 @@ import {
   BUCKET_GENERATED,
   buildGeneratedObjectPath,
   createPrivateSignedUrl,
+  downloadPrivateStorageObject,
   isSupabaseConfigured,
+  resolveProjectStorageAuth,
   uploadPrivateStorageObject,
 } from "../supabase.js";
-import { assertProjectOwnership } from "./projects.js";
+import { assertProjectAccess } from "../services/workspaceService.js";
+import { paramStr } from "./routeParams.js";
 
 export const briefsRouter = Router({ mergeParams: true });
 briefsRouter.use(requireUser);
 briefsRouter.use((req, res, next) => {
   if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
-    const projectId = req.params.id;
+    const projectId = paramStr(req.params.id);
     res.on("finish", () => {
       if (res.statusCode < 400 && projectId) {
         triggerProjectCloudSync(projectId);
@@ -40,14 +43,15 @@ briefsRouter.use((req, res, next) => {
 });
 
 briefsRouter.get("/", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
-  res.json(getFullBriefState(project.id));
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
+  if (!access) return;
+  res.json(getFullBriefState(access.project.id));
 });
 
 briefsRouter.post("/generate", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
   try {
     const preserveManual =
       req.body?.preserve_manual_edits === undefined
@@ -61,7 +65,7 @@ briefsRouter.post("/generate", (req: Request, res: Response) => {
 
     const state = generateOrUpdateProjectBrief({
       projectId: project.id,
-      createdBy: req.user!.display_name || req.user!.email,
+      createdBy: req.user!.displayName || req.user!.email,
       changeSummary,
       preserveManualEdits: preserveManual,
     });
@@ -76,13 +80,14 @@ briefsRouter.post("/generate", (req: Request, res: Response) => {
 briefsRouter.post(
   "/sections/:sectionId/regenerate",
   (req: Request, res: Response) => {
-    const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-    if (!project) return;
+    const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+    if (!access) return;
+    const project = access.project;
     try {
       const state = regenerateSingleBriefSection({
         projectId: project.id,
-        sectionId: req.params.sectionId,
-        createdBy: req.user!.display_name || req.user!.email,
+        sectionId: paramStr(req.params.sectionId),
+        createdBy: req.user!.displayName || req.user!.email,
       });
       res.json(state);
     } catch (err) {
@@ -95,8 +100,9 @@ briefsRouter.post(
 );
 
 briefsRouter.put("/", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
 
   const current = getFullBriefState(project.id);
   if (!current.brief) {
@@ -194,7 +200,7 @@ briefsRouter.put("/", (req: Request, res: Response) => {
         nextSummary,
         JSON.stringify(nextSections),
         JSON.stringify(current.checklist),
-        req.user!.display_name || req.user!.email,
+        req.user!.displayName || req.user!.email,
         typeof change_summary === "string" && change_summary.trim()
           ? change_summary.trim()
           : "Edited brief sections in Brief Studio.",
@@ -229,8 +235,9 @@ briefsRouter.put("/", (req: Request, res: Response) => {
 });
 
 briefsRouter.post("/versions", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
   const current = getFullBriefState(project.id);
   if (!current.brief) {
     res.status(404).json({ error: "No brief draft found." });
@@ -267,7 +274,7 @@ briefsRouter.post("/versions", (req: Request, res: Response) => {
       current.brief.executive_summary,
       JSON.stringify(current.brief.sections),
       JSON.stringify(current.checklist),
-      req.user!.display_name || req.user!.email,
+      req.user!.displayName || req.user!.email,
       changeSummary,
       now
     );
@@ -288,12 +295,13 @@ briefsRouter.post("/versions", (req: Request, res: Response) => {
 briefsRouter.post(
   "/versions/:versionId/restore",
   (req: Request, res: Response) => {
-    const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-    if (!project) return;
+    const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+    if (!access) return;
+    const project = access.project;
     const db = getDb();
     const targetVer = db
       .prepare("SELECT * FROM brief_versions WHERE id = ? AND project_id = ?")
-      .get(req.params.versionId, project.id) as
+      .get(paramStr(req.params.versionId), project.id) as
       | {
           id: string;
           brief_id: string;
@@ -344,7 +352,7 @@ briefsRouter.post(
         targetVer.executive_summary,
         targetVer.sections_json,
         targetVer.checklist_json,
-        req.user!.display_name || req.user!.email,
+        req.user!.displayName || req.user!.email,
         `Restored snapshot from v${targetVer.version_number}.`,
         now
       );
@@ -360,8 +368,9 @@ briefsRouter.post(
 );
 
 briefsRouter.post("/checklist", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
   const state = getFullBriefState(project.id);
   if (!state.brief) {
     res.status(404).json({ error: "Generate a brief first." });
@@ -398,14 +407,16 @@ briefsRouter.post("/checklist", (req: Request, res: Response) => {
 });
 
 briefsRouter.patch("/checklist/:itemId", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
+  const itemId = paramStr(req.params.itemId);
   const db = getDb();
   const existing = db
     .prepare(
       "SELECT * FROM brief_checklist_items WHERE id = ? AND project_id = ?"
     )
-    .get(req.params.itemId, project.id) as Record<string, unknown> | undefined;
+    .get(itemId, project.id) as Record<string, unknown> | undefined;
   if (!existing) {
     res.status(404).json({ error: "Checklist item not found." });
     return;
@@ -433,25 +444,27 @@ briefsRouter.patch("/checklist/:itemId", (req: Request, res: Response) => {
       ? category.trim()
       : String(existing.category),
     now,
-    req.params.itemId
+    itemId
   );
 
   res.json(getFullBriefState(project.id));
 });
 
 briefsRouter.delete("/checklist/:itemId", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
   const db = getDb();
   db.prepare(
     "DELETE FROM brief_checklist_items WHERE id = ? AND project_id = ?"
-  ).run(req.params.itemId, project.id);
+  ).run(paramStr(req.params.itemId), project.id);
   res.json(getFullBriefState(project.id));
 });
 
 briefsRouter.post("/exports", async (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
   const format = String(req.body?.format || "").toLowerCase() as ExportFormat;
   if (!["pdf", "docx", "md", "txt"].includes(format)) {
     res
@@ -466,7 +479,10 @@ briefsRouter.post("/exports", async (req: Request, res: Response) => {
       format,
     });
 
-    if (req.user?.accessToken && isSupabaseConfigured()) {
+    let storageBucket: string | null = null;
+    let storageObjectPath: string | null = null;
+
+    if (isSupabaseConfigured()) {
       const db = getDb();
       const row = db
         .prepare("SELECT file_path FROM brief_exports WHERE id = ?")
@@ -479,26 +495,38 @@ briefsRouter.post("/exports", async (req: Request, res: Response) => {
           txt: "text/plain",
         };
         const objectPath = buildGeneratedObjectPath(
-          req.user.id,
+          project.owner_id,
           project.id,
           exportRecord.brief_id,
           `v${exportRecord.version_number}`,
           exportRecord.filename
         );
-        await uploadPrivateStorageObject({
-          accessToken: req.user.accessToken,
-          bucket: BUCKET_GENERATED,
-          objectPath,
-          buffer: fs.readFileSync(row.file_path),
-          contentType: mimeMap[format],
-        });
-        db.prepare(
-          "UPDATE brief_exports SET storage_bucket = ?, storage_object_path = ? WHERE id = ?"
-        ).run(BUCKET_GENERATED, objectPath, exportRecord.id);
+        try {
+          await uploadPrivateStorageObject({
+            ...resolveProjectStorageAuth(project.owner_id, req.user),
+            bucket: BUCKET_GENERATED,
+            objectPath,
+            buffer: fs.readFileSync(row.file_path),
+            contentType: mimeMap[format],
+          });
+          storageBucket = BUCKET_GENERATED;
+          storageObjectPath = objectPath;
+          db.prepare(
+            "UPDATE brief_exports SET storage_bucket = ?, storage_object_path = ? WHERE id = ?"
+          ).run(BUCKET_GENERATED, objectPath, exportRecord.id);
+        } finally {
+          fs.rmSync(row.file_path, { force: true });
+        }
       }
     }
 
-    res.status(201).json({ exportRecord });
+    res.status(201).json({
+      exportRecord: {
+        ...exportRecord,
+        storage_bucket: storageBucket,
+        storage_object_path: storageObjectPath,
+      },
+    });
   } catch (err) {
     res.status(400).json({
       error: err instanceof Error ? err.message : "Export failed.",
@@ -509,14 +537,15 @@ briefsRouter.post("/exports", async (req: Request, res: Response) => {
 briefsRouter.get(
   "/exports/:exportId/signed-url",
   async (req: Request, res: Response) => {
-    const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-    if (!project) return;
+    const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
+    if (!access) return;
+    const project = access.project;
     const db = getDb();
     const record = db
       .prepare(
         "SELECT storage_bucket, storage_object_path FROM brief_exports WHERE id = ? AND project_id = ?"
       )
-      .get(req.params.exportId, project.id) as
+      .get(paramStr(req.params.exportId), project.id) as
       | { storage_bucket?: string | null; storage_object_path?: string | null }
       | undefined;
 
@@ -527,7 +556,7 @@ briefsRouter.get(
 
     try {
       const signedUrl = await createPrivateSignedUrl({
-        accessToken: req.user?.accessToken,
+        ...resolveProjectStorageAuth(project.owner_id, req.user),
         bucket: record.storage_bucket,
         objectPath: record.storage_object_path,
         expiresInSeconds: 120,
@@ -543,24 +572,27 @@ briefsRouter.get(
 
 briefsRouter.get(
   "/exports/:exportId/download",
-  (req: Request, res: Response) => {
-    const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-    if (!project) return;
+  async (req: Request, res: Response) => {
+    const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
+    if (!access) return;
+    const project = access.project;
     const db = getDb();
     const record = db
       .prepare(
         "SELECT * FROM brief_exports WHERE id = ? AND project_id = ?"
       )
-      .get(req.params.exportId, project.id) as
+      .get(paramStr(req.params.exportId), project.id) as
       | {
           filename: string;
           file_path: string;
+          storage_bucket?: string | null;
+          storage_object_path?: string | null;
           format: ExportFormat;
         }
       | undefined;
 
-    if (!record || !fs.existsSync(record.file_path)) {
-      res.status(404).json({ error: "Exported file not found on disk." });
+    if (!record) {
+      res.status(404).json({ error: "Exported file not found." });
       return;
     }
 
@@ -570,6 +602,42 @@ briefsRouter.get(
       md: "text/markdown; charset=utf-8",
       txt: "text/plain; charset=utf-8",
     };
+
+    if (
+      record.storage_bucket &&
+      record.storage_object_path &&
+      isSupabaseConfigured()
+    ) {
+      try {
+        const buffer = await downloadPrivateStorageObject({
+          ...resolveProjectStorageAuth(project.owner_id, req.user),
+          bucket: record.storage_bucket,
+          objectPath: record.storage_object_path,
+        });
+        res.setHeader("Content-Type", mimeMap[record.format]);
+        res.setHeader(
+          "Content-Disposition",
+          `attachment; filename="${path.basename(record.filename)}"`
+        );
+        res.send(buffer);
+        return;
+      } catch (err) {
+        if (!record.file_path || !fs.existsSync(record.file_path)) {
+          res.status(503).json({
+            error:
+              err instanceof Error
+                ? err.message
+                : "Could not retrieve exported file from private storage.",
+          });
+          return;
+        }
+      }
+    }
+
+    if (!record.file_path || !fs.existsSync(record.file_path)) {
+      res.status(404).json({ error: "Exported file not found on disk." });
+      return;
+    }
 
     res.setHeader("Content-Type", mimeMap[record.format]);
     res.setHeader(

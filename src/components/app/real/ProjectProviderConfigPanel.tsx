@@ -1,7 +1,12 @@
 import React, { useEffect, useState } from "react";
 import { CheckCircle2, Cpu, Globe, RefreshCw } from "lucide-react";
-import { testProjectConfig, updateProjectConfig } from "@/lib/api";
+import {
+  getProcessingCapabilitiesApi,
+  testProjectConfig,
+  updateProjectConfig,
+} from "@/lib/api";
 import type {
+  ProcessingCapabilities,
   ProcessingMode,
   ProjectProcessingConfig,
 } from "@/data/appTypes";
@@ -18,6 +23,7 @@ const STATUS_BADGE_MAP: Record<string, string> = {
   Ready: "bg-neem text-ink border-ink",
   "Invalid Key": "bg-kesari text-cream border-ink",
   "Connection Failed": "bg-kesari text-cream border-ink",
+  Unavailable: "bg-kesari text-cream border-ink",
   "Model Not Installed": "bg-haldi text-ink border-ink",
   "Not Configured": "bg-taupe text-ink border-ink",
 };
@@ -32,12 +38,32 @@ export const ProjectProviderConfigPanel: React.FC<
   const [testing, setTesting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [capabilities, setCapabilities] =
+    useState<ProcessingCapabilities | null>(null);
 
   useEffect(() => {
     if (config) {
       setMode(config.processing_mode);
     }
   }, [config]);
+
+  useEffect(() => {
+    let active = true;
+    void getProcessingCapabilitiesApi()
+      .then((caps) => {
+        if (active) setCapabilities(caps);
+      })
+      .catch(() => {
+        // Capability check is advisory
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const cloudOfflineUnavailable = Boolean(
+    capabilities?.cloud_deployment && !capabilities.offline.available
+  );
 
   const handleSaveMode = async (nextMode: ProcessingMode) => {
     setMode(nextMode);
@@ -151,18 +177,54 @@ export const ProjectProviderConfigPanel: React.FC<
               : "bg-cream-2 hover:bg-cream"
           )}
         >
-          <div className="flex items-center gap-2 font-display text-xl uppercase text-ink">
-            <Cpu size={16} />
-            <span>Offline Mode</span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-display text-xl uppercase text-ink">
+              <Cpu size={16} />
+              <span>Offline Mode</span>
+            </div>
+            <span className="rounded border border-ink bg-white px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase text-ink">
+              {capabilities?.worker?.state === "online"
+                ? "Central Server Online"
+                : capabilities?.worker?.state === "busy"
+                  ? `Busy (${capabilities.worker.running_jobs} active)`
+                  : capabilities?.worker?.state === "offline"
+                    ? "Offline (Queues)"
+                    : cloudOfflineUnavailable
+                      ? "Central Server Unavailable"
+                      : "Local"}
+            </span>
           </div>
           <p className="mt-1 font-mono text-[10px] font-bold uppercase text-ink/70">
-            Powered by Local AI — Ollama
+            Powered by Central Local AI Server — Ollama
           </p>
           <p className="mt-1 font-ui text-[11px] text-ink/80">
-            Local processing using configured Ollama and RAG models.
+            {capabilities?.worker?.detail ||
+              capabilities?.offline.detail ||
+              "Runs on BriefReady's central local AI server (qwen3:8b, glm-ocr, nomic-embed-text), not on your own device."}
           </p>
+          {capabilities?.worker && (capabilities.worker.queued_source_jobs + capabilities.worker.queued_analysis_jobs > 0) && (
+            <p className="mt-1 font-mono text-[10px] text-ink/70">
+              Queue: {capabilities.worker.queued_source_jobs} source(s),{" "}
+              {capabilities.worker.queued_analysis_jobs} analysis job(s) waiting
+            </p>
+          )}
         </button>
       </div>
+
+      {mode === "online" && (
+        <div
+          role="note"
+          className="mt-3 rounded-md border-[1.5px] border-ink bg-[#DDF0FA]/60 px-3 py-2 font-ui text-xs text-ink"
+        >
+          <span className="font-mono text-[10px] font-bold uppercase">
+            Retrieval Mode: Keyword-Only ({capabilities?.online.rag_status ?? "cloud_embedding_not_configured"})
+          </span>
+          <p className="mt-0.5 text-[11px] text-ink/80">
+            {capabilities?.online.rag_detail ||
+              "Online Mode uses Sarvam AI generation with keyword-only SQLite evidence matching; cloud vector embeddings are not configured."}
+          </p>
+        </div>
+      )}
 
       {feedback && (
         <div

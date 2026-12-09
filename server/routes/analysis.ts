@@ -1,9 +1,11 @@
 import crypto from "node:crypto";
+import type { SQLOutputValue } from "node:sqlite";
 import { Router, type Request, type Response } from "express";
 import { requireUser } from "../auth.js";
 import {
   hasLocalProjectsForUser,
   hydrateUserFromCloud,
+  hydrateWorkspacesForUser,
   triggerProjectCloudSync,
 } from "../cloudSync.js";
 import { getDb } from "../db.js";
@@ -17,13 +19,17 @@ import {
   startProjectAnalysisJob,
 } from "../reasoning/engine.js";
 import { resolveReasoningAdapter } from "../reasoning/router.js";
-import { assertProjectOwnership } from "./projects.js";
+import {
+  assertProjectAccess,
+  listAccessibleProjectsForUser,
+} from "../services/workspaceService.js";
+import { paramStr } from "./routeParams.js";
 
 export const analysisRouter = Router({ mergeParams: true });
 analysisRouter.use(requireUser);
 analysisRouter.use((req, res, next) => {
   if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
-    const projectId = req.params.id;
+    const projectId = paramStr(req.params.id);
     res.on("finish", () => {
       if (res.statusCode < 400 && projectId) {
         triggerProjectCloudSync(projectId);
@@ -34,16 +40,18 @@ analysisRouter.use((req, res, next) => {
 });
 
 analysisRouter.get("/latest", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
+  if (!access) return;
+  const project = access.project;
 
   const latest = getLatestAnalysisForProject(project.id);
   res.json({ result: latest });
 });
 
 analysisRouter.get("/history", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
+  if (!access) return;
+  const project = access.project;
 
   const db = getDb();
   const rows = db
@@ -57,8 +65,9 @@ analysisRouter.get("/history", (req: Request, res: Response) => {
 });
 
 analysisRouter.post("/run", async (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
 
   const confirmReplace = Boolean(req.body?.confirm_replace_approved);
   const runAsync =
@@ -91,15 +100,16 @@ analysisRouter.post("/run", async (req: Request, res: Response) => {
 });
 
 analysisRouter.get("/jobs/active", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
-  res.json({ job: getActiveAnalysisJob(project.id) });
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
+  if (!access) return;
+  res.json({ job: getActiveAnalysisJob(access.project.id) });
 });
 
 analysisRouter.get("/jobs/:jobId", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
-  const job = getAnalysisJob(project.id, req.params.jobId) as
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
+  if (!access) return;
+  const project = access.project;
+  const job = getAnalysisJob(project.id, paramStr(req.params.jobId)) as
     | { status?: string }
     | null;
   if (!job) {
@@ -112,9 +122,10 @@ analysisRouter.get("/jobs/:jobId", (req: Request, res: Response) => {
 });
 
 analysisRouter.post("/jobs/:jobId/cancel", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
-  const job = cancelAnalysisJob(project.id, req.params.jobId);
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
+  const job = cancelAnalysisJob(project.id, paramStr(req.params.jobId));
   if (!job) {
     res.status(404).json({ error: "Analysis job not found." });
     return;
@@ -125,15 +136,17 @@ analysisRouter.post("/jobs/:jobId/cancel", (req: Request, res: Response) => {
 analysisRouter.get(
   "/requirements/:reqId/revisions",
   (req: Request, res: Response) => {
-    const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-    if (!project) return;
+    const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
+    if (!access) return;
+    const project = access.project;
+    const reqId = paramStr(req.params.reqId);
 
     const db = getDb();
     const row = db
       .prepare(
         "SELECT original_llm_json FROM requirements WHERE id = ? AND project_id = ?"
       )
-      .get(req.params.reqId, project.id) as
+      .get(reqId, project.id) as
       | { original_llm_json: string | null }
       | undefined;
 
@@ -146,7 +159,7 @@ analysisRouter.get(
       .prepare(
         "SELECT * FROM requirement_revisions WHERE requirement_id = ? ORDER BY created_at DESC"
       )
-      .all(req.params.reqId) as Array<{
+      .all(reqId) as Array<{
       id: string;
       changed_fields_json: string;
       previous_values_json: string;
@@ -172,13 +185,15 @@ analysisRouter.get(
 );
 
 analysisRouter.patch("/requirements/:reqId", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
+  const reqId = paramStr(req.params.reqId);
 
   const db = getDb();
   const existing = db
     .prepare("SELECT * FROM requirements WHERE id = ? AND project_id = ?")
-    .get(req.params.reqId, project.id) as Record<string, unknown> | undefined;
+    .get(reqId, project.id) as Record<string, SQLOutputValue> | undefined;
 
   if (!existing) {
     res.status(404).json({ error: "Requirement not found." });
@@ -290,7 +305,7 @@ analysisRouter.patch("/requirements/:reqId", (req: Request, res: Response) => {
       nextRejected,
       isManualContentEdit ? 1 : 0,
       now,
-      req.params.reqId
+      reqId
     );
 
     if (changedFields.length > 0) {
@@ -301,7 +316,7 @@ analysisRouter.patch("/requirements/:reqId", (req: Request, res: Response) => {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         `rev_${crypto.randomUUID().slice(0, 12)}`,
-        req.params.reqId,
+        reqId,
         project.id,
         JSON.stringify(changedFields),
         JSON.stringify(prevVals),
@@ -314,7 +329,7 @@ analysisRouter.patch("/requirements/:reqId", (req: Request, res: Response) => {
     // Sync canonical Clarification Centre row
     const linkedClar = db
       .prepare("SELECT * FROM clarifications WHERE requirement_id = ?")
-      .get(req.params.reqId) as Record<string, unknown> | undefined;
+      .get(reqId) as Record<string, SQLOutputValue> | undefined;
 
     if (nextStatus === "confirmed" || nextRejected === 1) {
       if (linkedClar) {
@@ -338,7 +353,7 @@ analysisRouter.patch("/requirements/:reqId", (req: Request, res: Response) => {
           `clr_${crypto.randomUUID().slice(0, 12)}`,
           existing.analysis_id,
           project.id,
-          req.params.reqId,
+          reqId,
           existing.req_code,
           nextTitle,
           nextStatus,
@@ -368,7 +383,7 @@ analysisRouter.patch("/requirements/:reqId", (req: Request, res: Response) => {
 
   const updated = db
     .prepare("SELECT * FROM requirements WHERE id = ?")
-    .get(req.params.reqId) as Record<string, unknown>;
+    .get(reqId) as Record<string, SQLOutputValue>;
   const clarifications = db
     .prepare(
       "SELECT * FROM clarifications WHERE analysis_id = ? ORDER BY req_code ASC"
@@ -418,14 +433,16 @@ function formatClarRow(row: Record<string, unknown>) {
 analysisRouter.get(
   "/clarifications/:clarId/revisions",
   (req: Request, res: Response) => {
-    const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-    if (!project) return;
+    const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
+    if (!access) return;
+    const project = access.project;
+    const clarId = paramStr(req.params.clarId);
     const db = getDb();
     const clar = db
       .prepare(
         "SELECT question, sent_question_snapshot FROM clarifications WHERE id = ? AND project_id = ?"
       )
-      .get(req.params.clarId, project.id) as
+      .get(clarId, project.id) as
       | { question: string; sent_question_snapshot: string | null }
       | undefined;
 
@@ -438,7 +455,7 @@ analysisRouter.get(
       .prepare(
         "SELECT * FROM clarification_revisions WHERE clarification_id = ? ORDER BY created_at DESC"
       )
-      .all(req.params.clarId) as Array<{
+      .all(clarId) as Array<{
       id: string;
       action: string;
       changed_fields_json: string;
@@ -467,14 +484,16 @@ analysisRouter.get(
 analysisRouter.patch(
   "/clarifications/:clarId",
   (req: Request, res: Response) => {
-    const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-    if (!project) return;
+    const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+    if (!access) return;
+    const project = access.project;
+    const clarId = paramStr(req.params.clarId);
 
     const db = getDb();
     const existing = db
       .prepare("SELECT * FROM clarifications WHERE id = ? AND project_id = ?")
-      .get(req.params.clarId, project.id) as
-      | Record<string, unknown>
+      .get(clarId, project.id) as
+      | Record<string, SQLOutputValue>
       | undefined;
 
     if (!existing) {
@@ -649,7 +668,7 @@ analysisRouter.patch(
         nextResolvedBy,
         actor,
         now,
-        req.params.clarId
+        clarId
       );
 
       if (changedFields.length > 0) {
@@ -670,7 +689,7 @@ analysisRouter.patch(
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
         ).run(
           `crev_${crypto.randomUUID().slice(0, 12)}`,
-          req.params.clarId,
+          clarId,
           project.id,
           actionLabel,
           JSON.stringify(changedFields),
@@ -689,7 +708,7 @@ analysisRouter.patch(
 
     const updated = db
       .prepare("SELECT * FROM clarifications WHERE id = ?")
-      .get(req.params.clarId) as Record<string, unknown>;
+      .get(clarId) as Record<string, SQLOutputValue>;
 
     triggerProjectCloudSync(project.id);
     res.json({
@@ -702,14 +721,15 @@ analysisRouter.patch(
 analysisRouter.post(
   "/clarifications/:clarId/analyze-response",
   async (req: Request, res: Response) => {
-    const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-    if (!project) return;
+    const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+    if (!access) return;
+    const project = access.project;
 
     const db = getDb();
     const clar = db
       .prepare("SELECT * FROM clarifications WHERE id = ? AND project_id = ?")
-      .get(req.params.clarId, project.id) as
-      | Record<string, unknown>
+      .get(paramStr(req.params.clarId), project.id) as
+      | Record<string, SQLOutputValue>
       | undefined;
     if (!clar) {
       res.status(404).json({ error: "Clarification not found." });
@@ -766,7 +786,7 @@ analysisRouter.post(
 
       const updated = db
         .prepare("SELECT * FROM clarifications WHERE id = ?")
-        .get(clar.id) as Record<string, unknown>;
+        .get(clar.id) as Record<string, SQLOutputValue>;
 
       res.json({
         proposal,
@@ -784,14 +804,15 @@ analysisRouter.post(
 analysisRouter.post(
   "/clarifications/:clarId/apply-proposal",
   (req: Request, res: Response) => {
-    const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-    if (!project) return;
+    const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+    if (!access) return;
+    const project = access.project;
 
     const db = getDb();
     const clar = db
       .prepare("SELECT * FROM clarifications WHERE id = ? AND project_id = ?")
-      .get(req.params.clarId, project.id) as
-      | Record<string, unknown>
+      .get(paramStr(req.params.clarId), project.id) as
+      | Record<string, SQLOutputValue>
       | undefined;
     if (!clar) {
       res.status(404).json({ error: "Clarification not found." });
@@ -815,7 +836,7 @@ analysisRouter.post(
     const now = new Date().toISOString();
     const actor = req.user!.displayName || req.user!.email;
 
-    let updatedReq: Record<string, unknown> | null = null;
+    let updatedReq: Record<string, SQLOutputValue> | null = null;
 
     db.exec("BEGIN");
     try {
@@ -823,7 +844,7 @@ analysisRouter.post(
         const reqRow = db
           .prepare("SELECT * FROM requirements WHERE id = ? AND project_id = ?")
           .get(String(clar.requirement_id), project.id) as
-          | Record<string, unknown>
+          | Record<string, SQLOutputValue>
           | undefined;
 
         if (reqRow) {
@@ -900,7 +921,7 @@ analysisRouter.post(
 
           updatedReq = db
             .prepare("SELECT * FROM requirements WHERE id = ?")
-            .get(reqRow.id) as Record<string, unknown>;
+            .get(reqRow.id) as Record<string, SQLOutputValue>;
         }
       }
 
@@ -938,7 +959,7 @@ analysisRouter.post(
 
     const updatedClar = db
       .prepare("SELECT * FROM clarifications WHERE id = ?")
-      .get(clar.id) as Record<string, unknown>;
+      .get(clar.id) as Record<string, SQLOutputValue>;
 
     triggerProjectCloudSync(project.id);
     res.json({
@@ -950,8 +971,9 @@ analysisRouter.post(
 );
 
 analysisRouter.put("/brief", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
-  if (!project) return;
+  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+  if (!access) return;
+  const project = access.project;
 
   const db = getDb();
   const latest = db
@@ -996,12 +1018,21 @@ export const globalHistoryRouter = Router();
 globalHistoryRouter.use(requireUser);
 
 globalHistoryRouter.get("/", async (req: Request, res: Response) => {
+  await hydrateWorkspacesForUser(req.user!.id).catch(() => undefined);
   if (!hasLocalProjectsForUser(req.user!.id)) {
     await hydrateUserFromCloud(req.user!.id);
   } else {
     void hydrateUserFromCloud(req.user!.id);
   }
+  const accessibleIds = listAccessibleProjectsForUser(req.user!.id).map(
+    (entry) => entry.project.id
+  );
+  if (accessibleIds.length === 0) {
+    res.json({ history: [] });
+    return;
+  }
   const db = getDb();
+  const placeholders = accessibleIds.map(() => "?").join(", ");
   const rows = db
     .prepare(
       `SELECT a.id, a.project_id, p.name as project_name, a.version_number,
@@ -1012,10 +1043,10 @@ globalHistoryRouter.get("/", async (req: Request, res: Response) => {
               (SELECT COUNT(*) FROM requirements r WHERE r.analysis_id = a.id AND r.rejected = 0 AND r.status = 'conflicting') as conflicting_count
        FROM analyses a
        JOIN projects p ON p.id = a.project_id
-       WHERE p.owner_id = ?
+       WHERE p.id IN (${placeholders})
        ORDER BY a.created_at DESC`
     )
-    .all(req.user!.id);
+    .all(...accessibleIds);
 
   res.json({ history: rows });
 });

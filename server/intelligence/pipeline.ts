@@ -1,15 +1,24 @@
 import { execFile, spawn } from "node:child_process";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { triggerProjectCloudSync } from "../cloudSync.js";
 import { decryptSecret } from "../crypto.js";
-import { DATA_DIR, getDb } from "../db.js";
+import { DATA_DIR, getDb, getEffectiveDbPath } from "../db.js";
 import {
+  DEFAULT_EMBEDDING_MODEL,
   DEFAULT_OLLAMA_BASE_URL,
   getCentralSarvamApiKey,
+  isCloudDeployment,
+  isLoopbackUrl,
 } from "../providers.js";
+import {
+  downloadPrivateStorageObject,
+  isSupabaseConfigured,
+} from "../supabase.js";
 import { parseWithSarvamDocAi } from "./sarvamDocAi.js";
 import type {
   ExtractionOutput,
@@ -19,13 +28,28 @@ import type {
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PYTHON_WORKER = path.resolve(
+const candidatePythonWorker = path.resolve(
   __dirname,
   "..",
   "python",
   "intelligence_worker.py"
 );
-export const CHROMA_DIR = path.join(DATA_DIR, "chroma");
+const PYTHON_WORKER = fs.existsSync(candidatePythonWorker)
+  ? candidatePythonWorker
+  : path.resolve(process.cwd(), "server", "python", "intelligence_worker.py");
+
+export function resolveChromaDir(): string {
+  if (process.env.BRIEFREADY_CHROMA_DIR) {
+    return path.resolve(process.env.BRIEFREADY_CHROMA_DIR);
+  }
+  const dbPath = getEffectiveDbPath();
+  if (dbPath !== ":memory:") {
+    return path.join(path.dirname(path.resolve(dbPath)), "chroma");
+  }
+  return path.join(DATA_DIR, "chroma");
+}
+
+export const CHROMA_DIR = resolveChromaDir();
 
 function parseWorkerJson<T>(stdout: string): T {
   const lines = stdout
@@ -79,8 +103,8 @@ export async function runPythonQuery(payload: {
 }) {
   return runPythonStdin("query", {
     ...payload,
-    chroma_dir: CHROMA_DIR,
-    embedding_model: "nomic-embed-text",
+    chroma_dir: resolveChromaDir(),
+    embedding_model: DEFAULT_EMBEDDING_MODEL,
   });
 }
 
@@ -92,14 +116,14 @@ export async function deleteSourceFromVectorIndex(
     await runPythonStdin("delete", {
       project_id: projectId,
       source_id: sourceId,
-      chroma_dir: CHROMA_DIR,
+      chroma_dir: resolveChromaDir(),
     });
   } catch {
     // Non-fatal if Chroma collection does not exist yet
   }
 }
 
-function updateSourceAndJobStatus(
+export function updateSourceAndJobStatus(
   sourceId: string,
   jobId: string,
   status: {
@@ -237,11 +261,20 @@ export async function runSourceIntelligencePipeline(
         source_type: "message" | "pdf" | "docx" | "txt" | "image";
         mime_type: string;
         storage_path: string | null;
+        storage_bucket?: string | null;
+        storage_object_path?: string | null;
         raw_text: string | null;
       }
     | undefined;
 
   if (!src) return;
+
+  const jobRow = db
+    .prepare("SELECT status FROM processing_jobs WHERE id = ?")
+    .get(jobId) as { status: string } | undefined;
+  if (jobRow && ["Completed", "Partially Completed", "Failed", "Cancelled"].includes(jobRow.status)) {
+    return;
+  }
 
   const cfg = db
     .prepare("SELECT * FROM project_processing_config WHERE project_id = ?")
@@ -259,6 +292,9 @@ export async function runSourceIntelligencePipeline(
   const mode = cfg?.processing_mode ?? "offline";
   const ollamaUrl = cfg?.ollama_base_url || DEFAULT_OLLAMA_BASE_URL;
 
+  const tempPathsToDelete = new Set<string>();
+  let workingFilePath: string | null = null;
+
   try {
     // Stage 1: Extracting
     updateSourceAndJobStatus(src.id, jobId, {
@@ -267,25 +303,55 @@ export async function runSourceIntelligencePipeline(
       job_status: "Extracting",
     });
 
+    if (src.source_type !== "message") {
+      if (src.storage_path && fs.existsSync(src.storage_path)) {
+        workingFilePath = src.storage_path;
+        // Once authoritative copy lives in Supabase Storage, local upload is temporary
+        if (src.storage_bucket && src.storage_object_path && isSupabaseConfigured()) {
+          tempPathsToDelete.add(src.storage_path);
+        }
+      } else if (
+        src.storage_bucket &&
+        src.storage_object_path &&
+        isSupabaseConfigured()
+      ) {
+        const fileBytes = await downloadPrivateStorageObject({
+          useAdmin: true,
+          bucket: src.storage_bucket,
+          objectPath: src.storage_object_path,
+        });
+        const ext = path.extname(
+          src.original_filename || src.storage_object_path || ""
+        );
+        const tempFile = path.join(
+          os.tmpdir(),
+          `briefready-src-${src.id}-${crypto.randomUUID().slice(0, 8)}${ext}`
+        );
+        fs.writeFileSync(tempFile, fileBytes);
+        tempPathsToDelete.add(tempFile);
+        workingFilePath = tempFile;
+      }
+    }
+
     let extraction: ExtractionOutput;
 
     if (src.source_type === "message") {
       extraction = extractPastedMessageBlocks(src.raw_text || "");
-    } else if (!src.storage_path) {
+    } else if (!workingFilePath) {
       extraction = {
         status: "Failed",
         blocks: [],
         warnings: [],
-        error: "Stored file path is missing.",
+        error: "Stored file is unavailable locally and in private cloud storage.",
       };
     } else if (mode === "online") {
       if (src.source_type === "txt") {
-        // TXT can be safely decoded locally without sending to Document AI
+        // TXT can be safely decoded without Ollama or external Document AI
         const { stdout } = await execFileAsync("python", [
           PYTHON_WORKER,
           "extract",
           "--file",
-          src.storage_path,
+          workingFilePath,
           "--source-type",
           "txt",
           "--ollama-url",
@@ -319,7 +385,7 @@ export async function runSourceIntelligencePipeline(
           };
         } else {
           extraction = await parseWithSarvamDocAi({
-            filePath: src.storage_path,
+            filePath: workingFilePath,
             filename: src.original_filename || src.source_label,
             mimeType: src.mime_type,
             apiKey,
@@ -333,21 +399,52 @@ export async function runSourceIntelligencePipeline(
       }
     } else {
       // Offline Mode: Local Python extraction & GLM OCR (never calls Sarvam)
-      const { stdout } = await execFileAsync(
-        "python",
-        [
-          PYTHON_WORKER,
-          "extract",
-          "--file",
-          src.storage_path,
-          "--source-type",
-          src.source_type,
-          "--ollama-url",
-          ollamaUrl,
-        ],
-        { maxBuffer: 10 * 1024 * 1024 }
-      );
-      extraction = parseWorkerJson<ExtractionOutput>(stdout);
+      if (
+        (src.source_type === "image" || src.source_type === "pdf") &&
+        isCloudDeployment() &&
+        isLoopbackUrl(ollamaUrl)
+      ) {
+        if (src.source_type === "image") {
+          extraction = {
+            status: "Failed",
+            blocks: [],
+            warnings: [],
+            error: `Offline Mode OCR is unavailable in cloud deployments because local Ollama (${ollamaUrl}) is not reachable from the server. Switch to Online Mode (Sarvam AI).`,
+          };
+        } else {
+          const { stdout } = await execFileAsync(
+            "python",
+            [
+              PYTHON_WORKER,
+              "extract",
+              "--file",
+              workingFilePath,
+              "--source-type",
+              src.source_type,
+              "--ollama-url",
+              ollamaUrl,
+            ],
+            { maxBuffer: 10 * 1024 * 1024 }
+          );
+          extraction = parseWorkerJson<ExtractionOutput>(stdout);
+        }
+      } else {
+        const { stdout } = await execFileAsync(
+          "python",
+          [
+            PYTHON_WORKER,
+            "extract",
+            "--file",
+            workingFilePath,
+            "--source-type",
+            src.source_type,
+            "--ollama-url",
+            ollamaUrl,
+          ],
+          { maxBuffer: 10 * 1024 * 1024 }
+        );
+        extraction = parseWorkerJson<ExtractionOutput>(stdout);
+      }
     }
 
     if (extraction.status === "Failed" && extraction.blocks.length === 0) {
@@ -371,117 +468,212 @@ export async function runSourceIntelligencePipeline(
       external_job_id: extraction.external_job_id,
     });
 
-    const now = new Date().toISOString();
-    const evidenceForChunking: Array<{
-      evidence_id: string;
-      exact_quote: string;
-      location_metadata: LocationMetadata;
-    }> = [];
-
-    db.exec("BEGIN");
-    try {
-      db.prepare("DELETE FROM content_blocks WHERE source_id = ?").run(src.id);
-      db.prepare("DELETE FROM evidence_units WHERE source_id = ?").run(src.id);
-      db.prepare("DELETE FROM evidence_chunks WHERE source_id = ?").run(src.id);
-
-      const insertBlock = db.prepare(
-        `INSERT INTO content_blocks (
-          id, source_id, project_id, content, content_type,
-          page_number, paragraph_number, line_start, line_end,
-          bounding_box, extraction_method, extraction_confidence, sequence_number, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      );
-
-      const insertEvidence = db.prepare(
-        `INSERT INTO evidence_units (
-          id, project_id, source_id, block_id, exact_quote, normalized_text,
-          location_metadata, evidence_type, extraction_metadata, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      );
-
-      for (const blk of extraction.blocks) {
-        const blockId = `blk_${crypto.randomUUID().slice(0, 12)}`;
-        insertBlock.run(
-          blockId,
-          src.id,
-          src.project_id,
-          blk.content,
-          blk.content_type,
-          blk.page_number,
-          blk.paragraph_number,
-          blk.line_start,
-          blk.line_end,
-          blk.bounding_box ? JSON.stringify(blk.bounding_box) : null,
-          blk.extraction_method,
-          blk.extraction_confidence,
-          blk.sequence_number,
-          now
-        );
-
-        const statements = segmentBlockIntoStatements(blk.content);
-        for (const stmt of statements) {
-          const evId = `ev_${crypto.randomUUID().slice(0, 12)}`;
-          const locMeta: LocationMetadata = {
-            source_id: src.id,
-            source_label: src.source_label,
-            source_type: src.source_type,
-            page_number: blk.page_number,
-            paragraph_number: blk.paragraph_number,
-            line_start: blk.line_start,
-            line_end: blk.line_end,
-            bounding_box: blk.bounding_box,
-          };
-          const normalized = stmt.toLowerCase().replace(/\s+/g, " ").trim();
-
-          insertEvidence.run(
-            evId,
-            src.project_id,
-            src.id,
-            blockId,
-            stmt,
-            normalized,
-            JSON.stringify(locMeta),
-            blk.content_type,
-            JSON.stringify({
-              extraction_method: blk.extraction_method,
-              extraction_confidence: blk.extraction_confidence,
-            }),
-            now
-          );
-
-          evidenceForChunking.push({
-            evidence_id: evId,
-            exact_quote: stmt,
-            location_metadata: locMeta,
-          });
-        }
-      }
-
-      db.prepare(
-        `UPDATE source_extractions
-         SET extracted_text = ?, extraction_method = ?, status = ?, error_message = NULL, updated_at = ?
-         WHERE source_id = ?`
-      ).run(
-        extraction.blocks.map((b) => b.content).join("\n\n"),
-        extraction.blocks[0]?.extraction_method || "normalized",
-        extraction.status,
-        now,
-        src.id
-      );
-
-      db.exec("COMMIT");
-    } catch (dbErr) {
-      db.exec("ROLLBACK");
-      throw dbErr;
-    }
+    const persisted = persistSourceExtractionAndChunks(
+      src,
+      jobId,
+      extraction,
+      mode
+    );
+    const chunks = persisted.chunks;
+    const warnings = [...persisted.warnings];
+    let finalStatus = persisted.finalStatus;
 
     // Stage 3: Chunking & Indexing (ChromaDB + nomic-embed-text)
     updateSourceAndJobStatus(src.id, jobId, {
       processing_status: "Indexing",
       extraction_status: extraction.status,
       job_status: "Indexing",
-      warnings: extraction.warnings,
+      warnings,
     });
+
+    if (mode === "offline") {
+      if (isCloudDeployment() && isLoopbackUrl(ollamaUrl)) {
+        finalStatus = "Partially Completed";
+        warnings.push(
+          `Offline vector indexing skipped: local Ollama (${ollamaUrl}) is unreachable from cloud deployment.`
+        );
+      } else {
+        try {
+          await runPythonStdin("index", {
+            project_id: src.project_id,
+            source_id: src.id,
+            chunks,
+            ollama_url: ollamaUrl,
+            chroma_dir: resolveChromaDir(),
+            embedding_model: DEFAULT_EMBEDDING_MODEL,
+          });
+        } catch (idxErr) {
+          finalStatus = "Partially Completed";
+          warnings.push(
+            `Vector indexing warning (keyword retrieval still available): ${
+              idxErr instanceof Error ? idxErr.message : String(idxErr)
+            }`
+          );
+        }
+      }
+    }
+
+    updateSourceAndJobStatus(src.id, jobId, {
+      processing_status: finalStatus,
+      extraction_status: extraction.status,
+      job_status: finalStatus,
+      warnings,
+      external_job_id: extraction.external_job_id,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Pipeline failed.";
+    updateSourceAndJobStatus(src.id, jobId, {
+      processing_status: "Failed",
+      extraction_status: "Failed",
+      job_status: "Failed",
+      error_status: msg,
+    });
+  } finally {
+    for (const tmpPath of tempPathsToDelete) {
+      try {
+        if (fs.existsSync(tmpPath)) {
+          fs.unlinkSync(tmpPath);
+        }
+      } catch {
+        // best-effort temp cleanup
+      }
+    }
+    triggerProjectCloudSync(src.project_id);
+  }
+}
+
+export function shouldUseRemoteLocalWorker(mode: "online" | "offline"): boolean {
+  return (
+    mode === "offline" &&
+    (isCloudDeployment() || process.env.BRIEFREADY_USE_REMOTE_LOCAL_WORKER === "true")
+  );
+}
+
+export interface SourceRecordForPersistence {
+  id: string;
+  project_id: string;
+  source_label: string;
+  source_type: string;
+}
+
+export function persistSourceExtractionAndChunks(
+  src: SourceRecordForPersistence,
+  jobId: string,
+  extraction: ExtractionOutput,
+  mode: "online" | "offline",
+  options?: {
+    skipLocalChroma?: boolean;
+    vectorWarning?: string | null;
+  }
+): {
+  chunks: Array<{
+    id: string;
+    chunk_text: string;
+    evidence_ids: string[];
+    location_metadata: LocationMetadata;
+    chunk_index: number;
+  }>;
+  finalStatus: "Completed" | "Partially Completed" | "Failed";
+  warnings: string[];
+} {
+  const db = getDb();
+  const now = new Date().toISOString();
+  const evidenceForChunking: Array<{
+    evidence_id: string;
+    exact_quote: string;
+    location_metadata: LocationMetadata;
+  }> = [];
+
+  db.exec("BEGIN");
+  try {
+    db.prepare("DELETE FROM content_blocks WHERE source_id = ?").run(src.id);
+    db.prepare("DELETE FROM evidence_units WHERE source_id = ?").run(src.id);
+    db.prepare("DELETE FROM evidence_chunks WHERE source_id = ?").run(src.id);
+
+    const insertBlock = db.prepare(
+      `INSERT INTO content_blocks (
+        id, source_id, project_id, content, content_type,
+        page_number, paragraph_number, line_start, line_end,
+        bounding_box, extraction_method, extraction_confidence, sequence_number, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+
+    const insertEvidence = db.prepare(
+      `INSERT INTO evidence_units (
+        id, project_id, source_id, block_id, exact_quote, normalized_text,
+        location_metadata, evidence_type, extraction_metadata, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+
+    for (const blk of extraction.blocks) {
+      const blockId = `blk_${crypto.randomUUID().slice(0, 12)}`;
+      insertBlock.run(
+        blockId,
+        src.id,
+        src.project_id,
+        blk.content,
+        blk.content_type,
+        blk.page_number,
+        blk.paragraph_number,
+        blk.line_start,
+        blk.line_end,
+        blk.bounding_box ? JSON.stringify(blk.bounding_box) : null,
+        blk.extraction_method,
+        blk.extraction_confidence,
+        blk.sequence_number,
+        now
+      );
+
+      const statements = segmentBlockIntoStatements(blk.content);
+      for (const stmt of statements) {
+        const evId = `ev_${crypto.randomUUID().slice(0, 12)}`;
+        const locMeta: LocationMetadata = {
+          source_id: src.id,
+          source_label: src.source_label,
+          source_type: src.source_type,
+          page_number: blk.page_number,
+          paragraph_number: blk.paragraph_number,
+          line_start: blk.line_start,
+          line_end: blk.line_end,
+          bounding_box: blk.bounding_box,
+        };
+        const normalized = stmt.toLowerCase().replace(/\s+/g, " ").trim();
+
+        insertEvidence.run(
+          evId,
+          src.project_id,
+          src.id,
+          blockId,
+          stmt,
+          normalized,
+          JSON.stringify(locMeta),
+          blk.content_type,
+          JSON.stringify({
+            extraction_method: blk.extraction_method,
+            extraction_confidence: blk.extraction_confidence,
+          }),
+          now
+        );
+
+        evidenceForChunking.push({
+          evidence_id: evId,
+          exact_quote: stmt,
+          location_metadata: locMeta,
+        });
+      }
+    }
+
+    db.prepare(
+      `UPDATE source_extractions
+       SET extracted_text = ?, extraction_method = ?, status = ?, error_message = NULL, updated_at = ?
+       WHERE source_id = ?`
+    ).run(
+      extraction.blocks.map((b) => b.content).join("\n\n"),
+      extraction.blocks[0]?.extraction_method || "normalized",
+      extraction.status,
+      now,
+      src.id
+    );
 
     const chunks: Array<{
       id: string;
@@ -507,7 +699,6 @@ export async function runSourceIntelligencePipeline(
           location_metadata: bufferLoc!,
           chunk_index: chunkIdx++,
         });
-        // 1-statement overlap to avoid splitting context unnecessarily
         bufferTexts = [bufferTexts[bufferTexts.length - 1]];
         bufferEvIds = [bufferEvIds[bufferEvIds.length - 1]];
         bufferLoc = item.location_metadata;
@@ -531,11 +722,13 @@ export async function runSourceIntelligencePipeline(
       0,
       63
     );
+    const embeddingModelUsed =
+      mode === "online" ? "none" : DEFAULT_EMBEDDING_MODEL;
     const insertChunk = db.prepare(
       `INSERT INTO evidence_chunks (
         id, project_id, source_id, chunk_text, evidence_ids,
         location_metadata, chunk_index, embedding_model, vector_collection, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'nomic-embed-text', ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     for (const ch of chunks) {
       insertChunk.run(
@@ -546,56 +739,148 @@ export async function runSourceIntelligencePipeline(
         JSON.stringify(ch.evidence_ids),
         JSON.stringify(ch.location_metadata),
         ch.chunk_index,
+        embeddingModelUsed,
         colName,
         now
       );
     }
 
-    const warnings = [...extraction.warnings];
-    let finalStatus: "Completed" | "Partially Completed" = extraction.status;
+    db.exec("COMMIT");
 
-    try {
-      await runPythonStdin("index", {
-        project_id: src.project_id,
-        source_id: src.id,
-        chunks,
-        ollama_url: ollamaUrl,
-        chroma_dir: CHROMA_DIR,
-        embedding_model: "nomic-embed-text",
-      });
-    } catch (idxErr) {
+    const warnings = [...extraction.warnings];
+    let finalStatus: "Completed" | "Partially Completed" | "Failed" =
+      extraction.status;
+    if (options?.vectorWarning) {
       finalStatus = "Partially Completed";
-      warnings.push(
-        `Vector indexing warning (keyword retrieval still available): ${
-          idxErr instanceof Error ? idxErr.message : String(idxErr)
-        }`
-      );
+      warnings.push(options.vectorWarning);
     }
 
-    updateSourceAndJobStatus(src.id, jobId, {
-      processing_status: finalStatus,
-      extraction_status: extraction.status,
-      job_status: finalStatus,
-      warnings,
-      external_job_id: extraction.external_job_id,
-    });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : "Pipeline failed.";
-    updateSourceAndJobStatus(src.id, jobId, {
-      processing_status: "Failed",
-      extraction_status: "Failed",
-      job_status: "Failed",
-      error_status: msg,
-    });
-  } finally {
-    triggerProjectCloudSync(src.project_id);
+    if (options?.skipLocalChroma) {
+      updateSourceAndJobStatus(src.id, jobId, {
+        processing_status: finalStatus,
+        extraction_status: extraction.status,
+        job_status: finalStatus,
+        warnings,
+        external_job_id: extraction.external_job_id,
+      });
+    }
+
+    return { chunks, finalStatus, warnings };
+  } catch (dbErr) {
+    db.exec("ROLLBACK");
+    throw dbErr;
   }
 }
 
 let pipelineQueue: Promise<void> = Promise.resolve();
+const scheduledSourceJobIds = new Set<string>();
 
-export function enqueueSourcePipeline(sourceId: string, jobId: string): void {
+export function enqueueSourcePipeline(sourceId: string, jobId: string): boolean {
+  const db = getDb();
+  const jobRow = db
+    .prepare(
+      "SELECT project_id, processing_mode FROM processing_jobs WHERE id = ?"
+    )
+    .get(jobId) as { project_id: string; processing_mode: "online" | "offline" } | undefined;
+
+  if (jobRow && shouldUseRemoteLocalWorker(jobRow.processing_mode)) {
+    const now = new Date().toISOString();
+    db.prepare(
+      `UPDATE processing_jobs
+       SET execution_target = 'local_worker',
+           idempotency_key = COALESCE(idempotency_key, ?),
+           progress_stage = COALESCE(progress_stage, 'queued_for_local_worker'),
+           updated_at = ?
+       WHERE id = ?`
+    ).run(`srcjob:${sourceId}:${jobId}`, now, jobId);
+    triggerProjectCloudSync(jobRow.project_id);
+    return true;
+  }
+
+  if (scheduledSourceJobIds.has(jobId)) {
+    return false;
+  }
+  scheduledSourceJobIds.add(jobId);
   pipelineQueue = pipelineQueue
     .then(() => runSourceIntelligencePipeline(sourceId, jobId))
-    .catch(() => {});
+    .catch(() => {})
+    .finally(() => {
+      scheduledSourceJobIds.delete(jobId);
+    });
+  return true;
+}
+
+/**
+ * Recovers queued and interrupted source processing jobs after a process restart.
+ * Interrupted in-flight jobs are reset to 'Queued' (never marked successful) and
+ * re-enqueued once without duplicating active jobs.
+ */
+export function recoverInterruptedSourceJobs(): number {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT id, project_id, source_id, status
+       FROM processing_jobs
+       WHERE execution_target = 'cloud'
+         AND status IN ('Queued', 'Extracting', 'Normalizing', 'Indexing')
+         AND source_id IS NOT NULL
+       ORDER BY created_at ASC`
+    )
+    .all() as Array<{
+    id: string;
+    project_id: string;
+    source_id: string;
+    status: string;
+  }>;
+
+  if (rows.length === 0) return 0;
+
+  const latestBySource = new Map<
+    string,
+    { id: string; project_id: string; source_id: string; status: string }
+  >();
+  const supersededIds: string[] = [];
+
+  for (const row of rows) {
+    const prev = latestBySource.get(row.source_id);
+    if (prev) {
+      supersededIds.push(prev.id);
+    }
+    latestBySource.set(row.source_id, row);
+  }
+
+  const now = new Date().toISOString();
+  for (const oldId of supersededIds) {
+    db.prepare(
+      `UPDATE processing_jobs
+       SET status = 'Failed',
+           error_message = 'Superseded by newer processing job.',
+           updated_at = ?
+       WHERE id = ?`
+    ).run(now, oldId);
+  }
+
+  let recoveredCount = 0;
+  for (const job of latestBySource.values()) {
+    if (scheduledSourceJobIds.has(job.id)) continue;
+
+    if (job.status !== "Queued") {
+      db.prepare(
+        `UPDATE processing_jobs
+         SET status = 'Queued', error_message = NULL, updated_at = ?
+         WHERE id = ?`
+      ).run(now, job.id);
+      db.prepare(
+        `UPDATE source_documents
+         SET processing_status = 'Queued', extraction_status = 'Queued', error_status = NULL, updated_at = ?
+         WHERE id = ?`
+      ).run(now, job.source_id);
+    }
+
+    if (enqueueSourcePipeline(job.source_id, job.id)) {
+      recoveredCount += 1;
+    }
+  }
+
+  return recoveredCount;
 }

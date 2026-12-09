@@ -15,12 +15,14 @@ process.env.BRIEFREADY_ENCRYPTION_KEY =
 
 const { createApp } = await import("./index.js");
 const { closeDbForTest } = await import("./db.js");
+const { createSupabaseTestUser } = await import("./testAuthHelper.js");
 
 const app = createApp();
 const server = app.listen(0, "127.0.0.1");
 await new Promise<void>((resolve) => server.once("listening", resolve));
 const addr = server.address() as { port: number };
 const baseUrl = `http://127.0.0.1:${addr.port}`;
+const cleanups: Array<() => Promise<void>> = [];
 
 async function waitForSourcesSettled(
   projectId: string,
@@ -48,33 +50,20 @@ async function waitForSourcesSettled(
 }
 
 test("Phase 6 Security: Headers, Cross-Origin Guard, Ownership Isolation, Secret Redaction & Upload Validation", async () => {
-  // User A
-  const regA = await fetch(`${baseUrl}/api/auth/register`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      display_name: "User A",
-      email: "usera@briefready.local",
-      password: "Password123!",
-    }),
-  });
-  assert.equal(regA.status, 201);
-  assert.equal(regA.headers.get("x-content-type-options"), "nosniff");
-  assert.equal(regA.headers.get("x-frame-options"), "DENY");
-  const { token: tokenA } = (await regA.json()) as { token: string };
+  // User A & Security headers check
+  const userA = await createSupabaseTestUser("User A", "p6-usera");
+  cleanups.push(userA.cleanup);
+  const tokenA = userA.token;
+
+  const healthRes = await fetch(`${baseUrl}/api/health`);
+  assert.equal(healthRes.status, 200);
+  assert.equal(healthRes.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(healthRes.headers.get("x-frame-options"), "DENY");
 
   // User B
-  const regB = await fetch(`${baseUrl}/api/auth/register`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      display_name: "User B",
-      email: "userb@briefready.local",
-      password: "Password123!",
-    }),
-  });
-  assert.equal(regB.status, 201);
-  const { token: tokenB } = (await regB.json()) as { token: string };
+  const userB = await createSupabaseTestUser("User B", "p6-userb");
+  cleanups.push(userB.cleanup);
+  const tokenB = userB.token;
 
   // Cross-origin mutating request blocked
   const evilOriginRes = await fetch(`${baseUrl}/api/projects`, {
@@ -138,16 +127,9 @@ test(
   "Phase 6 Integration Matrix: Mixed Offline Inputs (Message + TXT + PDF + DOCX), Background Job Polling, Failed Online Isolation & Export",
   { skip: process.env.RUN_LIVE_OLLAMA_TESTS !== "1", timeout: 360000 },
   async () => {
-    const regRes = await fetch(`${baseUrl}/api/auth/register`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        display_name: "Matrix Tester",
-        email: "matrix@briefready.local",
-        password: "Password123!",
-      }),
-    });
-    const { token } = (await regRes.json()) as { token: string };
+    const session = await createSupabaseTestUser("Matrix Tester", "p6-matrix");
+    cleanups.push(session.cleanup);
+    const { token } = session;
 
     // Create Offline project
     const projRes = await fetch(`${baseUrl}/api/projects`, {
@@ -328,33 +310,39 @@ d.save(r"${docxPath}")`,
 
     // Provider isolation check: switching to Online Mode with an invalid Sarvam key must fail cleanly
     // without falling back to Ollama or destroying the previous valid analysis
-    const cfgRes = await fetch(`${baseUrl}/api/projects/${project.id}/config`, {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        processing_mode: "online",
-        sarvam_api_key: "sk-invalid-key-isolation-test",
-      }),
-    });
-    assert.equal(cfgRes.status, 200);
-
-    const failOnlineRes = await fetch(
-      `${baseUrl}/api/projects/${project.id}/analysis/run`,
-      {
-        method: "POST",
+    const savedSarvamKey = process.env.SARVAM_API_KEY;
+    process.env.SARVAM_API_KEY = "";
+    try {
+      const cfgRes = await fetch(`${baseUrl}/api/projects/${project.id}/config`, {
+        method: "PUT",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({}),
-      }
-    );
-    assert.equal(failOnlineRes.status, 400);
-    const failOnlineText = await failOnlineRes.text();
-    assert.match(failOnlineText, /Sarvam|401|403|invalid/i);
+        body: JSON.stringify({
+          processing_mode: "online",
+          sarvam_api_key: "sk-invalid-key-isolation-test",
+        }),
+      });
+      assert.equal(cfgRes.status, 200);
+
+      const failOnlineRes = await fetch(
+        `${baseUrl}/api/projects/${project.id}/analysis/run`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({}),
+        }
+      );
+      assert.equal(failOnlineRes.status, 400);
+      const failOnlineText = await failOnlineRes.text();
+      assert.match(failOnlineText, /Sarvam|401|403|invalid/i);
+    } finally {
+      process.env.SARVAM_API_KEY = savedSarvamKey;
+    }
 
     // Previous valid analysis & brief remain intact
     const stillValid = await fetch(
@@ -370,6 +358,7 @@ d.save(r"${docxPath}")`,
 );
 
 test.after(async () => {
+  await Promise.all(cleanups.map((fn) => fn()));
   server.closeAllConnections?.();
   await new Promise<void>((resolve) => server.close(() => resolve()));
   closeDbForTest();

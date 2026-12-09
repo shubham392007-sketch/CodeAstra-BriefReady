@@ -1,42 +1,77 @@
 import { runtimeFontRouter } from "./documents/runtimeFontCatalog.js";
-import crypto from "node:crypto";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import cookieParser from "cookie-parser";
 import express, { type Request, type Response } from "express";
 import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { requireFreelancer, requireUser } from "./auth.js";
 import {
-  createGuestWorkspaceUser,
-  createSessionForUser,
-  hashPassword,
-  isLocalGuestModePermitted,
-  isProductionAuthMisconfigured,
-  requireUser,
-  resolveUserFromRequestAsync,
-  verifyPassword,
-} from "./auth.js";
-import { deleteUserFromCloud, ensureCloudSchema } from "./cloudSync.js";
-import { getDb } from "./db.js";
+  closeCloudSyncPool,
+  deleteUserFromCloud,
+  ensureCloudSchema,
+  hasCompletedFullUserHydration,
+  hasLocalProjectsForUser,
+  hydrateSingleProjectFromCloud,
+  hydrateUserFromCloud,
+  hydrateWorkspacesForUser,
+  isCloudSyncEnabled,
+  pingCloudPostgres,
+  syncMarketplaceToCloud,
+} from "./cloudSync.js";
+import { validateEncryptionKeyConfig } from "./crypto.js";
+import { closeDb, getDb, STORAGE_DIR } from "./db.js";
+import { recoverInterruptedSourceJobs } from "./intelligence/pipeline.js";
+import { recoverInterruptedAnalysisJobs } from "./reasoning/engine.js";
 import { analysisRouter, globalHistoryRouter } from "./routes/analysis.js";
 import { briefsRouter } from "./routes/briefs.js";
+import { clientRouter } from "./routes/client.js";
 import { documentsRouter } from "./routes/documents.js";
+import { invitationsRouter } from "./routes/invitations.js";
+import { marketplaceRouter } from "./routes/marketplace.js";
 import { projectsRouter } from "./routes/projects.js";
 import { ragRouter } from "./routes/rag.js";
 import { sourcesRouter } from "./routes/sources.js";
+import { workerRouter } from "./routes/worker.js";
+import { workspacesRouter } from "./routes/workspaces.js";
+import { getLocalWorkerAvailability } from "./services/workerOrchestrator.js";
 import {
   BUCKET_GENERATED,
   BUCKET_ORIGINALS,
+  clearVerifiedTokenCacheForUser,
   deletePrivateStorageObjects,
   getSupabaseAdminClient,
   isSupabaseConfigured,
 } from "./supabase.js";
 
+function parseAllowedOrigins(): Set<string> {
+  const raw = process.env.BRIEFREADY_ALLOWED_ORIGIN || "";
+  return new Set(
+    raw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
+}
+
+function parseTrustProxyHops(): number {
+  const raw = (process.env.BRIEFREADY_TRUST_PROXY_HOPS || "").trim();
+  if (!raw) return 1;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < 0) return 1;
+  return Math.min(3, parsed);
+}
+
 export function createApp(rateLimitTest?: { windowMs: number; apiLimit: number }) {
+  validateEncryptionKeyConfig();
   getDb();
+  recoverInterruptedSourceJobs();
+  recoverInterruptedAnalysisJobs();
   void ensureCloudSchema().catch(() => undefined);
 
   const app = express();
   app.disable("x-powered-by");
+  app.set("trust proxy", parseTrustProxyHops());
+
+  const configuredOrigins = parseAllowedOrigins();
 
   // Security headers & CORS / Origin verification
   app.use((req, res, next) => {
@@ -47,12 +82,24 @@ export function createApp(rateLimitTest?: { windowMs: number; apiLimit: number }
 
     const origin = req.headers.origin;
     if (origin) {
+      let isSameOrigin = false;
+      try {
+        const originHost = new URL(origin).host.toLowerCase();
+        const requestHost = (req.headers["x-forwarded-host"] || req.headers.host || "")
+          .toString()
+          .split(",")[0]
+          .trim()
+          .toLowerCase();
+        isSameOrigin = Boolean(requestHost && originHost === requestHost);
+      } catch {
+        isSameOrigin = false;
+      }
+
       const allowed =
+        isSameOrigin ||
         /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|[a-z0-9-]+\.local)(:\d+)?$/i.test(
           origin
-        ) ||
-        (process.env.BRIEFREADY_ALLOWED_ORIGIN &&
-          origin === process.env.BRIEFREADY_ALLOWED_ORIGIN);
+        ) || configuredOrigins.has(origin);
       if (allowed) {
         res.setHeader("Access-Control-Allow-Origin", origin);
         res.setHeader("Access-Control-Allow-Credentials", "true");
@@ -62,7 +109,7 @@ export function createApp(rateLimitTest?: { windowMs: number; apiLimit: number }
         );
         res.setHeader(
           "Access-Control-Allow-Headers",
-          "Content-Type,Authorization"
+          "Content-Type,Authorization,X-Worker-Admin-Secret"
         );
       } else if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
         res.status(403).json({ error: "Cross-origin request blocked." });
@@ -93,11 +140,10 @@ export function createApp(rateLimitTest?: { windowMs: number; apiLimit: number }
     const windowMs = rateLimitTest?.windowMs ?? 60_000;
     const key = `${req.ip || "local"}:${bucketType}`;
     const now = Date.now();
-    if (now >= nextBucketCleanup) {
-      for (const [bucketKey, entry] of rateBuckets) {
-        if (entry.resetAt <= now) rateBuckets.delete(bucketKey);
+    if (rateBuckets.size > 5000) {
+      for (const [k, v] of rateBuckets) {
+        if (now >= v.resetAt) rateBuckets.delete(k);
       }
-      nextBucketCleanup = now + windowMs;
     }
     const bucket = rateBuckets.get(key);
     if (!bucket || now >= bucket.resetAt) {
@@ -116,54 +162,129 @@ export function createApp(rateLimitTest?: { windowMs: number; apiLimit: number }
   });
 
   app.use(express.json({ limit: "2mb" }));
-  app.use(cookieParser());
 
-  app.get("/api/health", (_req: Request, res: Response) => {
-    res.json({ ok: true, service: "briefready-api" });
+  app.get("/api/health", async (_req: Request, res: Response) => {
+    let sqliteOk = false;
+    try {
+      getDb().prepare("SELECT 1").get();
+      sqliteOk = true;
+    } catch {
+      sqliteOk = false;
+    }
+    const pg = await pingCloudPostgres().catch(() => ({
+      enabled: isCloudSyncEnabled(),
+      connected: false,
+      error: "Postgres health check failed",
+    }));
+    const worker = await getLocalWorkerAvailability().catch(() => null);
+    const ok = sqliteOk && (!pg.enabled || pg.connected);
+    res.status(sqliteOk ? 200 : 503).json({
+      ok,
+      service: "briefready-api",
+      db: { sqlite: sqliteOk, postgres: pg },
+      worker: worker
+        ? {
+            state: worker.state,
+            active_workers: worker.active_workers,
+            queued_jobs: worker.queued_source_jobs + worker.queued_analysis_jobs,
+            running_jobs: worker.running_jobs,
+          }
+        : null,
+    });
   });
 
-  // Session & Supabase JWT authentication
-  app.get("/api/auth/me", async (req: Request, res: Response) => {
-    if (isProductionAuthMisconfigured()) {
-      res.status(503).json({
-        error: "Authentication service is not configured for production.",
-      });
-      return;
-    }
-
-    const authHeader = req.headers.authorization;
-    if (authHeader?.startsWith("Bearer ")) {
-      const verified = await resolveUserFromRequestAsync(req);
-      if (!verified) {
-        res.status(401).json({ error: "Invalid or expired access token." });
-        return;
-      }
-      res.json({
-        user: {
-          id: verified.id,
-          email: verified.email,
-          displayName: verified.displayName,
-          isGuest: verified.isGuest,
-          accountType: "freelancer",
-        },
-      });
-      return;
-    }
-
-    let user = await resolveUserFromRequestAsync(req);
-    if (!user) {
-      if (!isLocalGuestModePermitted()) {
-        res.status(401).json({
-          error:
-            "Authentication required. Please sign in to your BriefReady freelancer account.",
-        });
-        return;
-      }
-      user = createGuestWorkspaceUser(res);
-    }
-    res.json({ user });
+  // Verified Supabase identity endpoint (never issues guest accounts)
+  app.get("/api/auth/me", requireUser, (req: Request, res: Response) => {
+    const user = req.user!;
+    res.json({
+      user: {
+        id: user.id,
+        email: user.email,
+        displayName: user.displayName,
+        avatarUrl: user.avatarUrl,
+        role: user.role,
+        accountType: user.accountType,
+        authProvider: user.authProvider,
+        onboardingCompleted: user.onboardingCompleted,
+        accountStatus: user.accountStatus,
+        isGuest: false,
+      },
+    });
   });
 
+  // Safe post-OAuth initial role completion strictly for brand-new Google/GitHub client signups
+  app.post(
+    "/api/auth/complete-oauth-role",
+    requireUser,
+    async (req: Request, res: Response) => {
+      const user = req.user!;
+      const intendedRole = req.body?.intendedRole;
+      if (intendedRole !== "client") {
+        res.json({ applied: false, role: user.role });
+        return;
+      }
+      if (
+        user.role !== "freelancer" ||
+        user.onboardingCompleted ||
+        (user.authProvider !== "google" && user.authProvider !== "github")
+      ) {
+        res.json({ applied: false, role: user.role });
+        return;
+      }
+
+      const db = getDb();
+      const hasExistingActivity = Boolean(
+        db.prepare("SELECT 1 FROM projects WHERE owner_id = ? LIMIT 1").get(user.id) ||
+          db.prepare("SELECT 1 FROM marketplace_listings WHERE owner_id = ? LIMIT 1").get(user.id) ||
+          db.prepare("SELECT 1 FROM marketplace_applications WHERE applicant_id = ? LIMIT 1").get(user.id) ||
+          db.prepare("SELECT 1 FROM client_profiles WHERE user_id = ? LIMIT 1").get(user.id)
+      );
+      if (hasExistingActivity) {
+        res.json({ applied: false, role: user.role });
+        return;
+      }
+
+      const admin = getSupabaseAdminClient();
+      const { data: authData, error: authErr } = await admin.auth.admin.getUserById(user.id);
+      if (authErr || !authData?.user?.created_at) {
+        res.json({ applied: false, role: user.role });
+        return;
+      }
+      const ageMs = Date.now() - new Date(authData.user.created_at).getTime();
+      if (!Number.isFinite(ageMs) || ageMs > 5 * 60 * 1000) {
+        res.json({ applied: false, role: user.role });
+        return;
+      }
+
+      const { error: updErr } = await admin
+        .from("profiles")
+        .update({ role: "client" })
+        .eq("id", user.id)
+        .eq("role", "freelancer");
+      if (updErr) {
+        res.status(500).json({ error: "Could not complete client role setup." });
+        return;
+      }
+
+      const now = new Date().toISOString();
+      db.prepare(
+        `INSERT INTO client_profiles (user_id, full_name, created_at, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_id) DO NOTHING`
+      ).run(user.id, user.displayName, now, now);
+      db.prepare(
+        `INSERT INTO marketplace_profiles (user_id, display_name, account_role, updated_at)
+         VALUES (?, ?, 'client', ?)
+         ON CONFLICT(user_id) DO UPDATE SET account_role = 'client'`
+      ).run(user.id, user.displayName, now);
+      await syncMarketplaceToCloud().catch(() => undefined);
+
+      clearVerifiedTokenCacheForUser(user.id);
+      res.json({ applied: true, role: "client" });
+    }
+  );
+
+  // Controlled freelancer account deletion (Storage objects -> local files -> SQLite -> Supabase Auth)
   app.delete(
     "/api/auth/account",
     requireUser,
@@ -178,7 +299,6 @@ export function createApp(rateLimitTest?: { windowMs: number; apiLimit: number }
       const user = req.user!;
       const db = getDb();
 
-      // Collect all private storage objects & local files owned by this user
       const origObjects = db
         .prepare(
           "SELECT storage_path, storage_object_path FROM source_documents WHERE owner_id = ?"
@@ -198,6 +318,18 @@ export function createApp(rateLimitTest?: { windowMs: number; apiLimit: number }
         file_path: string | null;
         storage_object_path: string | null;
       }>;
+      const marketplaceObjects = db
+        .prepare(
+          `SELECT a.stored_name, a.storage_bucket, a.storage_object_path
+           FROM marketplace_attachments a
+           JOIN marketplace_listings l ON l.id = a.listing_id
+           WHERE l.owner_id = ?`
+        )
+        .all(user.id) as Array<{
+        stored_name: string;
+        storage_bucket: string | null;
+        storage_object_path: string | null;
+      }>;
 
       if (isSupabaseConfigured()) {
         const origPaths = origObjects
@@ -208,14 +340,31 @@ export function createApp(rateLimitTest?: { windowMs: number; apiLimit: number }
           .filter((p): p is string => Boolean(p));
         if (origPaths.length > 0) {
           await deletePrivateStorageObjects({
+            useAdmin: true,
             bucket: BUCKET_ORIGINALS,
             paths: origPaths,
           }).catch(() => undefined);
         }
         if (genPaths.length > 0) {
           await deletePrivateStorageObjects({
+            useAdmin: true,
             bucket: BUCKET_GENERATED,
             paths: genPaths,
+          }).catch(() => undefined);
+        }
+        const marketplaceByBucket = new Map<string, string[]>();
+        for (const item of marketplaceObjects) {
+          if (!item.storage_bucket || !item.storage_object_path) continue;
+          marketplaceByBucket.set(item.storage_bucket, [
+            ...(marketplaceByBucket.get(item.storage_bucket) ?? []),
+            item.storage_object_path,
+          ]);
+        }
+        for (const [bucket, paths] of marketplaceByBucket) {
+          await deletePrivateStorageObjects({
+            useAdmin: true,
+            bucket,
+            paths,
           }).catch(() => undefined);
         }
       }
@@ -230,120 +379,153 @@ export function createApp(rateLimitTest?: { windowMs: number; apiLimit: number }
           fs.unlinkSync(g.file_path);
         }
       }
-
-      db.prepare("DELETE FROM users WHERE id = ?").run(user.id);
-      await deleteUserFromCloud(user.id);
-
-      if (user.accessToken && isSupabaseConfigured()) {
-        const admin = getSupabaseAdminClient();
-        const { error } = await admin.auth.admin.deleteUser(user.id);
-        if (error) {
-          res.status(500).json({
-            error: `Local data removed, but Supabase Auth deletion failed: ${error.message}`,
-          });
-          return;
-        }
+      const marketplaceUploadDir = path.resolve(path.dirname(STORAGE_DIR), "marketplace");
+      for (const item of marketplaceObjects) {
+        const filePath = path.join(marketplaceUploadDir, item.stored_name);
+        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
       }
 
-      res.clearCookie("br_session", { path: "/" });
+      db.exec("BEGIN");
+      try {
+        db.prepare("DELETE FROM client_project_activity WHERE actor_id = ?").run(
+          user.id
+        );
+        db.prepare("DELETE FROM client_projects WHERE client_id = ?").run(
+          user.id
+        );
+        db.prepare(
+          "UPDATE client_projects SET freelancer_id = NULL WHERE freelancer_id = ?"
+        ).run(user.id);
+        db.prepare(
+          "DELETE FROM opportunity_invitations WHERE client_id = ? OR freelancer_id = ?"
+        ).run(user.id, user.id);
+        db.prepare(
+          "DELETE FROM client_shortlisted_freelancers WHERE client_id = ? OR freelancer_id = ?"
+        ).run(user.id, user.id);
+        db.prepare("DELETE FROM client_profiles WHERE user_id = ?").run(user.id);
+        db.prepare("DELETE FROM marketplace_messages WHERE sender_id = ?").run(
+          user.id
+        );
+        db.prepare(
+          "DELETE FROM marketplace_applications WHERE applicant_id = ?"
+        ).run(user.id);
+        db.prepare("DELETE FROM marketplace_listings WHERE owner_id = ?").run(
+          user.id
+        );
+        db.prepare("DELETE FROM marketplace_profiles WHERE user_id = ?").run(
+          user.id
+        );
+        db.prepare(
+          "DELETE FROM workspace_project_access WHERE user_id = ? OR granted_by = ?"
+        ).run(user.id, user.id);
+        db.prepare("DELETE FROM workspace_activity WHERE actor_id = ?").run(
+          user.id
+        );
+        db.prepare("DELETE FROM workspace_invitations WHERE invited_by = ?").run(
+          user.id
+        );
+        db.prepare("DELETE FROM workspace_members WHERE user_id = ?").run(
+          user.id
+        );
+        db.prepare("DELETE FROM workspaces WHERE owner_id = ?").run(user.id);
+        db.prepare("DELETE FROM source_documents WHERE owner_id = ?").run(
+          user.id
+        );
+        db.prepare("DELETE FROM projects WHERE owner_id = ?").run(user.id);
+        db.exec("COMMIT");
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+
+      try {
+        await deleteUserFromCloud(user.id);
+      } catch (cloudErr) {
+        const msg =
+          cloudErr instanceof Error
+            ? cloudErr.message
+            : "Cloud domain cleanup failed.";
+        res.status(500).json({
+          error: `Local data removed, but cloud synchronization cleanup failed: ${msg}`,
+        });
+        return;
+      }
+
+      clearVerifiedTokenCacheForUser(user.id);
+
+      const admin = getSupabaseAdminClient();
+      const { error } = await admin.auth.admin.deleteUser(user.id);
+      if (error) {
+        res.status(500).json({
+          error: `Local data removed, but Supabase Auth deletion failed: ${error.message}`,
+        });
+        return;
+      }
+
       res.json({ deleted: true });
     }
   );
 
-  app.post("/api/auth/register", (req: Request, res: Response) => {
-    const { email, password, display_name } = req.body ?? {};
-    if (
-      typeof email !== "string" ||
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
-    ) {
-      res.status(400).json({ error: "Valid email address is required." });
+  async function ensureUserCloudHydrated(
+    req: Request,
+    _res: Response,
+    next: express.NextFunction
+  ) {
+    if (req.params.id === "capabilities") {
+      next();
       return;
     }
-    if (typeof password !== "string" || password.length < 6) {
-      res
-        .status(400)
-        .json({ error: "Password must be at least 6 characters." });
-      return;
-    }
-
-    const db = getDb();
-    const cleanEmail = email.trim().toLowerCase();
-    const existing = db
-      .prepare("SELECT id FROM users WHERE email = ?")
-      .get(cleanEmail);
-    if (existing) {
-      res.status(409).json({ error: "Email is already registered." });
-      return;
-    }
-
-    const userId = `usr_${crypto.randomUUID()}`;
-    const displayName =
-      typeof display_name === "string" && display_name.trim()
-        ? display_name.trim()
-        : cleanEmail.split("@")[0];
-    const now = new Date().toISOString();
-
-    db.prepare(
-      "INSERT INTO users (id, email, display_name, password_hash, is_guest, created_at) VALUES (?, ?, ?, ?, 0, ?)"
-    ).run(userId, cleanEmail, displayName, hashPassword(password), now);
-
-    const token = createSessionForUser(res, userId);
-    res.status(201).json({
-      user: { id: userId, email: cleanEmail, displayName, isGuest: false },
-      token,
-    });
-  });
-
-  app.post("/api/auth/login", (req: Request, res: Response) => {
-    const { email, password } = req.body ?? {};
-    if (typeof email !== "string" || typeof password !== "string") {
-      res.status(400).json({ error: "Email and password are required." });
-      return;
-    }
-
-    const db = getDb();
-    const row = db
-      .prepare(
-        "SELECT id, email, display_name, password_hash, is_guest FROM users WHERE email = ?"
-      )
-      .get(email.trim().toLowerCase()) as
-      | {
-          id: string;
-          email: string;
-          display_name: string;
-          password_hash: string;
-          is_guest: number;
+    try {
+      const userId = req.user?.id;
+      if (userId && isCloudSyncEnabled()) {
+        const projectId =
+          typeof req.params.id === "string" && req.params.id !== "capabilities"
+            ? req.params.id
+            : null;
+        const db = getDb();
+        const missingProject = projectId
+          ? !db.prepare("SELECT 1 FROM projects WHERE id = ?").get(projectId)
+          : false;
+        if (projectId && missingProject) {
+          await Promise.all([
+            hydrateWorkspacesForUser(userId).catch(() => undefined),
+            hydrateSingleProjectFromCloud(projectId, userId).catch(() => undefined),
+          ]);
+        } else if (
+          !projectId &&
+          (!hasLocalProjectsForUser(userId) ||
+            (process.env.VERCEL && !hasCompletedFullUserHydration(userId)))
+        ) {
+          await Promise.all([
+            hydrateWorkspacesForUser(userId).catch(() => undefined),
+            hydrateUserFromCloud(userId).catch(() => undefined),
+          ]);
         }
-      | undefined;
-
-    if (!row || !verifyPassword(password, row.password_hash)) {
-      res.status(401).json({ error: "Invalid email or password." });
-      return;
+      }
+    } catch {
+      // Fall through to route handler
     }
+    next();
+  }
 
-    const token = createSessionForUser(res, row.id);
-    res.json({
-      user: {
-        id: row.id,
-        email: row.email,
-        displayName: row.display_name,
-        isGuest: Boolean(row.is_guest),
-      },
-      token,
-    });
-  });
-
-  app.post("/api/auth/logout", (_req: Request, res: Response) => {
-    res.clearCookie("br_session", { path: "/" });
-    res.json({ ok: true });
-  });
-
-  app.use("/api/projects", projectsRouter);
-  app.use("/api/projects/:id/sources", sourcesRouter);
-  app.use("/api/projects/:id/rag", ragRouter);
-  app.use("/api/projects/:id/analysis", analysisRouter);
-  app.use("/api/projects/:id/brief", briefsRouter);
-  app.use("/api/analysis/history", globalHistoryRouter);
+  app.use("/api/worker", workerRouter);
+  app.use("/api/workspaces", workspacesRouter);
+  app.use("/api/invitations", invitationsRouter);
+  app.use("/api/projects/:id", requireUser, requireFreelancer, ensureUserCloudHydrated);
+  app.use("/api/projects", requireUser, requireFreelancer, projectsRouter);
+  app.use("/api/client", clientRouter);
+  app.use("/api/marketplace", marketplaceRouter);
+  app.use("/api/projects/:id/sources", requireUser, requireFreelancer, sourcesRouter);
+  app.use("/api/projects/:id/rag", requireUser, requireFreelancer, ragRouter);
+  app.use("/api/projects/:id/analysis", requireUser, requireFreelancer, analysisRouter);
+  app.use("/api/projects/:id/brief", requireUser, requireFreelancer, briefsRouter);
+  app.use(
+    "/api/analysis/history",
+    requireUser,
+    requireFreelancer,
+    ensureUserCloudHydrated,
+    globalHistoryRouter
+  );
   app.use("/api", runtimeFontRouter);
   app.use("/api", documentsRouter);
 
@@ -367,15 +549,39 @@ export function createApp(rateLimitTest?: { windowMs: number; apiLimit: number }
 }
 
 const isMain =
-  Boolean(process.argv[1]) &&
-  path.resolve(fileURLToPath(import.meta.url)).toLowerCase() ===
-    path.resolve(process.argv[1]).toLowerCase();
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isMain) {
   const port = Number(process.env.PORT || 4000);
   const host = process.env.HOST || "0.0.0.0";
   const app = createApp();
-  app.listen(port, host, () => {
+  const server = app.listen(port, host, () => {
     console.log(`BriefReady API listening on http://${host}:${port}`);
   });
+
+  let shuttingDown = false;
+  const gracefulShutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[BriefReady] Received ${signal}; starting graceful shutdown...`);
+
+    const forceTimer = setTimeout(() => {
+      console.warn("[BriefReady] Graceful shutdown timed out; forcing exit.");
+      closeDb();
+      process.exit(1);
+    }, 8000);
+    forceTimer.unref();
+
+    server.close(async () => {
+      await closeCloudSyncPool();
+      closeDb();
+      clearTimeout(forceTimer);
+      console.log("[BriefReady] Shutdown complete.");
+      process.exit(0);
+    });
+  };
+
+  process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
+  process.on("SIGINT", () => gracefulShutdown("SIGINT"));
 }

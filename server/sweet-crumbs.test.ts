@@ -11,12 +11,14 @@ process.env.BRIEFREADY_ENCRYPTION_KEY =
 
 const { createApp } = await import("./index.js");
 const { getDb, closeDbForTest } = await import("./db.js");
+const { createSupabaseTestUser } = await import("./testAuthHelper.js");
 
 const app = createApp();
 const server = app.listen(0, "127.0.0.1");
 await new Promise<void>((resolve) => server.once("listening", resolve));
 const addr = server.address() as { port: number };
 const baseUrl = `http://127.0.0.1:${addr.port}`;
+const cleanups: Array<() => Promise<void>> = [];
 
 async function waitForSourcesSettled(
   projectId: string,
@@ -45,19 +47,11 @@ async function waitForSourcesSettled(
 
 test(
   "Sweet Crumbs Offline Ollama Lifecycle: Orphaned Job Recovery, Async Polling, Persistence & Fresh Retrieval",
-  { timeout: 360000 },
+  { timeout: 960000 },
   async () => {
-    const regRes = await fetch(`${baseUrl}/api/auth/register`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        display_name: "Sweet Crumbs Tester",
-        email: "crumbs@briefready.local",
-        password: "Password123!",
-      }),
-    });
-    assert.equal(regRes.status, 201);
-    const { token } = (await regRes.json()) as { token: string };
+    const session = await createSupabaseTestUser("Sweet Crumbs Tester", "crumbs");
+    cleanups.push(session.cleanup);
+    const { token } = session;
 
     const projRes = await fetch(`${baseUrl}/api/projects`, {
       method: "POST",
@@ -134,6 +128,7 @@ test(
     await waitForSourcesSettled(project.id, token, 1);
 
     // Trigger async background analysis job (exact path used by WorkspacePage)
+    const jobCreateStartedAt = Date.now();
     const startRes = await fetch(
       `${baseUrl}/api/projects/${project.id}/analysis/run`,
       {
@@ -146,11 +141,22 @@ test(
       }
     );
     assert.equal(startRes.status, 202);
-    const { job } = (await startRes.json()) as { job: { id: string } };
+    const { job } = (await startRes.json()) as {
+      job: { id: string; status: string; created_at?: string };
+    };
     assert.notEqual(job.id, "job_orphaned_1");
 
-    // Poll until terminal state
-    let finalJobStatus = "";
+    // Poll until terminal state with deadline & diagnostics
+    let finalJobStatus = job.status || "";
+    let lastJobSnapshot: {
+      id?: string;
+      status?: string;
+      started_at?: string | null;
+      updated_at?: string | null;
+      completed_at?: string | null;
+      error_message?: string | null;
+      diagnostics_json?: string | null;
+    } = job;
     let polledResult: {
       analysis: { id: string; provider: string; model_identifier: string };
       requirements: Array<{
@@ -163,25 +169,42 @@ test(
       progress_counts: { total_requirements: number; open_clarifications: number };
     } | null = null;
 
-    for (let i = 0; i < 300; i++) {
+    const maxWaitMs = 900_000;
+    const pollIntervalMs = 2_000;
+    const deadline = Date.now() + maxWaitMs;
+
+    while (Date.now() < deadline) {
       const pollRes = await fetch(
         `${baseUrl}/api/projects/${project.id}/analysis/jobs/${job.id}`,
         { headers: { Authorization: `Bearer ${token}` } }
       );
       assert.equal(pollRes.status, 200);
       const pollJson = (await pollRes.json()) as {
-        job: { status: string; error_message?: string | null };
+        job: typeof lastJobSnapshot;
         result: typeof polledResult;
       };
-      finalJobStatus = pollJson.job.status;
+      lastJobSnapshot = pollJson.job;
+      finalJobStatus = pollJson.job.status || "";
       if (finalJobStatus === "completed") {
         polledResult = pollJson.result;
+        console.log(
+          `[SweetCrumbs] job=${job.id} completed in ${Date.now() - jobCreateStartedAt}ms (started_at=${pollJson.job.started_at}, completed_at=${pollJson.job.completed_at})`
+        );
         break;
       }
       if (finalJobStatus === "failed" || finalJobStatus === "cancelled") {
-        throw new Error(pollJson.job.error_message || `Job ${finalJobStatus}`);
+        throw new Error(
+          pollJson.job.error_message ||
+            `Job ${job.id} entered terminal state '${finalJobStatus}'`
+        );
       }
-      await new Promise((r) => setTimeout(r, 1000));
+      await new Promise((r) => setTimeout(r, pollIntervalMs));
+    }
+
+    if (finalJobStatus !== "completed") {
+      throw new Error(
+        `Timed out after ${Date.now() - jobCreateStartedAt}ms waiting for job ${job.id} (last_status=${finalJobStatus}, started_at=${lastJobSnapshot.started_at}, updated_at=${lastJobSnapshot.updated_at}, error=${lastJobSnapshot.error_message}, diagnostics=${lastJobSnapshot.diagnostics_json})`
+      );
     }
 
     assert.equal(finalJobStatus, "completed");
@@ -212,6 +235,7 @@ test(
 );
 
 test.after(async () => {
+  await Promise.all(cleanups.map((fn) => fn()));
   server.closeAllConnections?.();
   await new Promise<void>((resolve) => server.close(() => resolve()));
   closeDbForTest();

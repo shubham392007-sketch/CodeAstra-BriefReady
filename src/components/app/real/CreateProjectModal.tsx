@@ -1,7 +1,11 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Cpu, Globe, X } from "lucide-react";
-import { createProject } from "@/lib/api";
-import type { ProcessingMode, RealProject } from "@/data/appTypes";
+import { createProject, getProcessingCapabilitiesApi } from "@/lib/api";
+import type {
+  ProcessingCapabilities,
+  ProcessingMode,
+  RealProject,
+} from "@/data/appTypes";
 import { cn } from "@/lib/utils";
 
 interface CreateProjectModalProps {
@@ -23,8 +27,33 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
     useState<ProcessingMode>("online");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [capabilities, setCapabilities] =
+    useState<ProcessingCapabilities | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    void getProcessingCapabilitiesApi()
+      .then((caps) => {
+        if (!active) return;
+        setCapabilities(caps);
+        if (caps.cloud_deployment && !caps.offline.available) {
+          setProcessingMode("online");
+        }
+      })
+      .catch(() => {
+        // Capability probe failure leaves defaults selectable
+      });
+    return () => {
+      active = false;
+    };
+  }, [open]);
 
   if (!open) return null;
+
+  const cloudOfflineUnavailable = Boolean(
+    capabilities?.cloud_deployment && !capabilities.offline.available
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -193,6 +222,9 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
                 <p className="mt-1 font-ui text-[11px] text-ink/80">
                   Use BriefReady&apos;s cloud AI processing powered by Sarvam AI. Suitable for understanding client messages, documents and screenshots.
                 </p>
+                <p className="mt-1.5 font-mono text-[10px] font-semibold text-ink/70">
+                  Retrieval: Keyword-only evidence matching (no cloud vector embeddings).
+                </p>
               </button>
 
               <button
@@ -211,14 +243,24 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
                     <span>Offline Processing</span>
                   </div>
                   <span className="rounded border border-ink bg-white px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase">
-                    Local
+                    {capabilities?.worker?.state === "online"
+                      ? "Central Server Online"
+                      : capabilities?.worker?.state === "busy"
+                        ? `Central Server Busy (${capabilities.worker.running_jobs} active)`
+                        : capabilities?.worker?.state === "offline"
+                          ? "Central Server Offline (Queues)"
+                          : cloudOfflineUnavailable
+                            ? "Central Server Unavailable"
+                            : "Local"}
                   </span>
                 </div>
                 <p className="mt-1 font-mono text-[10px] font-bold uppercase text-ink/70">
-                  Powered by Local AI — Ollama
+                  Powered by Central Local AI Server — Ollama (qwen3:8b · OCR · ChromaDB)
                 </p>
                 <p className="mt-1 font-ui text-[11px] text-ink/80">
-                  Process project information locally using BriefReady&apos;s local AI engine. Your configured local models handle document understanding and requirement analysis.
+                  {capabilities?.worker?.detail ||
+                    capabilities?.offline.detail ||
+                    "Runs on BriefReady's central local AI processing server, not on your own device. Jobs queue automatically if the central server is temporarily offline."}
                 </p>
               </button>
             </div>
