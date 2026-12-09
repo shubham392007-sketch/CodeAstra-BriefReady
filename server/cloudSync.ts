@@ -137,14 +137,16 @@ function buildPoolerConfig(): pg.PoolConfig | null {
       host:
         process.env.SUPABASE_DB_POOLER_HOST ||
         "aws-1-ap-northeast-2.pooler.supabase.com",
-      port: Number(process.env.SUPABASE_DB_POOLER_PORT || 5432),
+      port: Number(
+        process.env.SUPABASE_DB_POOLER_PORT || (process.env.VERCEL ? 6543 : 5432)
+      ),
       database: parsed.pathname.replace(/^\//, "") || "postgres",
       user: `postgres.${ref}`,
       password: decodeURIComponent(parsed.password),
       ssl: buildPgSslConfig(),
-      max: 10,
-      idleTimeoutMillis: 30_000,
-      connectionTimeoutMillis: 15_000,
+      max: process.env.VERCEL ? 4 : 5,
+      idleTimeoutMillis: process.env.VERCEL ? 10_000 : 30_000,
+      connectionTimeoutMillis: 10_000,
     };
   } catch {
     return null;
@@ -212,6 +214,14 @@ async function connectWithFallback(): Promise<pg.PoolClient> {
 
 function getPool(): pg.Pool {
   if (!pool) {
+    if (process.env.VERCEL) {
+      const poolerCfg = buildPoolerConfig();
+      if (poolerCfg) {
+        usingPooler = true;
+        pool = attachPoolErrorHandler(new pg.Pool(poolerCfg));
+        return pool;
+      }
+    }
     pool = attachPoolErrorHandler(
       new pg.Pool({
         connectionString: process.env.DATABASE_URL,
@@ -239,6 +249,14 @@ export async function ensureCloudSchema(): Promise<void> {
     schemaReadyPromise = (async () => {
       const client = await connectWithFallback();
       try {
+        const probe = await client
+          .query<{ ready: string | null }>(
+            "SELECT to_regclass('public.analysis_jobs')::text AS ready"
+          )
+          .catch(() => null);
+        if (probe?.rows[0]?.ready) {
+          return;
+        }
         await client.query(`
           CREATE TABLE IF NOT EXISTS workspaces (
             id TEXT PRIMARY KEY,
@@ -1502,12 +1520,15 @@ export async function hydrateSingleProjectFromCloud(
         if (pgProjects.length === 0) return;
 
         const tableData = new Map<string, Array<Record<string, unknown>>>();
-        for (const spec of TABLE_SPECS) {
-          if (spec.table === "projects") {
-            tableData.set(spec.table, pgProjects);
-          } else {
+        const activePool = getPool();
+        await Promise.all(
+          TABLE_SPECS.map(async (spec) => {
+            if (spec.table === "projects") {
+              tableData.set(spec.table, pgProjects);
+              return;
+            }
             try {
-              const res = await client.query<Record<string, unknown>>(
+              const res = await activePool.query<Record<string, unknown>>(
                 `SELECT * FROM ${spec.table} WHERE project_id = $1`,
                 [projectId]
               );
@@ -1519,8 +1540,8 @@ export async function hydrateSingleProjectFromCloud(
                 throw tableErr;
               }
             }
-          }
-        }
+          })
+        );
 
         db.exec("BEGIN");
         try {

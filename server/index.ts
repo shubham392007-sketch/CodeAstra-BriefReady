@@ -430,6 +430,10 @@ export function createApp() {
     _res: Response,
     next: express.NextFunction
   ) {
+    if (req.params.id === "capabilities") {
+      next();
+      return;
+    }
     try {
       const userId = req.user?.id;
       if (userId && isCloudSyncEnabled()) {

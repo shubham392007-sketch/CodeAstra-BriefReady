@@ -84,6 +84,7 @@ export async function testSarvamConnection(
 
 export function isCloudDeployment(): boolean {
   return (
+    Boolean(process.env.VERCEL) ||
     process.env.RENDER === "true" ||
     process.env.BRIEFREADY_CLOUD_DEPLOYMENT === "true"
   );
