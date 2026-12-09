@@ -4,6 +4,8 @@ import path from "node:path";
 import { getDb } from "../db.js";
 import {
   BUCKET_GENERATED,
+  deletePrivateStorageObjects,
+  downloadPrivateStorageObject,
   isSupabaseConfigured,
   uploadPrivateStorageObject,
 } from "../supabase.js";
@@ -138,11 +140,12 @@ export function saveFileAsset(input: {
     now
   );
 
-  // Best-effort private Supabase mirror when configured
+  // Best-effort deduplicated private Supabase storage when configured
   if (isSupabaseConfigured()) {
+    const dedupKey = `assets/sha256/${sha256}${ext}`;
     void uploadPrivateStorageObject(
       BUCKET_GENERATED,
-      `assets/${storageKey}`,
+      dedupKey,
       input.buffer,
       input.contentType
     ).catch(() => {});
@@ -185,6 +188,80 @@ export function readFileAssetBuffer(assetId: string): {
     meta,
     buffer: fs.readFileSync(fullPath),
   };
+}
+
+export async function readFileAssetBufferAsync(assetId: string): Promise<{
+  meta: StoredFileAsset;
+  buffer: Buffer;
+}> {
+  const meta = getFileAssetMeta(assetId);
+  if (!meta) {
+    throw new Error("File asset not found.");
+  }
+  const fullPath = resolveAssetPath(meta.storage_key);
+  if (fs.existsSync(fullPath)) {
+    return { meta, buffer: fs.readFileSync(fullPath) };
+  }
+  if (isSupabaseConfigured()) {
+    const ext = path.extname(meta.original_filename || meta.storage_key) || "";
+    const candidates = [`assets/sha256/${meta.sha256}${ext}`, `assets/${meta.storage_key}`];
+    for (const remoteKey of candidates) {
+      try {
+        const buf = await downloadPrivateStorageObject(BUCKET_GENERATED, remoteKey);
+        if (buf && buf.length > 0) {
+          fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+          fs.writeFileSync(fullPath, buf);
+          return { meta, buffer: buf };
+        }
+      } catch {
+        // try next candidate
+      }
+    }
+  }
+  throw new Error("File asset bytes are missing from storage.");
+}
+
+export async function deleteUnreferencedFileAssets(assetIds: string[]): Promise<number> {
+  const uniqueIds = [...new Set(assetIds.filter(Boolean))];
+  if (uniqueIds.length === 0) return 0;
+  const db = getDb();
+  let deletedCount = 0;
+  const remoteKeysToRemove: string[] = [];
+
+  for (const id of uniqueIds) {
+    const row = db.prepare("SELECT * FROM file_assets WHERE id = ?").get(id) as StoredFileAsset | undefined;
+    if (!row) continue;
+
+    // Check if any document, draft, version, export, or template version still references this asset
+    const stillUsed = db.prepare(`
+      SELECT 1 FROM documents WHERE original_file_asset_id = ?
+      UNION ALL SELECT 1 FROM document_drafts WHERE draft_pdf_asset_id = ?
+      UNION ALL SELECT 1 FROM document_versions WHERE pdf_asset_id = ?
+      UNION ALL SELECT 1 FROM document_exports WHERE file_asset_id = ?
+      UNION ALL SELECT 1 FROM template_versions WHERE original_file_asset_id = ?
+      LIMIT 1
+    `).get(id, id, id, id, id);
+    if (stillUsed) continue;
+
+    db.prepare("DELETE FROM file_assets WHERE id = ?").run(id);
+    deletedCount++;
+
+    const localPath = resolveAssetPath(row.storage_key);
+    if (fs.existsSync(localPath)) {
+      try { fs.unlinkSync(localPath); } catch { /* ignore */ }
+    }
+
+    const otherSameSha = db.prepare("SELECT 1 FROM file_assets WHERE sha256 = ? LIMIT 1").get(row.sha256);
+    if (!otherSameSha) {
+      const ext = path.extname(row.original_filename || row.storage_key) || "";
+      remoteKeysToRemove.push(`assets/sha256/${row.sha256}${ext}`, `assets/${row.storage_key}`);
+    }
+  }
+
+  if (remoteKeysToRemove.length > 0 && isSupabaseConfigured()) {
+    await deletePrivateStorageObjects(BUCKET_GENERATED, remoteKeysToRemove).catch(() => {});
+  }
+  return deletedCount;
 }
 
 export function toPublicAssetInfo(asset: StoredFileAsset) {

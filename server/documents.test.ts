@@ -21,6 +21,7 @@ import {
   decodeUploadedFilename,
 } from "./documents/storage.js";
 import { resetTemplateSeedFlagForTest } from "./documents/templatesRegistry.js";
+import { createSupabaseTestUser } from "./testAuthHelper.js";
 
 test("BriefReady Complete Document Ecosystem: Templates, Imports, Generation, Revisions, PDF, Exports, Versions & Auth Isolation", async () => {
   const tmpDb = path.join(
@@ -39,26 +40,23 @@ test("BriefReady Complete Document Ecosystem: Templates, Imports, Generation, Re
 
   let cookieA = "";
   let cookieB = "";
+  const cleanups: Array<() => Promise<void>> = [];
 
   async function req(
     urlPath: string,
     init: RequestInit = {},
-    cookie = cookieA
+    token = cookieA
   ): Promise<{ status: number; headers: Headers; body: unknown; raw: Buffer }> {
     const res = await fetch(`${baseUrl}${urlPath}`, {
       ...init,
       headers: {
-        ...(cookie ? { cookie } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...(init.body instanceof FormData || init.body instanceof Buffer
           ? {}
           : { "Content-Type": "application/json" }),
         ...(init.headers ?? {}),
       },
     });
-    const setCookie = res.headers.get("set-cookie");
-    if (setCookie && cookie === cookieA && !cookieA) {
-      cookieA = setCookie.split(";")[0];
-    }
     const raw = Buffer.from(await res.arrayBuffer());
     const ct = res.headers.get("content-type") || "";
     let body: unknown = null;
@@ -69,38 +67,12 @@ test("BriefReady Complete Document Ecosystem: Templates, Imports, Generation, Re
   }
 
   try {
-    // 1. Register User A and User B for strict authorization isolation
-    const regA = await req(
-      "/api/auth/register",
-      {
-        method: "POST",
-        body: JSON.stringify({
-          email: "freelancer-a@example.com",
-          password: "password123",
-          display_name: "Freelancer A",
-        }),
-      },
-      ""
-    );
-    assert.equal(regA.status, 201);
-    cookieA = (regA.headers.get("set-cookie") || "").split(";")[0];
-    assert.ok(cookieA);
-
-    const regB = await req(
-      "/api/auth/register",
-      {
-        method: "POST",
-        body: JSON.stringify({
-          email: "freelancer-b@example.com",
-          password: "password123",
-          display_name: "Freelancer B",
-        }),
-      },
-      ""
-    );
-    assert.equal(regB.status, 201);
-    cookieB = (regB.headers.get("set-cookie") || "").split(";")[0];
-    assert.ok(cookieB);
+    // 1. Create Supabase User A and User B for strict authorization isolation
+    const sessionA = await createSupabaseTestUser("Freelancer A", "doc-test-a");
+    const sessionB = await createSupabaseTestUser("Freelancer B", "doc-test-b");
+    cleanups.push(sessionA.cleanup, sessionB.cleanup);
+    cookieA = sessionA.token;
+    cookieB = sessionB.token;
 
     // 2. Verify 24 Standard Templates & 6 Themes
     const tplRes = await req("/api/templates");
@@ -254,9 +226,7 @@ test("BriefReady Complete Document Ecosystem: Templates, Imports, Generation, Re
 
     // Seed verified analysis, requirements, and evidence directly in DB
     const db = getDb();
-    const userA = db
-      .prepare("SELECT id, display_name FROM users WHERE email = ?")
-      .get("freelancer-a@example.com") as { id: string; display_name: string };
+    const userA = { id: sessionA.user.id, display_name: sessionA.user.displayName };
     const now = new Date().toISOString();
     db.prepare(
       "INSERT INTO source_documents (id, project_id, owner_id, source_label, source_type, mime_type, raw_text, processing_mode_used, uploaded_at, updated_at) VALUES (?, ?, ?, ?, 'message', 'text/plain', ?, 'offline', ?, ?)"
@@ -749,6 +719,7 @@ test("BriefReady Complete Document Ecosystem: Templates, Imports, Generation, Re
     const unauthExp = await req(`/api/exports/${pdfExpId}/download`, {}, cookieB);
     assert.equal(unauthExp.status, 403);
   } finally {
+    await Promise.all(cleanups.map((fn) => fn().catch(() => {})));
     server.close();
     closeDbForTest();
     try {

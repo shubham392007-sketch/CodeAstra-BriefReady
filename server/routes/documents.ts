@@ -6,6 +6,7 @@ import { requireUser } from "../auth.js";
 import {
   compareDocumentVersions,
   createDocumentVersionFromDraft,
+  deleteDocumentForOwner,
   getAuthorizedDocument,
   getDocumentVersion,
   importPdfIntoProject,
@@ -17,6 +18,9 @@ import {
   savePdfBytesVersion,
   updateDocumentMetadata,
 } from "../documents/documentService.js";
+import { syncDocumentEcosystemToCloud } from "../cloudSync.js";
+import { getDb } from "../db.js";
+import { readFileAssetBufferAsync } from "../documents/storage.js";
 import {
   exportDocumentVersion,
   getAuthorizedExportDownload,
@@ -119,6 +123,20 @@ const upload = multer({
 
 export const documentsRouter = Router();
 documentsRouter.use(requireUser);
+documentsRouter.use((req: Request, res: Response, next) => {
+  if (req.method !== "GET" && req.method !== "HEAD" && !req.path.endsWith("/delete")) {
+    res.on("finish", () => {
+      if (res.statusCode >= 200 && res.statusCode < 400 && req.user?.id) {
+        const pid =
+          (typeof req.params?.projectId === "string" && req.params.projectId) ||
+          (typeof req.body?.projectId === "string" && req.body.projectId) ||
+          null;
+        void syncDocumentEcosystemToCloud(pid, req.user.id);
+      }
+    });
+  }
+  next();
+});
 
 function actorName(req: Request): string {
   return req.user!.display_name || req.user!.email;
@@ -130,8 +148,8 @@ documentsRouter.get("/themes", (_req: Request, res: Response) => {
 });
 
 // ---------- Authorized File Asset Download (for EmbedPDF / Template PDF Designer) ----------
-documentsRouter.get("/assets/:assetId", (req: Request, res: Response) => {
-  const meta = getFileAssetMeta(req.params.assetId);
+documentsRouter.get("/assets/:assetId", async (req: Request, res: Response) => {
+  const meta = getFileAssetMeta(String(req.params.assetId));
   if (!meta) {
     res.status(404).json({ error: "Asset not found." });
     return;
@@ -140,7 +158,7 @@ documentsRouter.get("/assets/:assetId", (req: Request, res: Response) => {
     res.status(403).json({ error: "Access denied." });
     return;
   }
-  const { buffer } = readFileAssetBuffer(meta.id);
+  const { buffer } = await readFileAssetBufferAsync(meta.id);
   res.setHeader("Content-Type", meta.content_type);
   res.setHeader("Cache-Control", "private, no-store");
   res.setHeader("X-Content-Type-Options", "nosniff");
@@ -2090,3 +2108,81 @@ documentsRouter.get(
     res.send(found.buffer);
   }
 );
+
+// ---------- Document Deletion ----------
+documentsRouter.delete("/documents/:id", async (req: Request, res: Response) => {
+  try {
+    const result = await deleteDocumentForOwner(String(req.params.id), req.user!.id);
+    if (result.status === "not_found") {
+      res.status(404).json({ error: "Document not found." });
+      return;
+    }
+    if (result.status === "forbidden") {
+      res.status(403).json({ error: "Access denied." });
+      return;
+    }
+    res.json({ ok: true, deletedAssets: result.deletedAssets });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to delete document." });
+  }
+});
+
+// ---------- User Editor Preferences ----------
+documentsRouter.get("/editor-preferences", (req: Request, res: Response) => {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT * FROM user_editor_preferences WHERE user_id = ?")
+    .get(req.user!.id) as {
+    favourites_json: string;
+    recent_assets_json: string;
+    font_preferences_json: string;
+    editor_preferences_json: string;
+    updated_at: string;
+  } | undefined;
+  res.json({
+    favourites: row ? JSON.parse(row.favourites_json) : [],
+    recentAssets: row ? JSON.parse(row.recent_assets_json) : [],
+    fontPreferences: row ? JSON.parse(row.font_preferences_json) : {},
+    editorPreferences: row ? JSON.parse(row.editor_preferences_json) : {},
+    updatedAt: row?.updated_at ?? null,
+  });
+});
+
+documentsRouter.put("/editor-preferences", (req: Request, res: Response) => {
+  const db = getDb();
+  const now = new Date().toISOString();
+  const existing = db
+    .prepare("SELECT * FROM user_editor_preferences WHERE user_id = ?")
+    .get(req.user!.id) as Record<string, string> | undefined;
+  const fav = req.body?.favourites !== undefined ? JSON.stringify(req.body.favourites) : (existing?.favourites_json ?? "[]");
+  const rec = req.body?.recentAssets !== undefined ? JSON.stringify(req.body.recentAssets) : (existing?.recent_assets_json ?? "[]");
+  const fnt = req.body?.fontPreferences !== undefined ? JSON.stringify(req.body.fontPreferences) : (existing?.font_preferences_json ?? "{}");
+  const edp = req.body?.editorPreferences !== undefined ? JSON.stringify(req.body.editorPreferences) : (existing?.editor_preferences_json ?? "{}");
+
+  db.prepare(
+    `INSERT INTO user_editor_preferences (user_id, favourites_json, recent_assets_json, font_preferences_json, editor_preferences_json, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET
+       favourites_json = excluded.favourites_json,
+       recent_assets_json = excluded.recent_assets_json,
+       font_preferences_json = excluded.font_preferences_json,
+       editor_preferences_json = excluded.editor_preferences_json,
+       updated_at = excluded.updated_at`
+  ).run(req.user!.id, fav, rec, fnt, edp, now);
+
+  void syncDocumentEcosystemToCloud(null, req.user!.id);
+  res.json({ ok: true, updatedAt: now });
+});
+
+// ---------- Storage Usage Monitoring ----------
+documentsRouter.get("/storage/usage", (req: Request, res: Response) => {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT COUNT(*) AS count, COALESCE(SUM(byte_size), 0) AS bytes FROM file_assets WHERE owner_id = ?")
+    .get(req.user!.id) as { count?: number; bytes?: number } | undefined;
+  res.json({
+    userAssetCount: Number(row?.count ?? 0),
+    userAssetBytes: Number(row?.bytes ?? 0),
+    freeTierLimits: { databaseMb: 500, storageMb: 1024 },
+  });
+});

@@ -14,6 +14,7 @@ import {
   Redo2,
   Save,
   Sparkles,
+  Trash2,
   Undo2,
   X,
 } from "lucide-react";
@@ -28,6 +29,7 @@ import type { RealProject } from "@/data/appTypes";
 import { getLatestAnalysis, getProject } from "@/lib/api";
 import {
   acceptDocumentJobApi,
+  deleteDocumentApi,
   exportDocumentApi,
   getDocumentApi,
   getDocumentExportDownloadUrl,
@@ -534,6 +536,21 @@ export const DocumentStudioPage: React.FC = () => {
                         <FileSpreadsheet size={12} /> PDF Copy
                       </button>
                     )}
+                    <button
+                      type="button"
+                      data-testid={`delete-doc-${doc.id}`}
+                      onClick={() => {
+                        if (!window.confirm(`Delete "${doc.title}"? This removes its draft, versions, and unreferenced private assets.`)) return;
+                        void deleteDocumentApi(doc.id)
+                          .then(() => {
+                            setDocuments((prev) => prev.filter((item) => item.id !== doc.id));
+                          })
+                          .catch((err) => setError(err instanceof Error ? err.message : "Failed to delete document."));
+                      }}
+                      className="br-btn br-btn-ghost px-2.5 py-1.5 text-[11px] text-kesari"
+                    >
+                      <Trash2 size={12} /> Delete
+                    </button>
                   </div>
                 </article>
               ))}

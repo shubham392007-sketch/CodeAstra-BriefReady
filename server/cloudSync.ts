@@ -1352,6 +1352,7 @@ export async function syncProjectToCloud(projectId: string): Promise<void> {
 
           await upsertPgRows(client, spec.table, spec.columns, rows);
         }
+        await syncDocumentEcosystemForProjectWithClient(client, projectId, String(project.owner_id));
 
         await client.query("COMMIT");
       } catch (err) {
@@ -1503,7 +1504,10 @@ export async function hydrateUserFromCloud(
         );
         const pgProjects = projRes.rows;
         if (pgProjects.length === 0) {
-          hydratedUsers.set(userId, Date.now());
+          // Hydrate document ecosystem for these projects + owner preferences/presets
+        await hydrateDocumentEcosystemForUserWithClient(client, userId, projectIds);
+
+        hydratedUsers.set(userId, Date.now());
           return;
         }
 
@@ -1544,6 +1548,9 @@ export async function hydrateUserFromCloud(
           db.exec("ROLLBACK");
           throw err;
         }
+
+        // Hydrate document ecosystem for these projects + owner preferences/presets
+        await hydrateDocumentEcosystemForUserWithClient(client, userId, projectIds);
 
         hydratedUsers.set(userId, Date.now());
       } finally {
@@ -2190,5 +2197,161 @@ export async function hydratePendingWorkerJobsFromCloud(): Promise<void> {
       "[BriefReady:CloudSync] hydratePendingWorkerJobsFromCloud failed:",
       err instanceof Error ? err.message : err
     );
+  }
+}
+
+const DOC_ECOSYSTEM_COLS = {
+  file_assets: ["id", "owner_id", "project_id", "storage_key", "content_type", "original_filename", "byte_size", "sha256", "created_at"],
+  documents: ["id", "project_id", "owner_id", "title", "document_type", "editor_type", "template_version_id", "origin_document_id", "origin_version_id", "original_file_asset_id", "current_version_id", "status", "created_by", "created_at", "updated_at"],
+  document_drafts: ["document_id", "base_version_id", "revision_counter", "native_json", "draft_pdf_asset_id", "theme_configuration_json", "page_configuration_json", "evidence_mappings_json", "updated_by", "updated_at"],
+  document_versions: ["id", "document_id", "version_number", "parent_version_id", "restored_from_version_id", "change_type", "change_summary", "revision_instruction", "native_json", "pdf_asset_id", "template_version_id", "theme_snapshot_json", "page_configuration_snapshot_json", "evidence_snapshot_json", "referenced_asset_ids_json", "schema_version", "content_hash", "created_by", "created_at", "version_name", "version_description", "source_draft_revision", "document_title_snapshot", "page_count_snapshot"],
+  document_generation_jobs: ["id", "idempotency_key", "project_id", "owner_id", "document_id", "operation", "selected_template_version_id", "base_version_id", "base_draft_revision", "provider", "model", "status", "current_stage", "candidate_result_json", "diff_summary_json", "sanitized_error", "created_at", "completed_at"],
+  document_exports: ["id", "document_id", "document_version_id", "owner_id", "format", "export_settings_json", "settings_hash", "file_asset_id", "renderer_version", "created_by", "created_at"],
+  visual_design_presets: ["id", "owner_id", "design_id", "name", "customization_json", "created_at", "updated_at"],
+  custom_visual_templates: ["id", "owner_id", "name", "description", "schema_version", "base_design_id", "base_design_version", "template_json", "created_at", "updated_at"],
+  user_editor_preferences: ["user_id", "favourites_json", "recent_assets_json", "font_preferences_json", "editor_preferences_json", "updated_at"],
+};
+
+async function syncDocumentEcosystemForProjectWithClient(
+  client: pg.PoolClient,
+  projectId: string,
+  ownerId: string
+): Promise<void> {
+  const db = getDb();
+  const fileAssets = db.prepare("SELECT * FROM file_assets WHERE project_id = ?").all(projectId) as Array<Record<string, unknown>>;
+  const docs = db.prepare("SELECT * FROM documents WHERE project_id = ?").all(projectId) as Array<Record<string, unknown>>;
+  const docIds = docs.map((d) => String(d.id));
+
+  await upsertPgRows(client, "file_assets", DOC_ECOSYSTEM_COLS.file_assets, fileAssets);
+  const tpls = db.prepare("SELECT * FROM templates").all() as Array<Record<string, unknown>>;
+  const tplVers = db.prepare("SELECT * FROM template_versions").all() as Array<Record<string, unknown>>;
+  await upsertPgRows(client, "templates", ["id", "owner_id", "name", "description", "category", "kind", "representation", "current_version_id", "archived", "import_warnings_json", "created_at", "updated_at"], tpls);
+  await upsertPgRows(client, "template_versions", ["id", "template_id", "version_number", "semantic_sections_json", "native_template_json", "field_definitions_json", "theme_configuration_json", "page_configuration_json", "original_file_asset_id", "fixed_pdf_field_mappings_json", "schema_version", "created_by", "created_at"], tplVers);
+  await upsertPgRows(client, "documents", DOC_ECOSYSTEM_COLS.documents, docs);
+
+  if (docIds.length > 0) {
+    const ph = docIds.map(() => "?").join(",");
+    const drafts = db.prepare(`SELECT * FROM document_drafts WHERE document_id IN (${ph})`).all(...docIds) as Array<Record<string, unknown>>;
+    const versions = db.prepare(`SELECT * FROM document_versions WHERE document_id IN (${ph})`).all(...docIds) as Array<Record<string, unknown>>;
+    const jobs = db.prepare("SELECT * FROM document_generation_jobs WHERE project_id = ?").all(projectId) as Array<Record<string, unknown>>;
+    const exportsRows = db.prepare(`SELECT * FROM document_exports WHERE document_id IN (${ph})`).all(...docIds) as Array<Record<string, unknown>>;
+
+    await upsertPgRows(client, "document_drafts", DOC_ECOSYSTEM_COLS.document_drafts, drafts, "document_id");
+    await upsertPgRows(client, "document_versions", DOC_ECOSYSTEM_COLS.document_versions, versions);
+    await upsertPgRows(client, "document_generation_jobs", DOC_ECOSYSTEM_COLS.document_generation_jobs, jobs);
+    await upsertPgRows(client, "document_exports", DOC_ECOSYSTEM_COLS.document_exports, exportsRows);
+  }
+
+  const presets = db.prepare("SELECT * FROM visual_design_presets WHERE owner_id = ?").all(ownerId) as Array<Record<string, unknown>>;
+  const customTpls = db.prepare("SELECT * FROM custom_visual_templates WHERE owner_id = ?").all(ownerId) as Array<Record<string, unknown>>;
+  const prefs = db.prepare("SELECT * FROM user_editor_preferences WHERE user_id = ?").all(ownerId) as Array<Record<string, unknown>>;
+  await upsertPgRows(client, "visual_design_presets", DOC_ECOSYSTEM_COLS.visual_design_presets, presets);
+  await upsertPgRows(client, "custom_visual_templates", DOC_ECOSYSTEM_COLS.custom_visual_templates, customTpls);
+  await upsertPgRows(client, "user_editor_preferences", DOC_ECOSYSTEM_COLS.user_editor_preferences, prefs, "user_id");
+}
+
+async function hydrateDocumentEcosystemForUserWithClient(
+  client: pg.PoolClient,
+  userId: string,
+  projectIds: string[]
+): Promise<void> {
+  const activePool = getPool();
+  const [assetsRes, docsRes, presetsRes, customRes, prefsRes] = await Promise.all([
+    activePool.query<Record<string, unknown>>(
+      "SELECT * FROM public.file_assets WHERE owner_id = $1 OR project_id = ANY($2::text[])",
+      [userId, projectIds]
+    ),
+    activePool.query<Record<string, unknown>>(
+      "SELECT * FROM public.documents WHERE owner_id = $1 OR project_id = ANY($2::text[])",
+      [userId, projectIds]
+    ),
+    activePool.query<Record<string, unknown>>(
+      "SELECT * FROM public.visual_design_presets WHERE owner_id = $1",
+      [userId]
+    ),
+    activePool.query<Record<string, unknown>>(
+      "SELECT * FROM public.custom_visual_templates WHERE owner_id = $1",
+      [userId]
+    ),
+    activePool.query<Record<string, unknown>>(
+      "SELECT * FROM public.user_editor_preferences WHERE user_id = $1",
+      [userId]
+    ),
+  ]);
+
+  const docIds = docsRes.rows.map((d) => String(d.id));
+  const [draftsRes, versionsRes, jobsRes, exportsRes] = docIds.length
+    ? await Promise.all([
+        activePool.query<Record<string, unknown>>("SELECT * FROM public.document_drafts WHERE document_id = ANY($1::text[])", [docIds]),
+        activePool.query<Record<string, unknown>>("SELECT * FROM public.document_versions WHERE document_id = ANY($1::text[])", [docIds]),
+        activePool.query<Record<string, unknown>>("SELECT * FROM public.document_generation_jobs WHERE project_id = ANY($1::text[])", [projectIds]),
+        activePool.query<Record<string, unknown>>("SELECT * FROM public.document_exports WHERE document_id = ANY($1::text[])", [docIds]),
+      ])
+    : [{ rows: [] }, { rows: [] }, { rows: [] }, { rows: [] }];
+
+  const db = getDb();
+  db.exec("BEGIN");
+  try {
+    upsertSqliteRows("file_assets", DOC_ECOSYSTEM_COLS.file_assets, assetsRes.rows);
+    upsertSqliteRows("documents", DOC_ECOSYSTEM_COLS.documents, docsRes.rows);
+    upsertSqliteRows("document_drafts", DOC_ECOSYSTEM_COLS.document_drafts, draftsRes.rows, "document_id");
+    upsertSqliteRows("document_versions", DOC_ECOSYSTEM_COLS.document_versions, versionsRes.rows);
+    upsertSqliteRows("document_generation_jobs", DOC_ECOSYSTEM_COLS.document_generation_jobs, jobsRes.rows);
+    upsertSqliteRows("document_exports", DOC_ECOSYSTEM_COLS.document_exports, exportsRes.rows);
+    upsertSqliteRows("visual_design_presets", DOC_ECOSYSTEM_COLS.visual_design_presets, presetsRes.rows);
+    upsertSqliteRows("custom_visual_templates", DOC_ECOSYSTEM_COLS.custom_visual_templates, customRes.rows);
+    upsertSqliteRows("user_editor_preferences", DOC_ECOSYSTEM_COLS.user_editor_preferences, prefsRes.rows, "user_id");
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+}
+
+export async function syncDocumentEcosystemToCloud(projectId: string | null, ownerId: string): Promise<void> {
+  if (!isCloudSyncEnabled()) return;
+  try {
+    await ensureCloudSchema();
+    const client = await connectWithFallback();
+    try {
+      await client.query("BEGIN");
+      if (projectId) {
+        await syncDocumentEcosystemForProjectWithClient(client, projectId, ownerId);
+      } else {
+        const db = getDb();
+        const presets = db.prepare("SELECT * FROM visual_design_presets WHERE owner_id = ?").all(ownerId) as Array<Record<string, unknown>>;
+        const customTpls = db.prepare("SELECT * FROM custom_visual_templates WHERE owner_id = ?").all(ownerId) as Array<Record<string, unknown>>;
+        const prefs = db.prepare("SELECT * FROM user_editor_preferences WHERE user_id = ?").all(ownerId) as Array<Record<string, unknown>>;
+        await upsertPgRows(client, "visual_design_presets", DOC_ECOSYSTEM_COLS.visual_design_presets, presets);
+        await upsertPgRows(client, "custom_visual_templates", DOC_ECOSYSTEM_COLS.custom_visual_templates, customTpls);
+        await upsertPgRows(client, "user_editor_preferences", DOC_ECOSYSTEM_COLS.user_editor_preferences, prefs, "user_id");
+      }
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    console.warn("[BriefReady:CloudSync] syncDocumentEcosystemToCloud failed:", err instanceof Error ? err.message : err);
+  }
+}
+
+export async function deleteDocumentFromCloud(documentId: string, deletedAssetIds: string[] = []): Promise<void> {
+  if (!isCloudSyncEnabled()) return;
+  try {
+    await ensureCloudSchema();
+    const client = await connectWithFallback();
+    try {
+      await client.query("DELETE FROM public.documents WHERE id = $1", [documentId]);
+      if (deletedAssetIds.length > 0) {
+        await client.query("DELETE FROM public.file_assets WHERE id = ANY($1::text[])", [deletedAssetIds]);
+      }
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    console.warn("[BriefReady:CloudSync] deleteDocumentFromCloud failed:", err instanceof Error ? err.message : err);
   }
 }

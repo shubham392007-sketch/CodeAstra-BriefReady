@@ -35,6 +35,7 @@ import { useProjects } from "@/context/ProjectContext";
 import type { RealProject, SourceDocument } from "@/data/appTypes";
 import { getProject, listProjectSources } from "@/lib/api";
 import {
+  deleteDocumentApi,
   fetchAuthorizedBinary,
   getDocumentApi,
   getPdfCapabilitiesApi,
@@ -569,29 +570,48 @@ export const PdfEditorPage: React.FC = () => {
                     editablePages?: Array<{ pageIndex: number }>;
                   };
                   return (
-                    <button
+                    <div
                       key={d.id}
-                      type="button"
-                      onClick={() => navigate(`/app/pdf-editor/${d.id}`)}
-                      className="rounded-lg border-2 border-ink bg-white p-4 text-left shadow-card hover:bg-haldi/30"
+                      className="flex flex-col justify-between rounded-lg border-2 border-ink bg-white p-4 text-left shadow-card hover:bg-haldi/15"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <p
-                          title={d.title}
-                          className="font-display text-xl uppercase text-ink truncate"
-                        >
-                          {d.title}
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/app/pdf-editor/${d.id}`)}
+                        className="text-left"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <p
+                            title={d.title}
+                            className="font-display text-xl uppercase text-ink truncate"
+                          >
+                            {d.title}
+                          </p>
+                          <span className="shrink-0 rounded border border-ink/30 bg-cream-2 px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase text-ink">
+                            Visual
+                          </span>
+                        </div>
+                        <p className="font-mono text-[10px] text-ink/65 mt-1">
+                          {meta.visualDesign?.name || "Visual Template"} ·{" "}
+                          {meta.editablePages?.length ?? 1} pages · v
+                          {d.currentVersion?.versionNumber ?? 1}
                         </p>
-                        <span className="shrink-0 rounded border border-ink/30 bg-cream-2 px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase text-ink">
-                          Visual
-                        </span>
+                      </button>
+                      <div className="mt-3 flex justify-end border-t border-ink/10 pt-2">
+                        <button
+                          type="button"
+                          data-testid={`pdf-lib-delete-${d.id}`}
+                          onClick={() => {
+                            if (!window.confirm(`Delete "${d.title}"?`)) return;
+                            void deleteDocumentApi(d.id)
+                              .then(() => setVisualDocs((prev) => prev.filter((item) => item.id !== d.id)))
+                              .catch((err) => setNotice(err instanceof Error ? err.message : "Delete failed."));
+                          }}
+                          className="inline-flex items-center gap-1 rounded px-2 py-0.5 font-ui text-[11px] font-semibold text-kesari hover:bg-[#FFD9C2]/60"
+                        >
+                          <Trash2 size={11} /> Delete
+                        </button>
                       </div>
-                      <p className="font-mono text-[10px] text-ink/65 mt-1">
-                        {meta.visualDesign?.name || "Visual Template"} ·{" "}
-                        {meta.editablePages?.length ?? 1} pages · v
-                        {d.currentVersion?.versionNumber ?? 1}
-                      </p>
-                    </button>
+                    </div>
                   );
                 })}
               </div>

@@ -3,6 +3,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Router } from "express";
+import {
+  BUCKET_CATALOG,
+  downloadPrivateStorageObject,
+  isSupabaseConfigured,
+  uploadPrivateStorageObject,
+} from "../supabase.js";
 import type { Page, Route } from "playwright";
 import { collectFontAliases, fontAlias, fontFacesCss, type FontBlob, type FontCatalog, type FontFamilyRecord } from "../../src/lib/fontCatalogTypes.js";
 
@@ -132,6 +138,20 @@ async function cacheAsset(file: FontBlob, revision: string, isFont: boolean) {
     }
     return cached;
   }
+  if (isSupabaseConfigured()) {
+    try {
+      const remoteBuf = await downloadPrivateStorageObject(BUCKET_CATALOG, `fonts/${file.sha}`);
+      if (remoteBuf && remoteBuf.length > 0) {
+        validateFontBlob(remoteBuf, file, isFont);
+        await mkdir(cache, { recursive: true });
+        await writeFile(target, remoteBuf).catch(() => {});
+        confirmed.add(validatedKey);
+        return remoteBuf;
+      }
+    } catch {
+      // Not cached in Supabase yet; fall through to pinned upstream fetch
+    }
+  }
   if (process.env.BRIEFREADY_FONT_OFFLINE === "true") throw new Error("This font is not in the local offline cache.");
   if (!/^(ofl|ufl|apache)\/[a-z0-9-]+\/[^/]+$/i.test(file.path)) throw new Error("Invalid source font path.");
   const source = "https://raw.githubusercontent.com/google/fonts/" + revision + "/" + file.path.split("/").map(encodeURIComponent).join("/");
@@ -153,6 +173,10 @@ async function cacheAsset(file: FontBlob, revision: string, isFont: boolean) {
     await unlink(temporary).catch(() => {});
   }
   confirmed.add(validatedKey);
+  if (isSupabaseConfigured()) {
+    const ct = isFont ? (file.path.endsWith(".otf") ? "font/otf" : "font/ttf") : "text/plain";
+    void uploadPrivateStorageObject(BUCKET_CATALOG, `fonts/${file.sha}`, buffer, ct).catch(() => {});
+  }
   return buffer;
 }
 

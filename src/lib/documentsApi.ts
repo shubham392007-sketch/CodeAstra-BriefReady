@@ -1436,6 +1436,13 @@ export async function deleteCustomTemplateApi(templateId: string): Promise<void>
   );
 }
 
+export async function deleteDocumentApi(documentId: string): Promise<{ ok: boolean; deletedAssets: number }> {
+  return docApiJson(
+    `/api/documents/${encodeURIComponent(documentId)}`,
+    { method: "DELETE" }
+  );
+}
+
 export async function resolveCustomTemplateForProjectApi(
   templateId: string,
   projectId: string
