@@ -1,0 +1,26 @@
+{
+  "fileName": "Project Proposal Template - FREEBIE (Community).fig",
+  "pageWidth": 612,
+  "pageHeight": 792,
+  "physicalSize": "8.5in 11in",
+  "scaleToPage": 1.33333,
+  "importedPageCount": 8,
+  "totalPortraitFramesFound": 8,
+  "textNodesCount": 99,
+  "vectorNodesCount": 6,
+  "instanceNodesResolved": 48,
+  "usedImageAssets": [
+    "9c9f9b8ba73e3553f6442485f609bf9baed06e60"
+  ],
+  "fontsUsed": [
+    "Outfit"
+  ],
+  "palette": {
+    "primaryColor": "#18171C",
+    "secondaryColor": "#B1B0B5",
+    "accentColor": "#D9D9DB",
+    "headingColor": "#62606C",
+    "bodyTextColor": "#18171C",
+    "backgroundColor": "#18171C"
+  }
+}

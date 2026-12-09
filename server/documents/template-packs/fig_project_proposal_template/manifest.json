@@ -1,0 +1,161 @@
+{
+  "id": "fig_project_proposal_template",
+  "compositionAdapter": "fig-proposal",
+  "editorialLayout": { "width": 612, "height": 792, "inset": 36, "contentTop": 96, "contentBottom": 726 },
+  "name": "Project Proposal Template",
+  "description": "Imported directly from Project Proposal Template - FREEBIE (Community).fig — 8 portrait US Letter pages with Outfit typography, resolved component properties, section grids, About/Overview visual frame, Deliverables schedule table, Terms, Sign-off, and Closing cover.",
+  "designCategory": "Professional Collection",
+  "featured": true,
+  "version": "1.1.0",
+  "sourceVersion": "1.0.0",
+  "sourceFormat": "Figma (.fig Kiwi Archive)",
+  "pageSize": "Letter",
+  "supportedPageLayouts": [
+    "Cover",
+    "Introduction",
+    "Page/About",
+    "My Approach",
+    "Deliverables",
+    "Terms of Service",
+    "Sign off",
+    "Back"
+  ],
+  "sourceAssets": [
+    "Project Proposal Template - FREEBIE (Community).fig",
+    "9c9f9b8ba73e3553f6442485f609bf9baed06e60"
+  ],
+  "adaptations": [
+    "Parsed 8 portrait pages (612x792px scaled cleanly to 8.5in 11in) from canvas.fig Kiwi node hierarchy.",
+    "Resolved 48 Figma COMPONENT/INSTANCE nodes with overrides, 99 editable text layers, 6 vector geometries, and 1 embedded images."
+  ],
+  "unsupportedElements": [],
+  "provenance": {
+    "sourceName": "Project Proposal Template - FREEBIE (Community).fig",
+    "author": "UI Magic (uimagic.co)",
+    "sourceUrl": "https://www.figma.com/community",
+    "repositoryUrl": null,
+    "upstreamRevision": null,
+    "license": "Figma Community Freebie — Upstream Redistribution License Unverified in Local Archive (Local Evaluation Only)",
+    "licenseFilePath": "server/documents/template-packs/fig_project_proposal_template/license.txt"
+  },
+  "defaultStyling": {
+    "primaryColor": "#18171C",
+    "secondaryColor": "#B1B0B5",
+    "accentColor": "#D9D9DB",
+    "headingColor": "#62606C",
+    "bodyTextColor": "#18171C",
+    "backgroundColor": "#18171C",
+    "tableHeaderColor": "#18171C",
+    "tableBorderColor": "#D1D5DB",
+    "headingFont": "'Outfit', 'Roboto', sans-serif",
+    "bodyFont": "'Outfit', 'Roboto', sans-serif",
+    "bodySizePt": 10,
+    "headingScale": 1,
+    "lineHeight": 1.4,
+    "paragraphSpacingPt": 8,
+    "pageSize": "Letter",
+    "orientation": "portrait",
+    "marginMm": 0,
+    "showCover": true,
+    "showHeader": false,
+    "showFooter": false,
+    "showPageNumbers": false
+  },
+  "customizableProperties": [
+    {
+      "key": "primaryColor",
+      "label": "Primary Brand Colour",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "secondaryColor",
+      "label": "Secondary Colour",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "accentColor",
+      "label": "Accent Colour",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "headingColor",
+      "label": "Heading Ink",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "bodyTextColor",
+      "label": "Body Text Ink",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "backgroundColor",
+      "label": "Page Background",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "headingFont",
+      "label": "Heading Font",
+      "group": "typography",
+      "controlType": "font",
+      "options": [
+        {
+          "label": "Outfit (Source Geometric Sans)",
+          "value": "'Outfit', 'Roboto', sans-serif"
+        },
+        {
+          "label": "Inter / System Sans",
+          "value": "Inter, 'Segoe UI', system-ui, sans-serif"
+        },
+        {
+          "label": "Georgia (Editorial Serif)",
+          "value": "Georgia, 'Times New Roman', serif"
+        },
+        {
+          "label": "Segoe UI / Clean Sans",
+          "value": "'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+        }
+      ]
+    },
+    {
+      "key": "bodyFont",
+      "label": "Body Font",
+      "group": "typography",
+      "controlType": "font",
+      "options": [
+        {
+          "label": "Outfit (Source Geometric Sans)",
+          "value": "'Outfit', 'Roboto', sans-serif"
+        },
+        {
+          "label": "Inter / System Sans",
+          "value": "Inter, 'Segoe UI', system-ui, sans-serif"
+        },
+        {
+          "label": "Georgia (Editorial Serif)",
+          "value": "Georgia, 'Times New Roman', serif"
+        },
+        {
+          "label": "Segoe UI / Clean Sans",
+          "value": "'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+        }
+      ]
+    }
+  ],
+  "supportedComponents": [
+    "figma_exact_frames",
+    "figma_component_instances",
+    "editable_text_layers",
+    "svg_vectors",
+    "embedded_images"
+  ],
+  "originalPreviews": {
+    "cover": "previews/original-thumbnail.png",
+    "interior": "previews/original-thumbnail.png"
+  }
+}

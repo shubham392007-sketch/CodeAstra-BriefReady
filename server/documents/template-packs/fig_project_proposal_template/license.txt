@@ -1,0 +1,4 @@
+Source: https://www.figma.com/community
+Author: UI Magic (uimagic.co)
+License: Figma Community Freebie — Upstream Redistribution License Unverified in Local Archive (Local Evaluation Only)
+Imported from user-supplied Figma Community .fig archive: Project Proposal Template - FREEBIE (Community).fig
