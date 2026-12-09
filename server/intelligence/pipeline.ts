@@ -315,7 +315,7 @@ export async function runSourceIntelligencePipeline(
             blocks: [],
             warnings: [],
             error:
-              "Online Mode requires SARVAM_API_KEY configured on the backend.",
+              "Online Mode requires a Sarvam API subscription key (SARVAM_API_KEY) configured on the backend.",
           };
         } else {
           extraction = await parseWithSarvamDocAi({

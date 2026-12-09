@@ -31,6 +31,7 @@ interface OllamaStreamChunk {
   done?: boolean;
   done_reason?: string;
   eval_count?: number;
+  prompt_eval_count?: number;
   error?: string;
 }
 
@@ -85,6 +86,7 @@ export class OllamaReasoningAdapter implements AIReasoningProvider {
     const requestStartedAt = new Date(startedMs).toISOString();
     let firstTokenMs: number | null = null;
     let evalCount: number | null = null;
+    let promptEvalCount: number | null = null;
     let doneReason: string | null = null;
     let sawDone = false;
 
@@ -175,6 +177,10 @@ export class OllamaReasoningAdapter implements AIReasoningProvider {
               sawDone = true;
               evalCount =
                 typeof chunk.eval_count === "number" ? chunk.eval_count : null;
+              promptEvalCount =
+                typeof chunk.prompt_eval_count === "number"
+                  ? chunk.prompt_eval_count
+                  : null;
               doneReason =
                 typeof chunk.done_reason === "string"
                   ? chunk.done_reason
@@ -265,6 +271,17 @@ export class OllamaReasoningAdapter implements AIReasoningProvider {
       parsed = extractJsonObject(rawContent);
       jsonParseOk = true;
     } finally {
+      console.info(
+        "[BriefReady:Ollama]",
+        JSON.stringify({
+          stage: "ollama_request_done",
+          model: this.modelIdentifier,
+          prompt_eval_count: promptEvalCount,
+          eval_count: evalCount,
+          total_duration_ms: totalDurationMs,
+          json_parse_ok: jsonParseOk,
+        })
+      );
       options?.onDiagnostics?.({
         provider: "ollama",
         model: this.modelIdentifier,
