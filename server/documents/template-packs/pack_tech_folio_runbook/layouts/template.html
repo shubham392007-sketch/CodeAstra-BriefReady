@@ -1,0 +1,50 @@
+<div class="doc-head">
+  <div class="eyebrow">Technical Specification &middot; {{BANNER_LABEL}}</div>
+  <h1>{{DOC_TITLE}}</h1>
+  <p>{{DOC_SUBTITLE}}</p>
+</div>
+<div class="meta-grid">
+  <div><span class="k">Project</span>{{PROJECT_NAME}}</div>
+  <div><span class="k">Client</span>{{CLIENT_NAME}}</div>
+  <div><span class="k">Owner</span>{{PREPARED_BY}}</div>
+  <div><span class="k">Issued</span>{{DATE_LABEL}}</div>
+  <div><span class="k">Requirements</span>{{REQUIREMENTS_COUNT}} items</div>
+  <div><span class="k">Open Clarifications</span>{{OPEN_CLAR_COUNT}} open</div>
+</div>
+
+<div class="callout danger">
+  <span class="ico">Guardrail</span>
+  <div class="body"><p>{{EXECUTIVE_SUMMARY}}</p></div>
+</div>
+
+<div class="section-wrap" style="margin-top:4mm;">
+  <h2 class="section"><span class="idx">SECTION 01</span>Preconditions &amp; Scope</h2>
+  <ul class="tick">
+    <li><strong>{{HIGHLIGHT_1_TITLE}}:</strong> {{HIGHLIGHT_1_DETAIL}}</li>
+    <li><strong>{{HIGHLIGHT_2_TITLE}}:</strong> {{HIGHLIGHT_2_DETAIL}}</li>
+    <li><strong>{{HIGHLIGHT_3_TITLE}}:</strong> {{HIGHLIGHT_3_DETAIL}}</li>
+  </ul>
+  <div class="callout info">
+    <span class="ico">Evidence</span>
+    <div class="body"><p>&ldquo;{{LEAD_QUOTE}}&rdquo;</p></div>
+  </div>
+</div>
+
+<div class="section-wrap page-break">
+  <h2 class="section"><span class="idx">SECTION 02</span>Verification &amp; Requirements</h2>
+  <table>
+    <thead><tr><th>Code</th><th>Specification</th><th>Status</th><th>Priority</th><th>Evidence</th></tr></thead>
+    <tbody>{{REQUIREMENTS_ROWS}}</tbody>
+  </table>
+</div>
+
+<div class="section-wrap page-break">
+  <h2 class="section"><span class="idx">SECTION 03</span>Clarifications &amp; Sign-Off</h2>
+  {{CLARIFICATIONS_CARDS}}
+  <h3>Delivery Checklist</h3>
+  <ul class="chk-list">{{CHECKLIST_ITEMS}}</ul>
+  <div class="signoff-row">
+    <div class="signoff-line">Prepared by &middot; {{PREPARED_BY}}</div>
+    <div class="signoff-line">Approved by &middot; {{CLIENT_NAME}}</div>
+  </div>
+</div>

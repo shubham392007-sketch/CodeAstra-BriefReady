@@ -1,0 +1,30 @@
+
+body { margin: 0; background: var(--document-background); color: var(--document-text); font-family: var(--font-body); font-size: var(--body-size-pt); line-height: var(--line-height); }
+.man-cover { page: cover; break-after: page; padding-top: 8mm; }
+.man-center { text-align: center; }
+.man-center h1 { font-family: var(--font-heading); font-size: 24pt; font-weight: 800; margin: 3mm 0 1mm; color: var(--document-heading); }
+.man-bar { display: grid; grid-template-columns: repeat(4, 1fr); text-align: center; border-top: 1px solid var(--document-heading); padding: 3mm 0; margin: 4mm 0 8mm; font-family: var(--font-mono); font-size: 8.5pt; }
+.toc-row { display: flex; align-items: baseline; font-size: 9.5pt; margin: 2mm 0; }
+.toc-row .t-dots { flex: 1; border-bottom: 1.5px dotted #cbd5e1; margin: 0 3mm; }
+.callout-man { background: var(--document-accent); border-left: 3px solid var(--document-secondary); padding: 3.5mm 4.5mm; margin: 4mm 0; }
+table { width: 100%; border-collapse: collapse; margin: 4mm 0; font-size: 8.8pt; }
+th { background: var(--document-table-header); color: #ffffff; text-align: left; padding: 2.5mm 3mm; font-size: 8pt; text-transform: uppercase; }
+td { padding: 2.5mm 3mm; border-bottom: 1px solid var(--document-table-border); vertical-align: top; }
+
+.status-pill { display: inline-block; padding: 1.5pt 5pt; font: 700 7pt var(--font-mono); text-transform: uppercase; border-radius: 2px; border: 1px solid rgba(0,0,0,0.08); }
+.status-confirmed, .status-resolved { background: #dcfce7; color: #166534; }
+.status-unclear, .status-open { background: #fef3c7; color: #92400e; }
+.status-conflicting { background: #fee2e2; color: #991b1b; }
+.status-missing { background: #f1f5f9; color: #334155; }
+.row-desc { font-size: 8.2pt; opacity: 0.78; margin-top: 1.5pt; }
+.col-code { font-family: var(--font-mono); font-size: 8pt; white-space: nowrap; }
+.clar-item, .ev-item { border: 1px solid var(--document-table-border); padding: 3mm 4mm; margin-bottom: 3mm; break-inside: avoid; }
+.clar-item-head, .ev-item-head { display: flex; justify-content: space-between; font: 700 7.5pt var(--font-mono); opacity: 0.72; margin-bottom: 1.5mm; }
+.clar-item-q { font-weight: 700; color: var(--document-heading); margin-bottom: 1mm; }
+.ev-item-quote { margin: 0; font-style: italic; border-left: 2.5px solid var(--document-primary); padding-left: 3mm; }
+.chk-list { list-style: none; padding: 0; margin: 0; }
+.chk-row { display: flex; align-items: center; gap: 3mm; padding: 2mm 0; border-bottom: 1px solid var(--document-table-border); }
+.chk-mark { width: 11pt; height: 11pt; border: 1.5px solid var(--document-primary); display: inline-flex; align-items: center; justify-content: center; font-size: 8pt; color: var(--document-primary); font-weight: 700; flex-shrink: 0; }
+.chk-label { flex: 1; }
+.chk-meta { font: 700 7.5pt var(--font-mono); text-transform: uppercase; opacity: 0.7; }
+.page-break { break-before: page; }
