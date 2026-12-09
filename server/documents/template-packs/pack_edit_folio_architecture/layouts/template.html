@@ -1,0 +1,47 @@
+<div class="arch-head">
+  <div class="eyebrow">Architectural Schedule &middot; {{BANNER_LABEL}}</div>
+  <h1>{{DOC_TITLE}}</h1>
+  <div>{{DOC_SUBTITLE}}</div>
+</div>
+<div class="arch-meta">
+  <div><span class="k">Project</span>{{PROJECT_NAME}}</div>
+  <div><span class="k">Client</span>{{CLIENT_NAME}}</div>
+  <div><span class="k">Revision</span>{{DATE_LABEL}}</div>
+  <div><span class="k">Prepared By</span>{{PREPARED_BY}}</div>
+  <div><span class="k">Requirements</span>{{REQUIREMENTS_COUNT}} tracked</div>
+  <div><span class="k">Status</span>{{CONFIRMED_COUNT}} confirmed</div>
+</div>
+
+<div class="callout danger">
+  <span class="ico">Summary</span>
+  <div class="body"><p>{{EXECUTIVE_SUMMARY}}</p></div>
+</div>
+
+<div class="section-wrap" style="margin-top:4mm;">
+  <h2 class="section"><span class="idx">SECTION 01</span>Core Material &amp; Scope Palette</h2>
+  <div class="two-cards">
+    <div class="m-card"><div class="k">{{HIGHLIGHT_1_TITLE}}</div><p>{{HIGHLIGHT_1_DETAIL}}</p></div>
+    <div class="m-card"><div class="k">{{HIGHLIGHT_2_TITLE}}</div><p>{{HIGHLIGHT_2_DETAIL}}</p></div>
+  </div>
+  <div class="callout info">
+    <span class="ico">Evidence</span>
+    <div class="body"><p>&ldquo;{{LEAD_QUOTE}}&rdquo;</p></div>
+  </div>
+</div>
+
+<div class="section-wrap page-break">
+  <h2 class="section"><span class="idx">SECTION 02</span>Specification Schedule</h2>
+  <table>
+    <thead><tr><th>Ref</th><th>Element</th><th>Status</th><th>Priority</th><th>Evidence</th></tr></thead>
+    <tbody>{{REQUIREMENTS_ROWS}}</tbody>
+  </table>
+  <h3 style="margin-top:6mm;">Approvals &amp; Clarifications</h3>
+  <table>
+    <thead><tr><th>ID</th><th>Clarification</th><th>Status</th><th>Response</th></tr></thead>
+    <tbody>{{CLARIFICATIONS_ROWS}}</tbody>
+  </table>
+  <div class="signoff-row">
+    <div class="signoff-line">{{PREPARED_BY}} &middot; Project Lead</div>
+    <div class="signoff-line">{{CLIENT_NAME}} &middot; Sign-Off</div>
+  </div>
+</div>
