@@ -309,38 +309,105 @@ for idx, text in enumerate(["SCREENSHOT ONE: LOGIN", "SCREENSHOT TWO: CART"], st
   );
 
   // Verify Online Mode without Sarvam key fails cleanly without falling back to Ollama
-  const onlineNoKeyRes = await fetch(`${baseUrl}/api/projects`, {
+  const prevSarvamKey = process.env.SARVAM_API_KEY;
+  delete process.env.SARVAM_API_KEY;
+  try {
+    const onlineNoKeyRes = await fetch(`${baseUrl}/api/projects`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        name: "Online No Key Project",
+        processing_mode: "online",
+      }),
+    });
+    const onlineProj = ((await onlineNoKeyRes.json()) as {
+      project: { id: string };
+    }).project;
+    const onlineUpForm = new FormData();
+    onlineUpForm.append(
+      "files",
+      new Blob([fs.readFileSync(path.join(fixturesDir, "multi.pdf"))], {
+        type: "application/pdf",
+      }),
+      "multi.pdf"
+    );
+    await fetch(`${baseUrl}/api/projects/${onlineProj.id}/sources/upload`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      body: onlineUpForm,
+    });
+    const settledOnline = await waitForSourcesSettled(onlineProj.id, token, 1);
+    assert.equal(settledOnline[0].processing_status, "Failed");
+    assert.ok(
+      settledOnline[0].error_status?.includes("Sarvam API subscription key")
+    );
+  } finally {
+    if (prevSarvamKey !== undefined) {
+      process.env.SARVAM_API_KEY = prevSarvamKey;
+    }
+  }
+
+  // Targeted status semantics coverage:
+  // 1. Invalid/corrupted PDF extraction -> Failed
+  const badPdfForm = new FormData();
+  badPdfForm.append(
+    "files",
+    new Blob([Buffer.from("NOT_A_VALID_PDF_FILE")], { type: "application/pdf" }),
+    "corrupt.pdf"
+  );
+  const badRes = await fetch(`${baseUrl}/api/projects/${projA.id}/sources/upload`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: badPdfForm,
+  });
+  assert.equal(badRes.status, 201);
+  const settledBad = await waitForSourcesSettled(projA.id, token, 6);
+  const corruptRow = settledBad.find((s) => s.source_label === "corrupt.pdf");
+  assert.ok(corruptRow);
+  assert.equal(corruptRow.processing_status, "Failed");
+
+  // 2. Provider unavailable during analysis (unreachable Ollama URL) -> 400/502 failure, never silent fallback
+  const badCfgProjRes = await fetch(`${baseUrl}/api/projects`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify({
-      name: "Online No Key Project",
-      processing_mode: "online",
+      name: "Unavailable Provider Project",
+      processing_mode: "offline",
+      ollama_base_url: "http://127.0.0.1:19999",
     }),
   });
-  const onlineProj = ((await onlineNoKeyRes.json()) as {
-    project: { id: string };
-  }).project;
-  const onlineUpForm = new FormData();
-  onlineUpForm.append(
-    "files",
-    new Blob([fs.readFileSync(path.join(fixturesDir, "multi.pdf"))], {
-      type: "application/pdf",
-    }),
-    "multi.pdf"
-  );
-  await fetch(`${baseUrl}/api/projects/${onlineProj.id}/sources/upload`, {
+  assert.equal(badCfgProjRes.status, 201);
+  const badCfgProj = ((await badCfgProjRes.json()) as { project: { id: string } }).project;
+  await fetch(`${baseUrl}/api/projects/${badCfgProj.id}/sources/message`, {
     method: "POST",
-    headers: { Authorization: `Bearer ${token}` },
-    body: onlineUpForm,
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      source_label: "Msg",
+      content: "User login required.",
+    }),
   });
-  const settledOnline = await waitForSourcesSettled(onlineProj.id, token, 1);
-  assert.equal(settledOnline[0].processing_status, "Failed");
-  assert.ok(
-    settledOnline[0].error_status?.includes("Sarvam API subscription key")
+  await waitForSourcesSettled(badCfgProj.id, token, 1);
+  const failAnalysisRes = await fetch(
+    `${baseUrl}/api/projects/${badCfgProj.id}/analysis/run`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({}),
+    }
   );
+  assert.ok(failAnalysisRes.status >= 400, "Unavailable provider must fail cleanly");
 });
 
 test.after(() => {
