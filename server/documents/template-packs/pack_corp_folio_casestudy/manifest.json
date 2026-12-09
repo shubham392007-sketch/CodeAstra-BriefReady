@@ -1,0 +1,273 @@
+{
+  "id": "pack_corp_folio_casestudy",
+  "name": "Halyard Consulting Case Study",
+  "description": "Asymmetric editorial consulting case study from Folio featuring a 4-metric KPI hairline bar and a 2/3 narrative + 1/3 right metadata rail layout.",
+  "designCategory": "Corporate & Consulting",
+  "version": "2.0.0",
+  "sourceVersion": "f8ad00c",
+  "sourceFormat": "HTML+CSS (Folio)",
+  "pageSize": "A4",
+  "supportedPageLayouts": [
+    "kpi_hairline_bar",
+    "asymmetric_rail_prose",
+    "requirements_table"
+  ],
+  "sourceAssets": [
+    "base.css",
+    "editorial.css",
+    "case-study/document.html"
+  ],
+  "adaptations": [
+    "Preserved 4-metric KPI bar and 2/3 narrative + 1/3 right metadata rail."
+  ],
+  "unsupportedElements": [],
+  "provenance": {
+    "sourceName": "Folio \u2014 Case Study Example",
+    "author": "Abhiraj Singh",
+    "sourceUrl": "https://github.com/abhirajsingh101/folio/blob/main/examples/case-study/document.html",
+    "repositoryUrl": "https://github.com/abhirajsingh101/folio",
+    "upstreamRevision": "f8ad00c269a8999cb39f37bb83bfe2118a523543",
+    "license": "MIT",
+    "licenseFilePath": "server/documents/template-packs/pack_corp_folio_casestudy/license.txt"
+  },
+  "defaultStyling": {
+    "primaryColor": "#1F3A5F",
+    "secondaryColor": "#0F1E33",
+    "accentColor": "#F4F6F9",
+    "headingColor": "#14161A",
+    "bodyTextColor": "#43474E",
+    "backgroundColor": "#FFFFFF",
+    "tableHeaderColor": "#1F3A5F",
+    "tableBorderColor": "#D8D5D0",
+    "headingFont": "Georgia, 'Times New Roman', serif",
+    "bodyFont": "Georgia, 'Times New Roman', serif",
+    "bodySizePt": 10,
+    "headingScale": 1,
+    "lineHeight": 1.52,
+    "paragraphSpacingPt": 9,
+    "pageSize": "A4",
+    "orientation": "portrait",
+    "marginMm": 20,
+    "showCover": false,
+    "showHeader": true,
+    "showFooter": true,
+    "showPageNumbers": true
+  },
+  "customizableProperties": [
+    {
+      "key": "primaryColor",
+      "label": "Primary Accent",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "secondaryColor",
+      "label": "Deep Slate",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "accentColor",
+      "label": "Rail Wash",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "headingColor",
+      "label": "Heading Ink",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "bodyTextColor",
+      "label": "Body Ink",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "backgroundColor",
+      "label": "Paper",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "tableHeaderColor",
+      "label": "Table Header",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "tableBorderColor",
+      "label": "Hairline Rule",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "headingFont",
+      "label": "Heading Font",
+      "group": "typography",
+      "controlType": "font",
+      "options": [
+        {
+          "label": "Georgia (Editorial Serif)",
+          "value": "Georgia, 'Times New Roman', serif"
+        },
+        {
+          "label": "Inter / System Sans",
+          "value": "Inter, 'Segoe UI', system-ui, sans-serif"
+        },
+        {
+          "label": "Palatino / Book Serif",
+          "value": "'Palatino Linotype', 'Book Antiqua', Palatino, serif"
+        },
+        {
+          "label": "Segoe UI / Clean Sans",
+          "value": "'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+        },
+        {
+          "label": "Consolas / Mono",
+          "value": "'JetBrains Mono', Consolas, 'Courier New', monospace"
+        }
+      ]
+    },
+    {
+      "key": "bodyFont",
+      "label": "Body Font",
+      "group": "typography",
+      "controlType": "font",
+      "options": [
+        {
+          "label": "Georgia (Editorial Serif)",
+          "value": "Georgia, 'Times New Roman', serif"
+        },
+        {
+          "label": "Inter / System Sans",
+          "value": "Inter, 'Segoe UI', system-ui, sans-serif"
+        },
+        {
+          "label": "Palatino / Book Serif",
+          "value": "'Palatino Linotype', 'Book Antiqua', Palatino, serif"
+        },
+        {
+          "label": "Segoe UI / Clean Sans",
+          "value": "'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+        },
+        {
+          "label": "Consolas / Mono",
+          "value": "'JetBrains Mono', Consolas, 'Courier New', monospace"
+        }
+      ]
+    },
+    {
+      "key": "bodySizePt",
+      "label": "Body Size (pt)",
+      "group": "typography",
+      "controlType": "range",
+      "min": 8.5,
+      "max": 12.5,
+      "step": 0.5
+    },
+    {
+      "key": "headingScale",
+      "label": "Heading Scale",
+      "group": "typography",
+      "controlType": "range",
+      "min": 0.85,
+      "max": 1.35,
+      "step": 0.05
+    },
+    {
+      "key": "lineHeight",
+      "label": "Line Spacing",
+      "group": "typography",
+      "controlType": "range",
+      "min": 1.25,
+      "max": 1.85,
+      "step": 0.05
+    },
+    {
+      "key": "paragraphSpacingPt",
+      "label": "Paragraph Spacing (pt)",
+      "group": "typography",
+      "controlType": "range",
+      "min": 4,
+      "max": 16,
+      "step": 1
+    },
+    {
+      "key": "pageSize",
+      "label": "Page Size",
+      "group": "page",
+      "controlType": "select",
+      "options": [
+        {
+          "label": "A4",
+          "value": "A4"
+        },
+        {
+          "label": "US Letter",
+          "value": "Letter"
+        }
+      ]
+    },
+    {
+      "key": "orientation",
+      "label": "Orientation",
+      "group": "page",
+      "controlType": "select",
+      "options": [
+        {
+          "label": "Portrait",
+          "value": "portrait"
+        },
+        {
+          "label": "Landscape",
+          "value": "landscape"
+        }
+      ]
+    },
+    {
+      "key": "marginMm",
+      "label": "Margins (mm)",
+      "group": "page",
+      "controlType": "range",
+      "min": 12,
+      "max": 32,
+      "step": 1
+    },
+    {
+      "key": "showCover",
+      "label": "Show Cover Page",
+      "group": "page",
+      "controlType": "boolean"
+    },
+    {
+      "key": "showHeader",
+      "label": "Show Running Header",
+      "group": "page",
+      "controlType": "boolean"
+    },
+    {
+      "key": "showFooter",
+      "label": "Show Running Footer",
+      "group": "page",
+      "controlType": "boolean"
+    },
+    {
+      "key": "showPageNumbers",
+      "label": "Show Page Numbers",
+      "group": "page",
+      "controlType": "boolean"
+    }
+  ],
+  "supportedComponents": [
+    "kpi_hairline_bar",
+    "asymmetric_metadata_rail",
+    "requirements_table",
+    "evidence_quotes"
+  ],
+  "originalPreviews": {
+    "cover": "C:\\Users\\verni\\AppData\\Local\\Temp\\br-upstream-templates\\folio/docs/gallery/doc-case-study.png",
+    "interior": "C:\\Users\\verni\\AppData\\Local\\Temp\\br-upstream-templates\\folio/docs/gallery/doc-case-study.png"
+  }
+}
