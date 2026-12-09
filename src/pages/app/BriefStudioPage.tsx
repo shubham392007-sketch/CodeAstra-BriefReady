@@ -22,6 +22,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { AppShell } from "@/components/app/AppShell";
+import { DocumentGenerationWizard } from "@/components/documents/DocumentGenerationWizard";
 import {
   addChecklistItemApi,
   createBriefExportApi,
@@ -58,6 +59,7 @@ export const BriefStudioPage: React.FC = () => {
   );
   const [previewMode, setPreviewMode] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [wizardOpen, setWizardOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saveState, setSaveState] = useState<
     "idle" | "dirty" | "autosaving" | "saved"
@@ -401,6 +403,14 @@ export const BriefStudioPage: React.FC = () => {
                 </Link>
               </>
             )}
+            <button
+              type="button"
+              onClick={() => setWizardOpen(true)}
+              className="br-btn br-btn-ghost px-3.5 py-2.5"
+            >
+              <Sparkles size={14} />
+              <span>Generate Document</span>
+            </button>
             <Link
               to={`/app/workspace/${project.id}`}
               className="br-btn br-btn-ghost px-3.5 py-2.5"
@@ -948,6 +958,11 @@ export const BriefStudioPage: React.FC = () => {
           </aside>
         </div>
       )}
+      <DocumentGenerationWizard
+        open={wizardOpen}
+        onClose={() => setWizardOpen(false)}
+        initialProjectId={project?.id}
+      />
     </AppShell>
   );
 };

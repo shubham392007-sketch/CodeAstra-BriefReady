@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ArrowRight, FileText, MessageSquareQuote, Sparkles } from "lucide-react";
 import { AppShell } from "@/components/app/AppShell";
+import { DocumentGenerationWizard } from "@/components/documents/DocumentGenerationWizard";
 import { ProjectProviderConfigPanel } from "@/components/app/real/ProjectProviderConfigPanel";
 import { SourceListPanel } from "@/components/app/real/SourceListPanel";
 import { getProject, listProjectSources } from "@/lib/api";
@@ -13,6 +14,7 @@ export const ProjectOverviewPage: React.FC = () => {
   const [sources, setSources] = useState<SourceDocument[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [wizardOpen, setWizardOpen] = useState(false);
 
   const load = useCallback(async () => {
     if (!id) return;
@@ -112,6 +114,14 @@ export const ProjectOverviewPage: React.FC = () => {
             <FileText size={14} />
             <span>Brief Studio</span>
           </Link>
+          <button
+            type="button"
+            onClick={() => setWizardOpen(true)}
+            className="br-btn br-btn-haldi px-4 py-2.5"
+          >
+            <Sparkles size={14} />
+            <span>Generate Document</span>
+          </button>
         </>
       }
     >
@@ -229,6 +239,11 @@ export const ProjectOverviewPage: React.FC = () => {
           />
         </div>
       </div>
+      <DocumentGenerationWizard
+        open={wizardOpen}
+        onClose={() => setWizardOpen(false)}
+        initialProjectId={project.id}
+      />
     </AppShell>
   );
 };
