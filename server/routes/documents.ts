@@ -1,0 +1,2092 @@
+import { randomUUID } from "node:crypto";
+import { enqueuePreviewRender, PreviewQueueFullError } from "../documents/previewRenderQueue.js";
+import { Router, type Request, type Response } from "express";
+import multer from "multer";
+import { requireUser } from "../auth.js";
+import {
+  compareDocumentVersions,
+  createDocumentVersionFromDraft,
+  getAuthorizedDocument,
+  getDocumentVersion,
+  importPdfIntoProject,
+  listDocumentVersions,
+  listProjectDocuments,
+  restoreDocumentVersion,
+  saveAsNewPdfDocument,
+  saveDocumentDraft,
+  savePdfBytesVersion,
+  updateDocumentMetadata,
+} from "../documents/documentService.js";
+import {
+  exportDocumentVersion,
+  getAuthorizedExportDownload,
+  listDocumentExports,
+  renderHtmlToPdfBuffer,
+} from "../documents/exportService.js";
+import {
+  ExportCentreError,
+  exportCentreBundle,
+  exportProjectStructuredData,
+  exportVisualOrPdfDocument,
+  getAuthorizedExportAsset,
+  type CsvCollectionKey,
+  type ExportCentreDataFormat,
+  type ExportCentreDocFormat,
+  type ProjectWorksheetKey,
+} from "../documents/exportCentreService.js";
+import {
+  VisualVersionError,
+  compareVisualDocumentVersions,
+  createVisualDocumentVersion,
+  getHistoricalVersionPdf,
+  restoreVisualDocumentVersion,
+} from "../documents/visualVersionService.js";
+import {
+  cancelDocumentJob,
+  DocumentGenerationError,
+  generateProjectDocument,
+  getDocumentJob,
+} from "../documents/generationService.js";
+import {
+  deleteVisualDesignPreset,
+  listVisualDesignPresets,
+  renderProjectVisualDesignPagePng,
+  renderProjectVisualDesignPreviewPdf,
+  renderVisualDesignPagePng,
+  renderVisualDesignPreviewPdf,
+  saveVisualDesignPreset,
+} from "../documents/visualTemplateRenderer.js";
+import {
+  createVisualDocument,
+  getSavedVisualDocumentPdf,
+  isVisualDesignCreationSupported,
+  updateVisualDocumentDraftText,
+  type VisualDraftTextEdit,
+  type VisualElementOperation,
+  type VisualPageOperation,
+} from "../documents/visualDocumentService.js";
+import { saveFileAsset } from "../documents/storage.js";
+import {
+  createCustomTemplate as createCustomVisualTemplate,
+  deleteCustomTemplate,
+  duplicateCustomTemplate,
+  extractSelectorsFromProjectArrangement,
+  getAuthorizedCustomTemplate,
+  getDefaultSelectors,
+  listCustomTemplates,
+  resolveCustomTemplateToArrangement,
+  updateCustomTemplate,
+} from "../documents/customTemplateService.js";
+import { ProjectDocumentDataService } from "../services/projectDocumentDataService.js";
+import { getAllVisualDesignTemplates } from "../documents/visualTemplatesRegistry.js";
+import { renderDocumentToHtml } from "../documents/htmlRenderer.js";
+import { getPdfEditingCapabilities } from "../documents/pdfCapabilities.js";
+import {
+  acceptRevisionJob,
+  reconstructPdfAsNativeDocument,
+  rejectRevisionJob,
+  reviseNativeDocument,
+} from "../documents/revisionService.js";
+import {
+  buildContentDisposition,
+  decodeUploadedFilename,
+  getFileAssetMeta,
+  readFileAssetBuffer,
+} from "../documents/storage.js";
+import {
+  importDocxTemplate,
+  importPdfTemplate,
+} from "../documents/templateImportService.js";
+import {
+  createCustomTemplate,
+  duplicateTemplate,
+  getAuthorizedTemplate,
+  listTemplates,
+  publishTemplateVersion,
+  renderTemplateVersionPreviewHtml,
+  renderTemplateVersionPreviewPdf,
+  renderTemplateVersionThumbnailPng,
+  updateCustomTemplateMeta,
+} from "../documents/templateService.js";
+import { listThemes } from "../documents/themes.js";
+import type { ExportFormatType } from "../documents/types.js";
+import { assertProjectOwnership } from "./projects.js";
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 50 * 1024 * 1024 },
+});
+
+export const documentsRouter = Router();
+documentsRouter.use(requireUser);
+
+function actorName(req: Request): string {
+  return req.user!.display_name || req.user!.email;
+}
+
+// ---------- Themes ----------
+documentsRouter.get("/themes", (_req: Request, res: Response) => {
+  res.json({ themes: listThemes() });
+});
+
+// ---------- Authorized File Asset Download (for EmbedPDF / Template PDF Designer) ----------
+documentsRouter.get("/assets/:assetId", (req: Request, res: Response) => {
+  const meta = getFileAssetMeta(req.params.assetId);
+  if (!meta) {
+    res.status(404).json({ error: "Asset not found." });
+    return;
+  }
+  if (meta.owner_id !== req.user!.id) {
+    res.status(403).json({ error: "Access denied." });
+    return;
+  }
+  const { buffer } = readFileAssetBuffer(meta.id);
+  res.setHeader("Content-Type", meta.content_type);
+  res.setHeader("Cache-Control", "private, no-store");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader(
+    "Content-Disposition",
+    buildContentDisposition("inline", meta.original_filename)
+  );
+  res.send(buffer);
+});
+
+// ---------- Templates ----------
+documentsRouter.get("/templates", (req: Request, res: Response) => {
+  const kind = (req.query.kind as "standard" | "custom" | "all" | undefined) ?? "all";
+  const category = req.query.category as string | undefined;
+  const search = req.query.search as string | undefined;
+  const includeArchived = req.query.includeArchived === "true";
+
+  const templates = listTemplates({
+    ownerId: req.user!.id,
+    kind,
+    category,
+    search,
+    includeArchived,
+  });
+  res.json({ templates });
+});
+
+// ---------- Level 2: Sourced Visual Document Designs & Appearance Presets ----------
+documentsRouter.get("/visual-designs", (req: Request, res: Response) => {
+  const presets = listVisualDesignPresets(req.user!.id);
+  const designs = getAllVisualDesignTemplates().map((design) => ({
+    ...design,
+    creationSupported: isVisualDesignCreationSupported(design.id),
+  }));
+  res.json({ designs, presets });
+});
+
+function handlePreviewInterruption(res: Response, error: unknown) {
+  if (res.destroyed) return true;
+  if (!(error instanceof PreviewQueueFullError)) return false;
+  res.setHeader("Retry-After", "2");
+  res.status(503).json({ error: error.message });
+  return true;
+}
+
+documentsRouter.use(["/visual-designs/:designId", "/visual-documents"], (_req, res, next) => {
+  const controller = new AbortController();
+  res.on("close", () => {
+    if (!res.writableFinished) controller.abort();
+  });
+  res.locals.previewSignal = controller.signal;
+  next();
+});
+
+documentsRouter.get("/visual-designs/:designId/preview.pdf", async (req: Request, res: Response) => {
+  try {
+    const out = await renderVisualDesignPreviewPdf(req.params.designId, null, res.locals.previewSignal);
+    if (!out) {
+      res.status(404).json({ error: "Visual design template not found." });
+      return;
+    }
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", buildContentDisposition("inline", out.filename));
+    res.setHeader("X-Visual-Page-Count", String(out.pageCount));
+    res.setHeader("X-Preview-Cache", out.cacheHit ? "HIT" : "MISS");
+    res.send(out.buffer);
+  } catch (err) {
+    if (handlePreviewInterruption(res, err)) return;
+    res.status(500).json({
+      error: err instanceof Error ? err.message : "Failed to render visual design preview.",
+    });
+  }
+});
+
+documentsRouter.post("/visual-designs/:designId/preview.pdf", async (req: Request, res: Response) => {
+  try {
+    const out = await renderVisualDesignPreviewPdf(
+      req.params.designId,
+      req.body?.customization ?? null,
+      res.locals.previewSignal
+    );
+    if (!out) {
+      res.status(404).json({ error: "Visual design template not found." });
+      return;
+    }
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", buildContentDisposition("inline", out.filename));
+    res.setHeader("X-Visual-Page-Count", String(out.pageCount));
+    res.setHeader("X-Preview-Cache", out.cacheHit ? "HIT" : "MISS");
+    res.send(out.buffer);
+  } catch (err) {
+    if (handlePreviewInterruption(res, err)) return;
+    res.status(500).json({
+      error: err instanceof Error ? err.message : "Failed to render customized preview.",
+    });
+  }
+});
+
+documentsRouter.get("/visual-designs/:designId/pages/:pageNum.png", async (req: Request, res: Response) => {
+  try {
+    const pageNum = Math.max(1, Number.parseInt(req.params.pageNum, 10) || 1);
+    const out = await renderVisualDesignPagePng(req.params.designId, pageNum, null, res.locals.previewSignal);
+    if (!out) {
+      res.status(404).json({ error: "Visual design template not found." });
+      return;
+    }
+    res.setHeader("Content-Type", "image/png");
+    res.setHeader("X-Visual-Page-Count", String(out.pageCount));
+    res.send(out.buffer);
+  } catch (err) {
+    if (handlePreviewInterruption(res, err)) return;
+    res.status(500).json({
+      error: err instanceof Error ? err.message : "Failed to render visual design thumbnail.",
+    });
+  }
+});
+
+documentsRouter.post("/visual-designs/:designId/pages/:pageNum.png", async (req: Request, res: Response) => {
+  try {
+    const pageNum = Math.max(1, Number.parseInt(req.params.pageNum, 10) || 1);
+    const out = await renderVisualDesignPagePng(
+      req.params.designId,
+      pageNum,
+      req.body?.customization ?? null,
+      res.locals.previewSignal
+    );
+    if (!out) {
+      res.status(404).json({ error: "Visual design template not found." });
+      return;
+    }
+    res.setHeader("Content-Type", "image/png");
+    res.setHeader("X-Visual-Page-Count", String(out.pageCount));
+    res.send(out.buffer);
+  } catch (err) {
+    if (handlePreviewInterruption(res, err)) return;
+    res.status(500).json({
+      error: err instanceof Error ? err.message : "Failed to render customized thumbnail.",
+    });
+  }
+});
+
+documentsRouter.post("/visual-designs/:designId/project-preview.pdf", async (req: Request, res: Response) => {
+  try {
+    const projectId = req.body?.projectId;
+    if (typeof projectId !== "string" || !projectId.trim()) {
+      res.status(422).json({ error: "projectId is required." });
+      return;
+    }
+    const out = await renderProjectVisualDesignPreviewPdf(
+      req.params.designId,
+      req.user!.id,
+      projectId.trim(),
+      req.body?.arrangement ?? null,
+      req.body?.customization ?? null,
+      res.locals.previewSignal
+    );
+    if (out.status === "not_found") {
+      res.status(404).json({ error: "Project or visual design template not found." });
+      return;
+    }
+    if (out.status === "forbidden") {
+      res.status(403).json({ error: "Forbidden: you do not own this project." });
+      return;
+    }
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", buildContentDisposition("inline", out.filename));
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("X-Visual-Page-Count", String(out.pageCount));
+    res.setHeader("X-Preview-Cache", out.cacheHit ? "HIT" : "MISS");
+    res.setHeader("X-Content-Hash", out.contentHash);
+    res.setHeader("X-Preview-Config-Hash", out.configHash);
+    res.send(out.buffer);
+  } catch (err) {
+    if (handlePreviewInterruption(res, err)) return;
+    res.status(500).json({
+      error: err instanceof Error ? err.message : "Failed to render project visual preview.",
+    });
+  }
+});
+
+documentsRouter.post("/visual-designs/:designId/project-preview/pages/:pageNum.png", async (req: Request, res: Response) => {
+  try {
+    const projectId = req.body?.projectId;
+    if (typeof projectId !== "string" || !projectId.trim()) {
+      res.status(422).json({ error: "projectId is required." });
+      return;
+    }
+    const pageNum = Math.max(1, Number.parseInt(req.params.pageNum, 10) || 1);
+    const out = await renderProjectVisualDesignPagePng(
+      req.params.designId,
+      req.user!.id,
+      projectId.trim(),
+      pageNum,
+      req.body?.arrangement ?? null,
+      req.body?.customization ?? null,
+      res.locals.previewSignal
+    );
+    if (out.status === "not_found") {
+      res.status(404).json({ error: "Project or visual design template not found." });
+      return;
+    }
+    if (out.status === "forbidden") {
+      res.status(403).json({ error: "Forbidden: you do not own this project." });
+      return;
+    }
+    res.setHeader("Content-Type", "image/png");
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("X-Visual-Page-Count", String(out.pageCount));
+    res.send(out.buffer);
+  } catch (err) {
+    if (handlePreviewInterruption(res, err)) return;
+    res.status(500).json({
+      error: err instanceof Error ? err.message : "Failed to render project visual page.",
+    });
+  }
+});
+
+// ---------- Level 4: Deterministic Visual Document Creation & Persistence ----------
+documentsRouter.post("/visual-documents", async (req: Request, res: Response) => {
+  try {
+    const {
+      projectId,
+      designId,
+      title,
+      arrangement,
+      customization,
+      expectedContentHash,
+      expectedConfigHash,
+      idempotencyKey,
+    } = req.body ?? {};
+
+    if (typeof projectId !== "string" || !projectId.trim()) {
+      res.status(422).json({ error: "projectId is required." });
+      return;
+    }
+    if (typeof designId !== "string" || !designId.trim()) {
+      res.status(422).json({ error: "designId is required." });
+      return;
+    }
+
+    const result = await enqueuePreviewRender(`create:${randomUUID()}`, () => createVisualDocument({
+      ownerId: req.user!.id,
+      projectId: projectId.trim(),
+      designId: designId.trim(),
+      title: typeof title === "string" ? title : undefined,
+      arrangement: arrangement ?? null,
+      customization: customization ?? null,
+      expectedContentHash:
+        typeof expectedContentHash === "string" ? expectedContentHash : null,
+      expectedConfigHash:
+        typeof expectedConfigHash === "string" ? expectedConfigHash : null,
+      idempotencyKey:
+        typeof idempotencyKey === "string" ? idempotencyKey : null,
+    }), false, res.locals.previewSignal);
+
+    if (result.status === "unsupported_design") {
+      res.status(422).json({
+        error: `Visual design '${result.designId}' is not yet enabled for deterministic document creation.`,
+        code: "UNSUPPORTED_DESIGN",
+      });
+      return;
+    }
+    if (result.status === "not_found") {
+      res.status(404).json({ error: "Project or visual design template not found." });
+      return;
+    }
+    if (result.status === "forbidden") {
+      res.status(403).json({ error: "Forbidden: you do not own this project." });
+      return;
+    }
+    if (result.status === "stale") {
+      res.status(409).json({
+        error:
+          "Project information or document configuration has changed since the live preview was rendered. Please refresh the preview before creating the document.",
+        code: "PREVIEW_STALE",
+        currentContentHash: result.currentContentHash,
+        currentConfigHash: result.currentConfigHash,
+      });
+      return;
+    }
+
+    res.status(result.deduplicated ? 200 : 201).json({
+      document: result.document,
+      deduplicated: result.deduplicated,
+    });
+  } catch (err) {
+    if (handlePreviewInterruption(res, err)) return;
+    res.status(500).json({
+      error:
+        err instanceof Error ? err.message : "Failed to create visual document.",
+    });
+  }
+});
+
+documentsRouter.get("/documents/:id/visual-preview.pdf", async (req: Request, res: Response) => {
+  try {
+    const out = await getSavedVisualDocumentPdf(req.params.id, req.user!.id);
+    if (out.status === "not_found") {
+      res.status(404).json({ error: "Document not found." });
+      return;
+    }
+    if (out.status === "forbidden") {
+      res.status(403).json({ error: "Forbidden: you do not own this document." });
+      return;
+    }
+    if (out.status === "invalid_type") {
+      res.status(422).json({ error: "Document is not a saved visual layout document." });
+      return;
+    }
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", buildContentDisposition("inline", out.filename));
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("X-Visual-Page-Count", String(out.pageCount));
+    res.send(out.buffer);
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error ? err.message : "Failed to load saved visual document PDF.",
+    });
+  }
+});
+
+documentsRouter.put("/documents/:id/visual-draft", async (req: Request, res: Response) => {
+  try {
+    const baseDraftRevision = Number(req.body?.baseDraftRevision);
+    if (!Number.isInteger(baseDraftRevision) || baseDraftRevision < 1) {
+      res.status(422).json({ error: "Valid baseDraftRevision is required." });
+      return;
+    }
+
+    const rawEdits = Array.isArray(req.body?.edits) ? req.body.edits : [];
+    const edits: VisualDraftTextEdit[] = [];
+    for (const item of rawEdits) {
+      if (
+        item &&
+        typeof item === "object" &&
+        Number.isInteger((item as VisualDraftTextEdit).pageIndex) &&
+        typeof (item as VisualDraftTextEdit).nodeId === "string" &&
+        typeof (item as VisualDraftTextEdit).text === "string"
+      ) {
+        edits.push({
+          pageIndex: (item as VisualDraftTextEdit).pageIndex,
+          nodeId: (item as VisualDraftTextEdit).nodeId,
+          ...(typeof (item as VisualDraftTextEdit).instanceId === "string"
+            ? { instanceId: (item as VisualDraftTextEdit).instanceId }
+            : {}),
+          text: (item as VisualDraftTextEdit).text,
+          ...(typeof (item as VisualDraftTextEdit).html === "string"
+            ? { html: (item as VisualDraftTextEdit).html }
+            : {}),
+        });
+      }
+    }
+
+    const rawOps = Array.isArray(req.body?.operations) ? req.body.operations : [];
+    const operations: VisualElementOperation[] = [];
+    for (const item of rawOps) {
+      if (
+        item &&
+        typeof item === "object" &&
+        (item.op === "insert" || item.op === "update" || item.op === "delete" || (item.op === "canvas" && typeof item.html === "string")) &&
+        Number.isInteger(item.pageIndex) &&
+        typeof item.instanceId === "string" &&
+        item.instanceId.trim().length > 0
+      ) {
+        operations.push(item as VisualElementOperation);
+      }
+    }
+
+    const rawPageOps = Array.isArray(req.body?.pageOperations)
+      ? req.body.pageOperations
+      : [];
+    const pageOperations: VisualPageOperation[] = [];
+    for (const item of rawPageOps) {
+      if (
+        item &&
+        typeof item === "object" &&
+        (item.op === "add" ||
+          item.op === "duplicate" ||
+          item.op === "delete" ||
+          item.op === "reorder" ||
+          item.op === "update_page_meta" ||
+          item.op === "restore_state")
+      ) {
+        pageOperations.push(item as VisualPageOperation);
+      }
+    }
+
+    const title =
+      typeof req.body?.title === "string" ? req.body.title : undefined;
+    const skipPdfRender = Boolean(req.body?.skipPdfRender);
+
+    const result = await updateVisualDocumentDraftText({
+      documentId: req.params.id,
+      ownerId: req.user!.id,
+      title,
+      edits,
+      operations,
+      pageOperations,
+      baseDraftRevision,
+      skipPdfRender,
+    });
+
+    if (result.status === "not_found") {
+      res.status(404).json({ error: "Document not found." });
+      return;
+    }
+    if (result.status === "forbidden") {
+      res.status(403).json({ error: "Forbidden: you do not own this document." });
+      return;
+    }
+    if (result.status === "invalid_type") {
+      res.status(422).json({ error: "Document is not a visual layout document." });
+      return;
+    }
+    if (result.status === "invalid_canvas") {
+      res.status(422).json({ error: "Could not save the object layout for this page." });
+      return;
+    }
+    if (result.status === "conflict") {
+      res.status(409).json({
+        error: "Draft has been modified by another session or revision.",
+        code: "DRAFT_CONFLICT",
+        currentRevision: result.currentRevision,
+      });
+      return;
+    }
+
+    res.json({
+      document: result.document,
+      pageCount: result.pageCount,
+      pdfSynced: result.pdfSynced,
+    });
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error ? err.message : "Failed to save visual draft.",
+    });
+  }
+});
+
+function detectSafeImageMime(buf: Buffer): "image/png" | "image/jpeg" | "image/webp" | null {
+  if (buf.length < 12) return null;
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return "image/png";
+  }
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (
+    buf.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buf.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return "image/webp";
+  }
+  return null;
+}
+
+documentsRouter.post(
+  "/documents/:id/visual-assets",
+  upload.single("file"),
+  async (req: Request, res: Response) => {
+    try {
+      const found = getAuthorizedDocument(req.params.id, req.user!.id);
+      if (!found) {
+        res.status(404).json({ error: "Document not found." });
+        return;
+      }
+      if (found === "forbidden") {
+        res.status(403).json({ error: "Forbidden: you do not own this document." });
+        return;
+      }
+      const file = req.file;
+      if (!file || !file.buffer) {
+        res.status(400).json({ error: "Image file is required." });
+        return;
+      }
+      if (file.buffer.length > 5 * 1024 * 1024) {
+        res.status(413).json({ error: "Image exceeds 5 MB limit." });
+        return;
+      }
+      const detectedMime = detectSafeImageMime(file.buffer);
+      if (!detectedMime) {
+        res.status(422).json({
+          error: "Unsupported image format. Only PNG, JPEG, and WebP are allowed.",
+        });
+        return;
+      }
+      const asset = saveFileAsset({
+        ownerId: req.user!.id,
+        projectId: found.row.project_id,
+        buffer: file.buffer,
+        contentType: detectedMime,
+        originalFilename: file.originalname || "inserted-image",
+      });
+      res.status(201).json({
+        assetId: asset.id,
+        assetKey: `visual_${asset.id}`,
+        contentType: detectedMime,
+        dataUri: `data:${detectedMime};base64,${file.buffer.toString("base64")}`,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error:
+          err instanceof Error ? err.message : "Failed to upload visual asset.",
+      });
+    }
+  }
+);
+
+documentsRouter.post("/visual-design-presets", (req: Request, res: Response) => {
+  const { designId, name, customization } = req.body ?? {};
+  if (typeof designId !== "string" || !designId) {
+    res.status(422).json({ error: "designId is required." });
+    return;
+  }
+  try {
+    const preset = saveVisualDesignPreset({
+      ownerId: req.user!.id,
+      designId,
+      name: typeof name === "string" ? name : "",
+      customization: customization ?? {},
+    });
+    res.status(201).json({ preset });
+  } catch (err) {
+    res.status(422).json({
+      error: err instanceof Error ? err.message : "Failed to save preset.",
+    });
+  }
+});
+
+documentsRouter.delete("/visual-design-presets/:presetId", (req: Request, res: Response) => {
+  const ok = deleteVisualDesignPreset(req.params.presetId, req.user!.id);
+  if (!ok) {
+    res.status(404).json({ error: "Preset not found." });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+// ---------- Level 6: Custom Visual Templates ----------
+
+documentsRouter.get("/custom-templates", (req: Request, res: Response) => {
+  const templates = listCustomTemplates(req.user!.id);
+  res.json({ templates, defaultSelectors: getDefaultSelectors() });
+});
+
+documentsRouter.get("/custom-templates/:id", (req: Request, res: Response) => {
+  const found = getAuthorizedCustomTemplate(req.params.id, req.user!.id);
+  if (!found) {
+    res.status(404).json({ error: "Custom template not found." });
+    return;
+  }
+  if (found === "forbidden") {
+    res.status(403).json({ error: "Forbidden: you do not own this custom template." });
+    return;
+  }
+  res.json({ template: found });
+});
+
+documentsRouter.post("/custom-templates", (req: Request, res: Response) => {
+  try {
+    const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+    const baseDesignId =
+      typeof req.body?.baseDesignId === "string" ? req.body.baseDesignId.trim() : "";
+    if (!name || !baseDesignId) {
+      res.status(400).json({ error: "name and baseDesignId are required." });
+      return;
+    }
+
+    let informationSelectors = req.body?.informationSelectors;
+    let sectionOrder = req.body?.sectionOrder;
+    let layoutConfiguration = req.body?.layoutConfiguration;
+
+    if (
+      req.body?.extractFromProject &&
+      typeof req.body.extractFromProject.projectId === "string" &&
+      req.body.extractFromProject.arrangement
+    ) {
+      const projData = ProjectDocumentDataService.getProjectDocumentData(
+        req.body.extractFromProject.projectId,
+        req.user!.id
+      );
+      if (!projData) {
+        res.status(404).json({ error: "Source project not found." });
+        return;
+      }
+      if (projData === "forbidden") {
+        res.status(403).json({ error: "Forbidden: you do not own this project." });
+        return;
+      }
+      const extracted = extractSelectorsFromProjectArrangement(
+        req.body.extractFromProject.arrangement,
+        projData
+      );
+      informationSelectors = extracted.informationSelectors;
+      sectionOrder = extracted.sectionOrder;
+      layoutConfiguration = extracted.layoutConfiguration;
+    }
+
+    const result = createCustomVisualTemplate(req.user!.id, {
+      name,
+      description:
+        typeof req.body?.description === "string" ? req.body.description : undefined,
+      baseDesignId,
+      informationSelectors,
+      sectionOrder,
+      appearance: req.body?.appearance,
+      layoutConfiguration,
+      reusableAssetRefs: req.body?.reusableAssetRefs,
+    });
+    if (result.status === "invalid_design") {
+      res.status(422).json({ error: result.error });
+      return;
+    }
+    res.status(201).json({ template: result.template });
+  } catch (err) {
+    console.error("[custom-templates POST]", err);
+    res.status(500).json({
+      error:
+        err instanceof Error ? err.message : "Failed to create custom template.",
+    });
+  }
+});
+
+documentsRouter.put("/custom-templates/:id", (req: Request, res: Response) => {
+  const updated = updateCustomTemplate(req.params.id, req.user!.id, {
+    name: typeof req.body?.name === "string" ? req.body.name : undefined,
+    description:
+      typeof req.body?.description === "string" ? req.body.description : undefined,
+    informationSelectors: req.body?.informationSelectors,
+    sectionOrder: req.body?.sectionOrder,
+    appearance: req.body?.appearance,
+    layoutConfiguration: req.body?.layoutConfiguration,
+  });
+  if (!updated) {
+    res.status(404).json({ error: "Custom template not found." });
+    return;
+  }
+  if (updated === "forbidden") {
+    res.status(403).json({ error: "Forbidden: you do not own this custom template." });
+    return;
+  }
+  res.json({ template: updated });
+});
+
+documentsRouter.post(
+  "/custom-templates/:id/duplicate",
+  (req: Request, res: Response) => {
+    const cloned = duplicateCustomTemplate(req.params.id, req.user!.id);
+    if (!cloned) {
+      res.status(404).json({ error: "Custom template not found." });
+      return;
+    }
+    if (cloned === "forbidden") {
+      res.status(403).json({ error: "Forbidden: you do not own this custom template." });
+      return;
+    }
+    res.status(201).json({ template: cloned });
+  }
+);
+
+documentsRouter.delete("/custom-templates/:id", (req: Request, res: Response) => {
+  const status = deleteCustomTemplate(req.params.id, req.user!.id);
+  if (status === "not_found") {
+    res.status(404).json({ error: "Custom template not found." });
+    return;
+  }
+  if (status === "forbidden") {
+    res.status(403).json({ error: "Forbidden: you do not own this custom template." });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+documentsRouter.post(
+  "/custom-templates/:id/resolve-project",
+  (req: Request, res: Response) => {
+    const template = getAuthorizedCustomTemplate(req.params.id, req.user!.id);
+    if (!template) {
+      res.status(404).json({ error: "Custom template not found." });
+      return;
+    }
+    if (template === "forbidden") {
+      res.status(403).json({ error: "Forbidden: you do not own this custom template." });
+      return;
+    }
+    const projectId =
+      typeof req.body?.projectId === "string" ? req.body.projectId.trim() : "";
+    if (!projectId) {
+      res.status(400).json({ error: "projectId is required." });
+      return;
+    }
+    const data = ProjectDocumentDataService.getProjectDocumentData(
+      projectId,
+      req.user!.id
+    );
+    if (!data) {
+      res.status(404).json({ error: "Project not found." });
+      return;
+    }
+    if (data === "forbidden") {
+      res.status(403).json({ error: "Forbidden: you do not own this project." });
+      return;
+    }
+    const resolved = resolveCustomTemplateToArrangement(template, data);
+    res.json({
+      template,
+      arrangement: resolved.arrangement,
+      appearance: template.appearance,
+      warnings: resolved.warnings,
+    });
+  }
+);
+
+documentsRouter.get("/templates/:templateId", (req: Request, res: Response) => {
+  const found = getAuthorizedTemplate(req.params.templateId, req.user!.id);
+  if (!found) {
+    res.status(404).json({ error: "Template not found." });
+    return;
+  }
+  if (found === "forbidden") {
+    res.status(403).json({ error: "Access denied." });
+    return;
+  }
+  res.json({ template: found.template, versions: found.versions });
+});
+
+documentsRouter.post("/templates", (req: Request, res: Response) => {
+  const {
+    name,
+    description,
+    category,
+    representation,
+    semanticSections,
+    nativeTemplateJson,
+    fieldDefinitions,
+    themeId,
+    pageConfiguration,
+  } = req.body ?? {};
+  if (typeof name !== "string" || !name.trim()) {
+    res.status(422).json({ error: "Template name is required." });
+    return;
+  }
+  const template = createCustomTemplate({
+    ownerId: req.user!.id,
+    createdBy: actorName(req),
+    name,
+    description,
+    category,
+    representation,
+    semanticSections,
+    nativeTemplateJson,
+    fieldDefinitions,
+    themeId,
+    pageConfiguration,
+  });
+  res.status(201).json({ template });
+});
+
+documentsRouter.patch("/templates/:templateId", (req: Request, res: Response) => {
+  const result = updateCustomTemplateMeta({
+    templateId: req.params.templateId,
+    ownerId: req.user!.id,
+    name: req.body?.name,
+    description: req.body?.description,
+    category: req.body?.category,
+    archived: req.body?.archived,
+  });
+  if (!result) {
+    res.status(404).json({ error: "Template not found." });
+    return;
+  }
+  if (result === "forbidden") {
+    res.status(403).json({ error: "Access denied." });
+    return;
+  }
+  if (result === "readonly_standard") {
+    res.status(403).json({
+      error: "Standard templates are read-only. Duplicate it into a custom template first.",
+    });
+    return;
+  }
+  res.json({ template: result });
+});
+
+documentsRouter.post("/templates/:templateId/duplicate", (req: Request, res: Response) => {
+  const result = duplicateTemplate({
+    sourceTemplateId: req.params.templateId,
+    ownerId: req.user!.id,
+    createdBy: actorName(req),
+    newName: req.body?.name,
+  });
+  if (!result) {
+    res.status(404).json({ error: "Template not found." });
+    return;
+  }
+  if (result === "forbidden") {
+    res.status(403).json({ error: "Access denied." });
+    return;
+  }
+  res.status(201).json({ template: result });
+});
+
+documentsRouter.get("/templates/:templateId/versions", (req: Request, res: Response) => {
+  const found = getAuthorizedTemplate(req.params.templateId, req.user!.id);
+  if (!found) {
+    res.status(404).json({ error: "Template not found." });
+    return;
+  }
+  if (found === "forbidden") {
+    res.status(403).json({ error: "Access denied." });
+    return;
+  }
+  res.json({ versions: found.versions });
+});
+
+documentsRouter.post("/templates/:templateId/versions", (req: Request, res: Response) => {
+  const result = publishTemplateVersion({
+    templateId: req.params.templateId,
+    ownerId: req.user!.id,
+    createdBy: actorName(req),
+    semanticSections: req.body?.semanticSections,
+    nativeTemplateJson: req.body?.nativeTemplateJson,
+    fieldDefinitions: req.body?.fieldDefinitions,
+    themeId: req.body?.themeId,
+    pageConfiguration: req.body?.pageConfiguration,
+    fixedPdfFieldMappings: req.body?.fixedPdfFieldMappings,
+  });
+  if (!result) {
+    res.status(404).json({ error: "Template not found." });
+    return;
+  }
+  if (result === "forbidden") {
+    res.status(403).json({ error: "Access denied." });
+    return;
+  }
+  if (result === "readonly_standard") {
+    res.status(403).json({ error: "Standard templates are read-only." });
+    return;
+  }
+  res.status(201).json({ template: result });
+});
+
+documentsRouter.post(
+  "/templates/import",
+  upload.single("file"),
+  async (req: Request, res: Response) => {
+    try {
+      if (!req.file) {
+        res.status(422).json({ error: "No file uploaded." });
+        return;
+      }
+      const origName = decodeUploadedFilename(req.file.originalname);
+      const ext = (origName.split(".").pop() || "").toLowerCase();
+      if (ext === "docx") {
+        const out = await importDocxTemplate({
+          ownerId: req.user!.id,
+          createdBy: actorName(req),
+          filename: origName,
+          buffer: req.file.buffer,
+          name: req.body?.name,
+          category: req.body?.category,
+        });
+        res.status(201).json(out);
+        return;
+      }
+      if (ext === "pdf") {
+        const mode = req.body?.mode === "fixed_pdf" ? "fixed_pdf" : "reconstruct";
+        const out = await importPdfTemplate({
+          ownerId: req.user!.id,
+          createdBy: actorName(req),
+          filename: origName,
+          buffer: req.file.buffer,
+          mode,
+          name: req.body?.name,
+          category: req.body?.category,
+        });
+        res.status(201).json(out);
+        return;
+      }
+      res.status(422).json({ error: "Only .docx and .pdf template imports are supported." });
+    } catch (err) {
+      res.status(422).json({
+        error: err instanceof Error ? err.message : "Template import failed.",
+      });
+    }
+  }
+);
+
+documentsRouter.get(
+  "/templates/versions/:versionId/preview",
+  (req: Request, res: Response) => {
+    const themeId = req.query.themeId as string | undefined;
+    const preview = renderTemplateVersionPreviewHtml({
+      versionId: req.params.versionId,
+      ownerId: req.user!.id,
+      themeId,
+    });
+    if (!preview) {
+      res.status(404).json({ error: "Template version not found." });
+      return;
+    }
+    if (preview === "forbidden") {
+      res.status(403).json({ error: "Access denied." });
+      return;
+    }
+    res.json(preview);
+  }
+);
+
+documentsRouter.get(
+  "/templates/versions/:versionId/preview.pdf",
+  async (req: Request, res: Response) => {
+    try {
+      const themeId = req.query.themeId as string | undefined;
+      const out = await renderTemplateVersionPreviewPdf({
+        versionId: req.params.versionId,
+        ownerId: req.user!.id,
+        themeId,
+      });
+      if (!out) {
+        res.status(404).json({ error: "Template version not found." });
+        return;
+      }
+      if (out === "forbidden") {
+        res.status(403).json({ error: "Access denied." });
+        return;
+      }
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader(
+        "Content-Disposition",
+        buildContentDisposition("inline", `${out.templateName}-sample.pdf`)
+      );
+      res.send(out.buffer);
+    } catch (err) {
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : "Failed to render template PDF preview.",
+      });
+    }
+  }
+);
+
+documentsRouter.get(
+  "/templates/versions/:versionId/thumbnail.png",
+  async (req: Request, res: Response) => {
+    try {
+      const themeId = req.query.themeId as string | undefined;
+      const png = await renderTemplateVersionThumbnailPng({
+        versionId: req.params.versionId,
+        ownerId: req.user!.id,
+        themeId,
+      });
+      if (!png) {
+        res.status(404).json({ error: "Template version not found." });
+        return;
+      }
+      if (png === "forbidden") {
+        res.status(403).json({ error: "Access denied." });
+        return;
+      }
+      res.setHeader("Content-Type", "image/png");
+      res.setHeader("Cache-Control", "private, max-age=3600");
+      res.send(png);
+    } catch (err) {
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : "Failed to render template thumbnail.",
+      });
+    }
+  }
+);
+
+// ---------- Project Documents ----------
+documentsRouter.get("/projects/:projectId/documents", (req: Request, res: Response) => {
+  const project = assertProjectOwnership(req.params.projectId, req.user!.id, res);
+  if (!project) return;
+  const documents = listProjectDocuments(project.id, req.user!.id);
+  res.json({ documents });
+});
+
+documentsRouter.post(
+  "/projects/:projectId/documents/generate",
+  async (req: Request, res: Response) => {
+    const project = assertProjectOwnership(req.params.projectId, req.user!.id, res);
+    if (!project) return;
+
+    const {
+      templateId,
+      themeId,
+      pageConfiguration,
+      writingPreference,
+      userFields,
+      idempotencyKey,
+    } = req.body ?? {};
+    if (typeof templateId !== "string" || !templateId) {
+      res.status(422).json({ error: "templateId is required." });
+      return;
+    }
+    try {
+      const result = await generateProjectDocument({
+        projectId: project.id,
+        ownerId: req.user!.id,
+        createdBy: actorName(req),
+        templateId,
+        themeId,
+        pageConfiguration,
+        writingPreference,
+        userFields,
+        idempotencyKey,
+      });
+      res.status(201).json(result);
+    } catch (err) {
+      if (err instanceof DocumentGenerationError) {
+        res.status(422).json({
+          code: err.code,
+          error: err.message,
+          message: err.message,
+          retryable: err.retryable,
+          requestId: err.requestId,
+        });
+        return;
+      }
+      const msg =
+        err instanceof Error ? err.message : "Document generation failed.";
+      const isRawJsonArray = msg.trim().startsWith("[");
+      res.status(422).json({
+        code: isRawJsonArray ? "DOCUMENT_GENERATION_INVALID_OUTPUT" : "DOCUMENT_GENERATION_FAILED",
+        error: isRawJsonArray ? "The generated document could not be validated." : msg,
+        message: isRawJsonArray ? "The generated document could not be validated." : msg,
+        retryable: true,
+      });
+    }
+  }
+);
+
+documentsRouter.post(
+  "/projects/:projectId/documents/import-pdf",
+  upload.single("file"),
+  (req: Request, res: Response) => {
+    const project = assertProjectOwnership(req.params.projectId, req.user!.id, res);
+    if (!project) return;
+    if (!req.file) {
+      res.status(422).json({ error: "No PDF file uploaded." });
+      return;
+    }
+    try {
+      const origName = decodeUploadedFilename(req.file.originalname);
+      const document = importPdfIntoProject({
+        projectId: project.id,
+        ownerId: req.user!.id,
+        createdBy: actorName(req),
+        filename: origName,
+        buffer: req.file.buffer,
+        title: req.body?.title,
+      });
+      res.status(201).json({ document });
+    } catch (err) {
+      res.status(422).json({
+        error: err instanceof Error ? err.message : "PDF import failed.",
+      });
+    }
+  }
+);
+
+// ---------- Individual Documents & Drafts ----------
+documentsRouter.get("/documents/:documentId", (req: Request, res: Response) => {
+  const found = getAuthorizedDocument(req.params.documentId, req.user!.id);
+  if (!found) {
+    res.status(404).json({ error: "Document not found." });
+    return;
+  }
+  if (found === "forbidden") {
+    res.status(403).json({ error: "Access denied." });
+    return;
+  }
+  res.json({ document: found.document });
+});
+
+documentsRouter.patch("/documents/:documentId", (req: Request, res: Response) => {
+  const updated = updateDocumentMetadata({
+    documentId: req.params.documentId,
+    ownerId: req.user!.id,
+    title: req.body?.title,
+    status: req.body?.status,
+  });
+  if (!updated) {
+    res.status(404).json({ error: "Document not found." });
+    return;
+  }
+  if (updated === "forbidden") {
+    res.status(403).json({ error: "Access denied." });
+    return;
+  }
+  res.json({ document: updated });
+});
+
+documentsRouter.get("/documents/:documentId/draft", (req: Request, res: Response) => {
+  const found = getAuthorizedDocument(req.params.documentId, req.user!.id);
+  if (!found) {
+    res.status(404).json({ error: "Document not found." });
+    return;
+  }
+  if (found === "forbidden") {
+    res.status(403).json({ error: "Access denied." });
+    return;
+  }
+  res.json({ draft: found.document.draft });
+});
+
+documentsRouter.put("/documents/:documentId/draft", (req: Request, res: Response) => {
+  const baseDraftRevision = Number(req.body?.baseDraftRevision);
+  if (!Number.isInteger(baseDraftRevision) || baseDraftRevision < 1) {
+    res.status(422).json({ error: "Valid baseDraftRevision is required." });
+    return;
+  }
+  const result = saveDocumentDraft({
+    documentId: req.params.documentId,
+    ownerId: req.user!.id,
+    updatedBy: actorName(req),
+    baseDraftRevision,
+    nativeJson: req.body?.nativeJson,
+    themeId: req.body?.themeId,
+    themeConfiguration: req.body?.themeConfiguration,
+    pageConfiguration: req.body?.pageConfiguration,
+    evidenceMappings: req.body?.evidenceMappings,
+  });
+  if (!result) {
+    res.status(404).json({ error: "Document not found." });
+    return;
+  }
+  if (result === "forbidden") {
+    res.status(403).json({ error: "Access denied." });
+    return;
+  }
+  if (result.conflict) {
+    res.status(409).json({
+      error: "Draft has been modified by another session or revision.",
+      currentRevision: result.currentRevision,
+      document: result.document,
+    });
+    return;
+  }
+  res.json({ document: result.document });
+});
+
+documentsRouter.post("/documents/:documentId/save-version", (req: Request, res: Response) => {
+  const doc = createDocumentVersionFromDraft({
+    documentId: req.params.documentId,
+    ownerId: req.user!.id,
+    createdBy: actorName(req),
+    changeType: req.body?.changeType || "manual_save",
+    changeSummary:
+      typeof req.body?.changeSummary === "string" && req.body.changeSummary.trim()
+        ? req.body.changeSummary.trim()
+        : "Saved new document version.",
+  });
+  if (!doc) {
+    res.status(404).json({ error: "Document not found." });
+    return;
+  }
+  if (doc === "forbidden") {
+    res.status(403).json({ error: "Access denied." });
+    return;
+  }
+  res.status(201).json({ document: doc });
+});
+
+// ---------- AI Jobs & Revisions ----------
+documentsRouter.get("/document-jobs/:jobId", (req: Request, res: Response) => {
+  const job = getDocumentJob(req.params.jobId, req.user!.id);
+  if (!job) {
+    res.status(404).json({ error: "Job not found." });
+    return;
+  }
+  res.json({ job });
+});
+
+documentsRouter.post("/document-jobs/:jobId/cancel", (req: Request, res: Response) => {
+  const ok = cancelDocumentJob(req.params.jobId, req.user!.id);
+  if (!ok) {
+    res.status(404).json({ error: "Job not found." });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+documentsRouter.post("/documents/:documentId/revise", async (req: Request, res: Response) => {
+  const instruction = req.body?.instruction;
+  if (typeof instruction !== "string" || !instruction.trim()) {
+    res.status(422).json({ error: "Revision instruction is required." });
+    return;
+  }
+  try {
+    const out = await reviseNativeDocument({
+      documentId: req.params.documentId,
+      ownerId: req.user!.id,
+      instruction,
+      scope: req.body?.scope || "whole_document",
+      sectionId: req.body?.sectionId,
+      selectedText: req.body?.selectedText,
+    });
+    if (!out) {
+      res.status(404).json({ error: "Document not found." });
+      return;
+    }
+    if (out === "forbidden") {
+      res.status(403).json({ error: "Access denied." });
+      return;
+    }
+    res.json(out);
+  } catch (err) {
+    if (err instanceof DocumentGenerationError) {
+      res.status(422).json({
+        code: err.code,
+        error: err.message,
+        message: err.message,
+        retryable: err.retryable,
+        requestId: err.requestId,
+      });
+      return;
+    }
+    const msg = err instanceof Error ? err.message : "AI revision failed.";
+    const isRawJsonArray = msg.trim().startsWith("[");
+    res.status(422).json({
+      code: isRawJsonArray ? "DOCUMENT_REVISION_INVALID_OUTPUT" : "DOCUMENT_REVISION_FAILED",
+      error: isRawJsonArray ? "The revised document could not be validated." : msg,
+      message: isRawJsonArray ? "The revised document could not be validated." : msg,
+      retryable: true,
+    });
+  }
+});
+
+documentsRouter.post(
+  "/documents/:documentId/reconstruct",
+  async (req: Request, res: Response) => {
+    try {
+      const out = await reconstructPdfAsNativeDocument({
+        documentId: req.params.documentId,
+        ownerId: req.user!.id,
+        createdBy: actorName(req),
+        instruction: req.body?.instruction,
+      });
+      if (!out) {
+        res.status(404).json({ error: "Document not found." });
+        return;
+      }
+      if (out === "forbidden") {
+        res.status(403).json({ error: "Access denied." });
+        return;
+      }
+      res.status(201).json(out);
+    } catch (err) {
+      res.status(422).json({
+        error: err instanceof Error ? err.message : "PDF reconstruction failed.",
+      });
+    }
+  }
+);
+
+documentsRouter.post("/document-jobs/:jobId/accept", (req: Request, res: Response) => {
+  try {
+    const out = acceptRevisionJob({
+      jobId: req.params.jobId,
+      ownerId: req.user!.id,
+      acceptedBy: actorName(req),
+    });
+    if (!out) {
+      res.status(404).json({ error: "Revision job not found." });
+      return;
+    }
+    if (out.conflict) {
+      res.status(409).json({
+        error:
+          "Document was manually edited while AI revision was running. Please regenerate against the latest draft.",
+        currentRevision: out.currentRevision,
+      });
+      return;
+    }
+    res.json({ document: out.document });
+  } catch (err) {
+    res.status(422).json({
+      error: err instanceof Error ? err.message : "Failed to accept revision.",
+    });
+  }
+});
+
+documentsRouter.post("/document-jobs/:jobId/reject", (req: Request, res: Response) => {
+  const ok = rejectRevisionJob(req.params.jobId, req.user!.id);
+  if (!ok) {
+    res.status(404).json({ error: "Revision job not found or not pending." });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+// ---------- PDF Bytes, Save, Capabilities & Native-to-PDF Derivative ----------
+documentsRouter.get("/documents/:documentId/pdf", (req: Request, res: Response) => {
+  const found = getAuthorizedDocument(req.params.documentId, req.user!.id);
+  if (!found) {
+    res.status(404).json({ error: "Document not found." });
+    return;
+  }
+  if (found === "forbidden") {
+    res.status(403).json({ error: "Access denied." });
+    return;
+  }
+  const assetId =
+    found.draftRow?.draft_pdf_asset_id || found.currentVersionRow?.pdf_asset_id;
+  if (!assetId) {
+    res.status(404).json({ error: "No PDF bytes stored for this document." });
+    return;
+  }
+  const { meta, buffer } = readFileAssetBuffer(assetId);
+  res.setHeader("Content-Type", "application/pdf");
+  res.setHeader(
+    "Content-Disposition",
+    buildContentDisposition("inline", meta.original_filename)
+  );
+  res.send(buffer);
+});
+
+documentsRouter.post(
+  "/documents/:documentId/pdf/save",
+  upload.single("file"),
+  (req: Request, res: Response) => {
+    if (!req.file) {
+      res.status(422).json({ error: "PDF file payload is required." });
+      return;
+    }
+    try {
+      const doc = savePdfBytesVersion({
+        documentId: req.params.documentId,
+        ownerId: req.user!.id,
+        createdBy: actorName(req),
+        buffer: req.file.buffer,
+        filename: req.file.originalname,
+        changeSummary: req.body?.changeSummary,
+      });
+      if (!doc) {
+        res.status(404).json({ error: "Document not found." });
+        return;
+      }
+      if (doc === "forbidden") {
+        res.status(403).json({ error: "Access denied." });
+        return;
+      }
+      res.json({ document: doc });
+    } catch (err) {
+      res.status(422).json({
+        error: err instanceof Error ? err.message : "Failed to save PDF.",
+      });
+    }
+  }
+);
+
+documentsRouter.post(
+  "/documents/:documentId/pdf/save-as",
+  upload.single("file"),
+  (req: Request, res: Response) => {
+    if (!req.file) {
+      res.status(422).json({ error: "PDF file payload is required." });
+      return;
+    }
+    try {
+      const doc = saveAsNewPdfDocument({
+        sourceDocumentId: req.params.documentId,
+        ownerId: req.user!.id,
+        createdBy: actorName(req),
+        buffer: req.file.buffer,
+        title: req.body?.title,
+      });
+      if (!doc) {
+        res.status(404).json({ error: "Source document not found." });
+        return;
+      }
+      if (doc === "forbidden") {
+        res.status(403).json({ error: "Access denied." });
+        return;
+      }
+      res.status(201).json({ document: doc });
+    } catch (err) {
+      res.status(422).json({
+        error: err instanceof Error ? err.message : "Save As New PDF failed.",
+      });
+    }
+  }
+);
+
+documentsRouter.post(
+  "/documents/:documentId/open-as-pdf",
+  async (req: Request, res: Response) => {
+    const found = getAuthorizedDocument(req.params.documentId, req.user!.id);
+    if (!found) {
+      res.status(404).json({ error: "Document not found." });
+      return;
+    }
+    if (found === "forbidden") {
+      res.status(403).json({ error: "Access denied." });
+      return;
+    }
+    if (found.row.editor_type === "pdf") {
+      res.json({ document: found.document });
+      return;
+    }
+    try {
+      const tiptapJson = found.document.draft?.nativeJson || { type: "doc", content: [] };
+      const pageCfg = found.document.draft!.pageConfiguration;
+      const html = renderDocumentToHtml({
+        title: found.row.title,
+        tiptapJson,
+        themeConfig: found.document.draft!.themeConfiguration,
+        pageConfig: pageCfg,
+        versionNumber: found.document.currentVersion?.versionNumber,
+      });
+      const pdfBuffer = await renderHtmlToPdfBuffer({
+        html,
+        pageConfig: pageCfg,
+        title: found.row.title,
+      });
+      const pdfDoc = importPdfIntoProject({
+        projectId: found.row.project_id,
+        ownerId: req.user!.id,
+        createdBy: actorName(req),
+        filename: `${found.row.title}.pdf`,
+        buffer: pdfBuffer,
+        title: `${found.row.title} (PDF Derivative)`,
+        originDocumentId: found.row.id,
+        originVersionId: found.row.current_version_id,
+      });
+      res.status(201).json({ document: pdfDoc });
+    } catch (err) {
+      res.status(422).json({
+        error: err instanceof Error ? err.message : "Failed to create PDF derivative.",
+      });
+    }
+  }
+);
+
+documentsRouter.get("/documents/:documentId/capabilities", (req: Request, res: Response) => {
+  const found = getAuthorizedDocument(req.params.documentId, req.user!.id);
+  if (!found) {
+    res.status(404).json({ error: "Document not found." });
+    return;
+  }
+  if (found === "forbidden") {
+    res.status(403).json({ error: "Access denied." });
+    return;
+  }
+  res.json({ capabilities: getPdfEditingCapabilities() });
+});
+
+// ---------- Versions ----------
+documentsRouter.get("/documents/:documentId/versions", (req: Request, res: Response) => {
+  const versions = listDocumentVersions(req.params.documentId, req.user!.id);
+  if (!versions) {
+    res.status(404).json({ error: "Document not found." });
+    return;
+  }
+  if (versions === "forbidden") {
+    res.status(403).json({ error: "Access denied." });
+    return;
+  }
+  res.json({ versions });
+});
+
+documentsRouter.post(
+  "/documents/:documentId/versions",
+  async (req: Request, res: Response) => {
+    try {
+      const result = await createVisualDocumentVersion({
+        documentId: req.params.documentId,
+        ownerId: req.user!.id,
+        createdBy: actorName(req),
+        versionName:
+          typeof req.body?.versionName === "string" ? req.body.versionName : "",
+        versionDescription:
+          typeof req.body?.versionDescription === "string"
+            ? req.body.versionDescription
+            : undefined,
+        expectedDraftRevision:
+          typeof req.body?.expectedDraftRevision === "number"
+            ? req.body.expectedDraftRevision
+            : undefined,
+      });
+      res.status(201).json(result);
+    } catch (err) {
+      if (err instanceof VisualVersionError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to create version.",
+      });
+    }
+  }
+);
+
+documentsRouter.get(
+  "/documents/:documentId/versions/:versionId/pdf",
+  async (req: Request, res: Response) => {
+    try {
+      const out = await getHistoricalVersionPdf(
+        req.params.documentId,
+        req.params.versionId,
+        req.user!.id
+      );
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader(
+        "Content-Disposition",
+        buildContentDisposition("inline", out.filename)
+      );
+      res.setHeader("Cache-Control", "private, no-store");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.send(out.buffer);
+    } catch (err) {
+      if (err instanceof VisualVersionError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to load historical PDF.",
+      });
+    }
+  }
+);
+
+documentsRouter.get(
+  "/documents/:documentId/versions/:versionId",
+  (req: Request, res: Response) => {
+    const ver = getDocumentVersion(
+      req.params.documentId,
+      req.params.versionId,
+      req.user!.id
+    );
+    if (!ver) {
+      res.status(404).json({ error: "Version not found." });
+      return;
+    }
+    if (ver === "forbidden") {
+      res.status(403).json({ error: "Access denied." });
+      return;
+    }
+    res.json({ version: ver });
+  }
+);
+
+documentsRouter.get(
+  "/documents/:documentId/versions/:versionId/preview",
+  (req: Request, res: Response) => {
+    const found = getAuthorizedDocument(req.params.documentId, req.user!.id);
+    if (!found) {
+      res.status(404).json({ error: "Document not found." });
+      return;
+    }
+    if (found === "forbidden") {
+      res.status(403).json({ error: "Access denied." });
+      return;
+    }
+    const ver = getDocumentVersion(
+      req.params.documentId,
+      req.params.versionId,
+      req.user!.id
+    );
+    if (!ver || ver === "forbidden") {
+      res.status(404).json({ error: "Version not found." });
+      return;
+    }
+    if (found.row.editor_type === "pdf") {
+      if (!ver.pdfAssetId) {
+        res.status(404).json({ error: "PDF bytes missing." });
+        return;
+      }
+      res.json({
+        editorType: "pdf",
+        assetUrl: `/api/assets/${ver.pdfAssetId}`,
+        versionNumber: ver.versionNumber,
+      });
+      return;
+    }
+    const html = renderDocumentToHtml({
+      title: found.row.title,
+      tiptapJson: ver.nativeJson || { type: "doc", content: [] },
+      themeConfig: ver.themeSnapshot,
+      pageConfig: ver.pageConfigurationSnapshot,
+      versionNumber: ver.versionNumber,
+    });
+    res.json({ editorType: "native", html, versionNumber: ver.versionNumber });
+  }
+);
+
+documentsRouter.post(
+  "/documents/:documentId/versions/compare",
+  async (req: Request, res: Response) => {
+    const { leftVersionId, rightVersionId } = req.body ?? {};
+    if (!leftVersionId || !rightVersionId) {
+      res.status(422).json({ error: "leftVersionId and rightVersionId are required." });
+      return;
+    }
+    try {
+      const found = getAuthorizedDocument(req.params.documentId, req.user!.id);
+      if (!found) {
+        res.status(404).json({ error: "Document not found." });
+        return;
+      }
+      if (found === "forbidden") {
+        res.status(403).json({ error: "Access denied." });
+        return;
+      }
+      const nj = found.document.draft?.nativeJson as { format?: string } | undefined;
+      if (found.row.editor_type === "native" && nj?.format === "briefready_visual_document") {
+        const diff = compareVisualDocumentVersions({
+          documentId: req.params.documentId,
+          ownerId: req.user!.id,
+          leftVersionId,
+          rightVersionId,
+        });
+        res.json({ comparison: diff });
+        return;
+      }
+
+      const diff = await compareDocumentVersions({
+        documentId: req.params.documentId,
+        ownerId: req.user!.id,
+        leftVersionId,
+        rightVersionId,
+      });
+      if (!diff) {
+        res.status(404).json({ error: "Document or version not found." });
+        return;
+      }
+      if (diff === "forbidden") {
+        res.status(403).json({ error: "Access denied." });
+        return;
+      }
+      res.json({ comparison: diff });
+    } catch (err) {
+      if (err instanceof VisualVersionError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(422).json({
+        error: err instanceof Error ? err.message : "Comparison failed.",
+      });
+    }
+  }
+);
+
+documentsRouter.post(
+  "/documents/:documentId/versions/:versionId/restore",
+  async (req: Request, res: Response) => {
+    try {
+      const found = getAuthorizedDocument(req.params.documentId, req.user!.id);
+      if (!found) {
+        res.status(404).json({ error: "Document not found." });
+        return;
+      }
+      if (found === "forbidden") {
+        res.status(403).json({ error: "Access denied." });
+        return;
+      }
+      const nj = found.document.draft?.nativeJson as { format?: string } | undefined;
+      if (found.row.editor_type === "native" && nj?.format === "briefready_visual_document") {
+        const result = await restoreVisualDocumentVersion({
+          documentId: req.params.documentId,
+          versionId: req.params.versionId,
+          ownerId: req.user!.id,
+          restoredBy: actorName(req),
+          expectedDraftRevision:
+            typeof req.body?.expectedDraftRevision === "number"
+              ? req.body.expectedDraftRevision
+              : undefined,
+          createRecoveryCheckpoint:
+            typeof req.body?.createRecoveryCheckpoint === "boolean"
+              ? req.body.createRecoveryCheckpoint
+              : true,
+        });
+        res.json(result);
+        return;
+      }
+
+      const doc = restoreDocumentVersion({
+        documentId: req.params.documentId,
+        versionId: req.params.versionId,
+        ownerId: req.user!.id,
+        createdBy: actorName(req),
+      });
+      if (!doc) {
+        res.status(404).json({ error: "Document or version not found." });
+        return;
+      }
+      if (doc === "forbidden") {
+        res.status(403).json({ error: "Access denied." });
+        return;
+      }
+      res.json({ document: doc });
+    } catch (err) {
+      if (err instanceof VisualVersionError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Restore failed.",
+      });
+    }
+  }
+);
+
+// ---------- Exports ----------
+documentsRouter.post(
+  "/documents/:documentId/exports",
+  async (req: Request, res: Response) => {
+    const format = req.body?.format as ExportFormatType | undefined;
+    const allowedFormats: ExportFormatType[] = [
+      "pdf",
+      "docx",
+      "md",
+      "txt",
+      "png",
+      "jpeg",
+      "csv",
+      "xlsx",
+    ];
+    if (!format || !allowedFormats.includes(format)) {
+      res.status(422).json({ error: "Unsupported export format." });
+      return;
+    }
+    try {
+      const out = await exportDocumentVersion({
+        documentId: req.params.documentId,
+        documentVersionId: req.body?.documentVersionId,
+        ownerId: req.user!.id,
+        createdBy: actorName(req),
+        format,
+        settings: req.body?.settings,
+      });
+      if (!out) {
+        res.status(404).json({ error: "Document not found." });
+        return;
+      }
+      if (out === "forbidden") {
+        res.status(403).json({ error: "Access denied." });
+        return;
+      }
+      res.status(201).json({ exportRecord: out });
+    } catch (err) {
+      res.status(422).json({
+        error: err instanceof Error ? err.message : "Export failed.",
+      });
+    }
+  }
+);
+
+documentsRouter.get("/documents/:documentId/exports", (req: Request, res: Response) => {
+  const exportsList = listDocumentExports(req.params.documentId, req.user!.id);
+  if (!exportsList) {
+    res.status(404).json({ error: "Document not found." });
+    return;
+  }
+  if (exportsList === "forbidden") {
+    res.status(403).json({ error: "Access denied." });
+    return;
+  }
+  res.json({ exports: exportsList });
+});
+
+documentsRouter.get("/exports/:exportId/download", (req: Request, res: Response) => {
+  const found = getAuthorizedExportDownload(req.params.exportId, req.user!.id);
+  if (!found) {
+    res.status(404).json({ error: "Export not found." });
+    return;
+  }
+  if (found === "forbidden") {
+    res.status(403).json({ error: "Access denied." });
+    return;
+  }
+  res.setHeader("Content-Type", found.meta.content_type);
+  res.setHeader(
+    "Content-Disposition",
+    buildContentDisposition("attachment", found.meta.original_filename)
+  );
+  res.send(found.buffer);
+});
+
+// ---------- Level 7: Export Centre ----------
+documentsRouter.post(
+  "/documents/:documentId/export-centre",
+  async (req: Request, res: Response) => {
+    const format = req.body?.format as ExportCentreDocFormat | undefined;
+    const allowed: ExportCentreDocFormat[] = ["pdf", "docx", "html", "markdown", "png"];
+    if (!format || !allowed.includes(format)) {
+      res.status(400).json({ error: "Invalid document export format." });
+      return;
+    }
+    try {
+      const result = await exportVisualOrPdfDocument({
+        documentId: req.params.documentId,
+        ownerId: req.user!.id,
+        format,
+        documentVersionId:
+          typeof req.body?.documentVersionId === "string"
+            ? req.body.documentVersionId
+            : undefined,
+        expectedDraftRevision:
+          typeof req.body?.expectedDraftRevision === "number"
+            ? req.body.expectedDraftRevision
+            : undefined,
+        filename:
+          typeof req.body?.filename === "string" ? req.body.filename : undefined,
+        pageRange:
+          typeof req.body?.pageRange === "string" ? req.body.pageRange : undefined,
+        imageDpi:
+          req.body?.imageDpi === 96 || req.body?.imageDpi === 150 || req.body?.imageDpi === 200
+            ? req.body.imageDpi
+            : undefined,
+        flattenAnnotations: Boolean(req.body?.flattenAnnotations),
+      });
+      res.status(201).json({ exportResult: result });
+    } catch (err) {
+      if (err instanceof ExportCentreError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Document export failed.",
+      });
+    }
+  }
+);
+
+documentsRouter.post(
+  "/projects/:projectId/export-data",
+  async (req: Request, res: Response) => {
+    const format = req.body?.format as ExportCentreDataFormat | undefined;
+    const allowed: ExportCentreDataFormat[] = ["xlsx", "csv", "json"];
+    if (!format || !allowed.includes(format)) {
+      res.status(400).json({ error: "Invalid project data export format." });
+      return;
+    }
+    try {
+      const result = await exportProjectStructuredData({
+        projectId: req.params.projectId,
+        ownerId: req.user!.id,
+        format,
+        filename:
+          typeof req.body?.filename === "string" ? req.body.filename : undefined,
+        worksheets: Array.isArray(req.body?.worksheets)
+          ? (req.body.worksheets as ProjectWorksheetKey[])
+          : undefined,
+        csvCollections: Array.isArray(req.body?.csvCollections)
+          ? (req.body.csvCollections as CsvCollectionKey[])
+          : undefined,
+      });
+      res.status(201).json({ exportResult: result });
+    } catch (err) {
+      if (err instanceof ExportCentreError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Project data export failed.",
+      });
+    }
+  }
+);
+
+documentsRouter.post(
+  "/export-centre/bundle",
+  async (req: Request, res: Response) => {
+    const projectId = req.body?.projectId;
+    if (typeof projectId !== "string" || !projectId.trim()) {
+      res.status(400).json({ error: "projectId is required." });
+      return;
+    }
+    try {
+      const result = await exportCentreBundle({
+        ownerId: req.user!.id,
+        projectId,
+        documentId:
+          typeof req.body?.documentId === "string" ? req.body.documentId : undefined,
+        documentVersionId:
+          typeof req.body?.documentVersionId === "string"
+            ? req.body.documentVersionId
+            : undefined,
+        expectedDraftRevision:
+          typeof req.body?.expectedDraftRevision === "number"
+            ? req.body.expectedDraftRevision
+            : undefined,
+        filename:
+          typeof req.body?.filename === "string" ? req.body.filename : undefined,
+        documentFormats: Array.isArray(req.body?.documentFormats)
+          ? (req.body.documentFormats as ExportCentreDocFormat[])
+          : [],
+        projectDataFormats: Array.isArray(req.body?.projectDataFormats)
+          ? (req.body.projectDataFormats as ExportCentreDataFormat[])
+          : [],
+        pageRange:
+          typeof req.body?.pageRange === "string" ? req.body.pageRange : undefined,
+        imageDpi:
+          req.body?.imageDpi === 96 || req.body?.imageDpi === 150 || req.body?.imageDpi === 200
+            ? req.body.imageDpi
+            : undefined,
+        worksheets: Array.isArray(req.body?.worksheets)
+          ? (req.body.worksheets as ProjectWorksheetKey[])
+          : undefined,
+        csvCollections: Array.isArray(req.body?.csvCollections)
+          ? (req.body.csvCollections as CsvCollectionKey[])
+          : undefined,
+      });
+      res.status(201).json({ exportResult: result });
+    } catch (err) {
+      if (err instanceof ExportCentreError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Export bundle failed.",
+      });
+    }
+  }
+);
+
+documentsRouter.get(
+  "/export-centre/downloads/:assetId",
+  (req: Request, res: Response) => {
+    const found = getAuthorizedExportAsset(req.params.assetId, req.user!.id);
+    if (!found) {
+      res.status(404).json({ error: "Export file not found." });
+      return;
+    }
+    if (found === "forbidden") {
+      res.status(403).json({ error: "Access denied." });
+      return;
+    }
+    res.setHeader("Content-Type", found.meta.content_type);
+    res.setHeader(
+      "Content-Disposition",
+      buildContentDisposition("attachment", found.meta.original_filename)
+    );
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "private, no-store");
+    res.send(found.buffer);
+  }
+);
