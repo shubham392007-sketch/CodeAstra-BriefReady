@@ -1,4 +1,7 @@
+import { runtimeFontRouter } from "./documents/runtimeFontCatalog.js";
 import crypto from "node:crypto";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import cookieParser from "cookie-parser";
 import express, { type Request, type Response } from "express";
 import fs from "node:fs";
@@ -6,6 +9,8 @@ import {
   createGuestWorkspaceUser,
   createSessionForUser,
   hashPassword,
+  isLocalGuestModePermitted,
+  isProductionAuthMisconfigured,
   requireUser,
   resolveUserFromRequestAsync,
   verifyPassword,
@@ -14,6 +19,7 @@ import { deleteUserFromCloud, ensureCloudSchema } from "./cloudSync.js";
 import { getDb } from "./db.js";
 import { analysisRouter, globalHistoryRouter } from "./routes/analysis.js";
 import { briefsRouter } from "./routes/briefs.js";
+import { documentsRouter } from "./routes/documents.js";
 import { projectsRouter } from "./routes/projects.js";
 import { ragRouter } from "./routes/rag.js";
 import { sourcesRouter } from "./routes/sources.js";
@@ -25,7 +31,7 @@ import {
   isSupabaseConfigured,
 } from "./supabase.js";
 
-export function createApp() {
+export function createApp(rateLimitTest?: { windowMs: number; apiLimit: number }) {
   getDb();
   void ensureCloudSchema().catch(() => undefined);
 
@@ -71,20 +77,35 @@ export function createApp() {
     next();
   });
 
-  // Sliding-window rate limiter (auth + general API)
+  // Keep visual preview traffic out of the ordinary API and session buckets.
   const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+  let nextBucketCleanup = 0;
   app.use("/api", (req, res, next) => {
-    const isAuth = req.path.startsWith("/auth/");
-    const limit = isAuth ? 40 : 600;
-    const windowMs = 60_000;
-    const key = `${req.ip || "local"}:${isAuth ? "auth" : "api"}`;
+    const isAuthMe = req.path === "/auth/me";
+    const isMutatingAuth = req.path.startsWith("/auth/") && !isAuthMe;
+    const isVisualPreview = /^(?:GET|POST)$/.test(req.method) &&
+      /^\/visual-designs\/[^/]+\/(?:preview\.pdf|project-preview\.pdf|(?:project-preview\/)?pages\/[^/]+\.png)\/?$/i.test(req.path);
+    const bucketType = isMutatingAuth ? "auth" : isAuthMe ? "auth_me" : isVisualPreview ? "visual_preview" : "api";
+    const localDev = process.env.NODE_ENV !== "production" &&
+      /^(127\.0\.0\.1|::1|::ffff:127\.0\.0\.1)$/.test(req.socket.remoteAddress ?? "");
+    const apiLimit = rateLimitTest?.apiLimit ?? (localDev ? 2400 : 600);
+    const limit = isMutatingAuth ? 40 : isAuthMe ? 120 : apiLimit;
+    const windowMs = rateLimitTest?.windowMs ?? 60_000;
+    const key = `${req.ip || "local"}:${bucketType}`;
     const now = Date.now();
+    if (now >= nextBucketCleanup) {
+      for (const [bucketKey, entry] of rateBuckets) {
+        if (entry.resetAt <= now) rateBuckets.delete(bucketKey);
+      }
+      nextBucketCleanup = now + windowMs;
+    }
     const bucket = rateBuckets.get(key);
     if (!bucket || now >= bucket.resetAt) {
       rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
     } else {
       bucket.count += 1;
       if (bucket.count > limit) {
+        res.setHeader("Retry-After", String(Math.ceil((bucket.resetAt - now) / 1000)));
         res.status(429).json({
           error: "Too many requests. Please wait a moment and try again.",
         });
@@ -103,6 +124,13 @@ export function createApp() {
 
   // Session & Supabase JWT authentication
   app.get("/api/auth/me", async (req: Request, res: Response) => {
+    if (isProductionAuthMisconfigured()) {
+      res.status(503).json({
+        error: "Authentication service is not configured for production.",
+      });
+      return;
+    }
+
     const authHeader = req.headers.authorization;
     if (authHeader?.startsWith("Bearer ")) {
       const verified = await resolveUserFromRequestAsync(req);
@@ -124,7 +152,7 @@ export function createApp() {
 
     let user = await resolveUserFromRequestAsync(req);
     if (!user) {
-      if (isSupabaseConfigured()) {
+      if (!isLocalGuestModePermitted()) {
         res.status(401).json({
           error:
             "Authentication required. Please sign in to your BriefReady freelancer account.",
@@ -316,6 +344,8 @@ export function createApp() {
   app.use("/api/projects/:id/analysis", analysisRouter);
   app.use("/api/projects/:id/brief", briefsRouter);
   app.use("/api/analysis/history", globalHistoryRouter);
+  app.use("/api", runtimeFontRouter);
+  app.use("/api", documentsRouter);
 
   // Global safe error handler (never leaks stack traces or secrets)
   app.use(
@@ -337,8 +367,9 @@ export function createApp() {
 }
 
 const isMain =
-  process.argv[1] &&
-  import.meta.url.endsWith(process.argv[1].replace(/\\/g, "/"));
+  Boolean(process.argv[1]) &&
+  path.resolve(fileURLToPath(import.meta.url)).toLowerCase() ===
+    path.resolve(process.argv[1]).toLowerCase();
 
 if (isMain) {
   const port = Number(process.env.PORT || 4000);

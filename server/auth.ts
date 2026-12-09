@@ -120,6 +120,16 @@ export function resolveUserFromRequest(req: Request): AuthenticatedUser | null {
   };
 }
 
+export function isProductionAuthMisconfigured(): boolean {
+  return process.env.NODE_ENV === "production" && !isSupabaseConfigured();
+}
+
+export function isLocalGuestModePermitted(): boolean {
+  if (process.env.NODE_ENV === "production") return false;
+  if (isSupabaseConfigured()) return false;
+  return process.env.BRIEFREADY_ALLOW_LOCAL_GUEST !== "false";
+}
+
 export function createGuestWorkspaceUser(res: Response): AuthenticatedUser {
   const db = getDb();
   const id = `usr_${crypto.randomUUID()}`;
@@ -223,6 +233,12 @@ export async function requireUser(
   res: Response,
   next: NextFunction
 ): Promise<void> {
+  if (isProductionAuthMisconfigured()) {
+    res.status(503).json({
+      error: "Authentication service is not configured for production.",
+    });
+    return;
+  }
   try {
     const user = await resolveUserFromRequestAsync(req);
     if (!user) {

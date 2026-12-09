@@ -20,6 +20,7 @@ import {
   testOllamaConnection,
   testSarvamConnection,
 } from "../providers.js";
+import { ProjectDocumentDataService } from "../services/projectDocumentDataService.js";
 
 export const projectsRouter = Router();
 projectsRouter.use(requireUser);
@@ -282,6 +283,25 @@ projectsRouter.get("/:id", async (req: Request, res: Response) => {
       progress_counts: computeProjectProgressCounts(project.id),
     },
   });
+});
+
+projectsRouter.get("/:id/document-data", (req: Request, res: Response) => {
+  const project = assertProjectOwnership(req.params.id, req.user!.id, res);
+  if (!project) return;
+
+  const data = ProjectDocumentDataService.getProjectDocumentData(
+    project.id,
+    req.user!.id
+  );
+  if (!data) {
+    res.status(404).json({ error: "Project not found." });
+    return;
+  }
+  if (data === "forbidden") {
+    res.status(403).json({ error: "Forbidden: you do not own this project." });
+    return;
+  }
+  res.json(data);
 });
 
 projectsRouter.patch("/:id", async (req: Request, res: Response) => {
