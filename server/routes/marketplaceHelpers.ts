@@ -321,7 +321,7 @@ export interface ApplicationRow {
   display_name?: string;
 }
 
-export function isParticipant(applicationId: string, userId: string) {
+export function isParticipant(applicationId: string, _userId?: string) {
   return getDb()
     .prepare(
       `SELECT a.*, l.owner_id FROM marketplace_applications a

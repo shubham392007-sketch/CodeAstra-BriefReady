@@ -1,21 +1,13 @@
 import crypto from "node:crypto";
 import { triggerProjectCloudSync } from "../cloudSync.js";
-import { decryptSecret } from "../crypto.js";
 import { getDb } from "../db.js";
 import { searchProjectEvidence } from "../intelligence/rag.js";
-import { DEFAULT_OLLAMA_BASE_URL } from "../providers.js";
 import { generateOrUpdateProjectBrief } from "../briefs/generator.js";
 import {
   generateValidatedClarifications,
   type PreviousClarificationSnapshot,
 } from "./clarifications.js";
-import { OllamaReasoningAdapter } from "./ollamaAdapter.js";
-import {
-  SarvamReasoningAdapter,
-  buildStandardBriefSections,
-} from "./sarvamAdapter.js";
 import type {
-  AIReasoningProvider,
   AnalysisContextInput,
   AnalysisJobStatus,
   GenerationDiagnostics,
@@ -772,7 +764,7 @@ export async function runProjectAnalysis(params: {
     signal,
   });
 
-  const briefSections = await adapter.generate_brief_sections(
+  await adapter.generate_brief_sections(
     validated.summary,
     validated.requirements
   );
