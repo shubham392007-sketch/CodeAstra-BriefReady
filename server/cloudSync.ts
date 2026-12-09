@@ -15,6 +15,7 @@ let marketplaceHydratedAt = 0;
 let marketplaceHydration: Promise<void> | null = null;
 const hydratedUsers = new Map<string, number>();
 const inflightHydrations = new Map<string, Promise<void>>();
+const inflightProjectHydrations = new Map<string, Promise<void>>();
 const inflightProjectSyncs = new Map<string, Promise<void>>();
 
 const HYDRATE_TTL_MS = 60_000;
@@ -1399,6 +1400,17 @@ export async function hydrateUserFromCloud(
         for (const spec of TABLE_SPECS) {
           if (spec.table === "projects") {
             tableResults.push({ rows: pgProjects });
+          } else if (spec.table === "rag_chunks") {
+            try {
+              tableResults.push(
+                await client.query<Record<string, unknown>>(
+                  `SELECT * FROM ${spec.table} WHERE project_id = ANY($1::text[])`,
+                  [projectIds]
+                )
+              );
+            } catch {
+              tableResults.push({ rows: [] });
+            }
           } else {
             tableResults.push(
               await client.query<Record<string, unknown>>(
@@ -1445,6 +1457,99 @@ export async function hydrateUserFromCloud(
   })();
 
   inflightHydrations.set(userId, task);
+  return task;
+}
+
+export async function hydrateSingleProjectFromCloud(
+  projectId: string,
+  userId: string
+): Promise<void> {
+  if (!isCloudSyncEnabled()) return;
+  const key = `${userId}:${projectId}`;
+  const inflight = inflightProjectHydrations.get(key);
+  if (inflight) return inflight;
+
+  const task = (async () => {
+    try {
+      await ensureCloudSchema();
+      const db = getDb();
+      const client = await connectWithFallback();
+      try {
+        const projRes = await client.query<Record<string, unknown>>(
+          `SELECT DISTINCT p.*
+           FROM projects p
+           LEFT JOIN workspaces w
+             ON (w.id = p.workspace_id OR (p.workspace_id IS NULL AND w.owner_id::text = p.owner_id::text))
+           LEFT JOIN workspace_members wm
+             ON wm.workspace_id = w.id AND wm.user_id::text = $1 AND wm.status = 'active'
+           LEFT JOIN workspace_project_access wpa
+             ON wpa.project_id = p.id AND wpa.user_id::text = $1
+           WHERE p.id = $2
+             AND (
+               p.owner_id::text = $1
+               OR (
+                 wm.id IS NOT NULL
+                 AND (
+                   wm.role = 'owner'
+                   OR wm.project_scope = 'all'
+                   OR (wm.project_scope = 'selected' AND wpa.id IS NOT NULL)
+                 )
+               )
+             )`,
+          [userId, projectId]
+        );
+        const pgProjects = projRes.rows;
+        if (pgProjects.length === 0) return;
+
+        const tableData = new Map<string, Array<Record<string, unknown>>>();
+        for (const spec of TABLE_SPECS) {
+          if (spec.table === "projects") {
+            tableData.set(spec.table, pgProjects);
+          } else {
+            try {
+              const res = await client.query<Record<string, unknown>>(
+                `SELECT * FROM ${spec.table} WHERE project_id = $1`,
+                [projectId]
+              );
+              tableData.set(spec.table, res.rows);
+            } catch (tableErr) {
+              if (spec.table === "rag_chunks") {
+                tableData.set(spec.table, []);
+              } else {
+                throw tableErr;
+              }
+            }
+          }
+        }
+
+        db.exec("BEGIN");
+        try {
+          for (const spec of TABLE_SPECS) {
+            upsertSqliteRows(
+              spec.table,
+              spec.columns,
+              tableData.get(spec.table) ?? []
+            );
+          }
+          db.exec("COMMIT");
+        } catch (err) {
+          db.exec("ROLLBACK");
+          throw err;
+        }
+      } finally {
+        client.release();
+      }
+    } catch (err) {
+      console.warn(
+        "[BriefReady:CloudSync] hydrateSingleProjectFromCloud failed:",
+        err instanceof Error ? err.message : err
+      );
+    } finally {
+      inflightProjectHydrations.delete(key);
+    }
+  })();
+
+  inflightProjectHydrations.set(key, task);
   return task;
 }
 

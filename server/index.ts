@@ -3,7 +3,17 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { requireFreelancer, requireUser } from "./auth.js";
-import { closeCloudSyncPool, deleteUserFromCloud, ensureCloudSchema, syncMarketplaceToCloud } from "./cloudSync.js";
+import {
+  closeCloudSyncPool,
+  deleteUserFromCloud,
+  ensureCloudSchema,
+  hasLocalProjectsForUser,
+  hydrateSingleProjectFromCloud,
+  hydrateUserFromCloud,
+  hydrateWorkspacesForUser,
+  isCloudSyncEnabled,
+  syncMarketplaceToCloud,
+} from "./cloudSync.js";
 import { validateEncryptionKeyConfig } from "./crypto.js";
 import { closeDb, getDb, STORAGE_DIR } from "./db.js";
 import { recoverInterruptedSourceJobs } from "./intelligence/pipeline.js";
@@ -415,8 +425,43 @@ export function createApp() {
     }
   );
 
+  async function ensureUserCloudHydrated(
+    req: Request,
+    _res: Response,
+    next: express.NextFunction
+  ) {
+    try {
+      const userId = req.user?.id;
+      if (userId && isCloudSyncEnabled()) {
+        const projectId =
+          typeof req.params.id === "string" && req.params.id !== "capabilities"
+            ? req.params.id
+            : null;
+        const db = getDb();
+        const missingProject = projectId
+          ? !db.prepare("SELECT 1 FROM projects WHERE id = ?").get(projectId)
+          : false;
+        if (projectId && missingProject) {
+          await Promise.all([
+            hydrateWorkspacesForUser(userId).catch(() => undefined),
+            hydrateSingleProjectFromCloud(projectId, userId).catch(() => undefined),
+          ]);
+        } else if (!projectId && !hasLocalProjectsForUser(userId)) {
+          await Promise.all([
+            hydrateWorkspacesForUser(userId).catch(() => undefined),
+            hydrateUserFromCloud(userId).catch(() => undefined),
+          ]);
+        }
+      }
+    } catch {
+      // Fall through to route handler
+    }
+    next();
+  }
+
   app.use("/api/workspaces", workspacesRouter);
   app.use("/api/invitations", invitationsRouter);
+  app.use("/api/projects/:id", requireUser, requireFreelancer, ensureUserCloudHydrated);
   app.use("/api/projects", requireUser, requireFreelancer, projectsRouter);
   app.use("/api/client", clientRouter);
   app.use("/api/marketplace", marketplaceRouter);
@@ -424,7 +469,13 @@ export function createApp() {
   app.use("/api/projects/:id/rag", requireUser, requireFreelancer, ragRouter);
   app.use("/api/projects/:id/analysis", requireUser, requireFreelancer, analysisRouter);
   app.use("/api/projects/:id/brief", requireUser, requireFreelancer, briefsRouter);
-  app.use("/api/analysis/history", requireUser, requireFreelancer, globalHistoryRouter);
+  app.use(
+    "/api/analysis/history",
+    requireUser,
+    requireFreelancer,
+    ensureUserCloudHydrated,
+    globalHistoryRouter
+  );
 
   // Global safe error handler (never leaks stack traces or secrets)
   app.use(
