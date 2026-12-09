@@ -5,6 +5,7 @@ import path from 'path'
 export default defineConfig({
   plugins: [react()],
   optimizeDeps: {
+    entries: ['index.html'],
     include: [
       'lucide-react',
       'pdf-lib',
