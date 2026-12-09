@@ -14,7 +14,9 @@ let schemaReadyPromise: Promise<void> | null = null;
 let marketplaceHydratedAt = 0;
 let marketplaceHydration: Promise<void> | null = null;
 const hydratedUsers = new Map<string, number>();
+const hydratedWorkspaces = new Map<string, number>();
 const inflightHydrations = new Map<string, Promise<void>>();
+const inflightWorkspaceHydrations = new Map<string, Promise<void>>();
 const inflightProjectHydrations = new Map<string, Promise<void>>();
 const inflightProjectSyncs = new Map<string, Promise<void>>();
 
@@ -141,9 +143,9 @@ function buildPoolerConfig(): pg.PoolConfig | null {
       host:
         process.env.SUPABASE_DB_POOLER_HOST ||
         "aws-1-ap-northeast-2.pooler.supabase.com",
-      port: Number(
-        process.env.SUPABASE_DB_POOLER_PORT || (process.env.VERCEL ? 6543 : 5432)
-      ),
+      port: process.env.VERCEL
+        ? 6543
+        : Number(process.env.SUPABASE_DB_POOLER_PORT || 5432),
       database: parsed.pathname.replace(/^\//, "") || "postgres",
       user: `postgres.${ref}`,
       password: decodeURIComponent(parsed.password),
@@ -1418,30 +1420,21 @@ export async function hydrateUserFromCloud(
         }
 
         const projectIds = pgProjects.map((p) => String(p.id));
-        const tableResults: Array<{ rows: Array<Record<string, unknown>> }> = [];
-        for (const spec of TABLE_SPECS) {
-          if (spec.table === "projects") {
-            tableResults.push({ rows: pgProjects });
-          } else if (spec.table === "rag_chunks") {
-            try {
-              tableResults.push(
-                await client.query<Record<string, unknown>>(
-                  `SELECT * FROM ${spec.table} WHERE project_id = ANY($1::text[])`,
-                  [projectIds]
-                )
-              );
-            } catch {
-              tableResults.push({ rows: [] });
+        const activePool = getPool();
+        const tableResults = await Promise.all(
+          TABLE_SPECS.map((spec) => {
+            if (spec.table === "projects") {
+              return Promise.resolve({ rows: pgProjects });
             }
-          } else {
-            tableResults.push(
-              await client.query<Record<string, unknown>>(
-                `SELECT * FROM ${spec.table} WHERE project_id = ANY($1::text[])`,
-                [projectIds]
-              )
+            if (spec.table === "rag_chunks") {
+              return Promise.resolve({ rows: [] as Array<Record<string, unknown>> });
+            }
+            return activePool.query<Record<string, unknown>>(
+              `SELECT * FROM ${spec.table} WHERE project_id = ANY($1::text[])`,
+              [projectIds]
             );
-          }
-        }
+          })
+        );
 
         const tableData = new Map<string, Array<Record<string, unknown>>>();
         TABLE_SPECS.forEach((spec, idx) => {
@@ -1837,53 +1830,75 @@ export async function syncWorkspaceToCloud(workspaceId: string): Promise<void> {
   }
 }
 
-export async function hydrateWorkspacesForUser(userId: string): Promise<void> {
+export async function hydrateWorkspacesForUser(
+  userId: string,
+  force = false
+): Promise<void> {
   if (!isCloudSyncEnabled()) return;
-  try {
-    await ensureCloudSchema();
-    const client = await connectWithFallback();
-    try {
-      const wsRes = await client.query<{ id: string }>(
-        `SELECT DISTINCT w.id
-         FROM workspaces w
-         LEFT JOIN workspace_members wm ON wm.workspace_id = w.id
-         WHERE w.owner_id::text = $1
-            OR (wm.user_id::text = $1 AND wm.status = 'active')`,
-        [userId]
-      );
-      const wsIds = wsRes.rows.map((r) => r.id);
-      if (wsIds.length === 0) return;
+  const lastSync = hydratedWorkspaces.get(userId);
+  if (!force && lastSync && Date.now() - lastSync < HYDRATE_TTL_MS) {
+    return;
+  }
 
-      const results: Array<{ rows: Array<Record<string, unknown>> }> = [];
-      for (const spec of WORKSPACE_SPECS) {
-        results.push(
-          await client.query<Record<string, unknown>>(
-            `SELECT * FROM ${spec.table} WHERE ${spec.whereCol} = ANY($1::text[])`,
-            [wsIds]
+  const inflight = inflightWorkspaceHydrations.get(userId);
+  if (inflight) return inflight;
+
+  const task = (async () => {
+    try {
+      await ensureCloudSchema();
+      const client = await connectWithFallback();
+      try {
+        const wsRes = await client.query<{ id: string }>(
+          `SELECT DISTINCT w.id
+           FROM workspaces w
+           LEFT JOIN workspace_members wm ON wm.workspace_id = w.id
+           WHERE w.owner_id::text = $1
+              OR (wm.user_id::text = $1 AND wm.status = 'active')`,
+          [userId]
+        );
+        const wsIds = wsRes.rows.map((r) => r.id);
+        if (wsIds.length === 0) {
+          hydratedWorkspaces.set(userId, Date.now());
+          return;
+        }
+
+        const activePool = getPool();
+        const results = await Promise.all(
+          WORKSPACE_SPECS.map((spec) =>
+            activePool.query<Record<string, unknown>>(
+              `SELECT * FROM ${spec.table} WHERE ${spec.whereCol} = ANY($1::text[])`,
+              [wsIds]
+            )
           )
         );
-      }
 
-      const db = getDb();
-      db.exec("BEGIN");
-      try {
-        for (const [idx, spec] of WORKSPACE_SPECS.entries()) {
-          upsertSqliteRows(spec.table, spec.columns, results[idx].rows);
+        const db = getDb();
+        db.exec("BEGIN");
+        try {
+          for (const [idx, spec] of WORKSPACE_SPECS.entries()) {
+            upsertSqliteRows(spec.table, spec.columns, results[idx].rows);
+          }
+          db.exec("COMMIT");
+        } catch (err) {
+          db.exec("ROLLBACK");
+          throw err;
         }
-        db.exec("COMMIT");
-      } catch (err) {
-        db.exec("ROLLBACK");
-        throw err;
+        hydratedWorkspaces.set(userId, Date.now());
+      } finally {
+        client.release();
       }
+    } catch (err) {
+      console.warn(
+        "[BriefReady:CloudSync] hydrateWorkspacesForUser failed:",
+        err instanceof Error ? err.message : err
+      );
     } finally {
-      client.release();
+      inflightWorkspaceHydrations.delete(userId);
     }
-  } catch (err) {
-    console.warn(
-      "[BriefReady:CloudSync] hydrateWorkspacesForUser failed:",
-      err instanceof Error ? err.message : err
-    );
-  }
+  })();
+
+  inflightWorkspaceHydrations.set(userId, task);
+  return task;
 }
 
 export async function hydrateInvitationByTokenHashFromCloud(
