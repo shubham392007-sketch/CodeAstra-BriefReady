@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { triggerProjectCloudSync } from "../cloudSync.js";
 import { getDb } from "../db.js";
+import { shouldUseRemoteLocalWorker } from "../intelligence/pipeline.js";
 import { searchProjectEvidence } from "../intelligence/rag.js";
 import { generateOrUpdateProjectBrief } from "../briefs/generator.js";
 import {
@@ -157,7 +158,8 @@ export function recoverInterruptedAnalysisJobs(): number {
     .prepare(
       `SELECT id, project_id, status, confirm_replace_approved, diagnostics_json
        FROM analysis_jobs
-       WHERE status IN (${placeholders})
+       WHERE execution_target = 'cloud'
+         AND status IN (${placeholders})
        ORDER BY created_at ASC`
     )
     .all(...ACTIVE_ANALYSIS_JOB_STATUSES) as Array<{
@@ -331,30 +333,39 @@ export function startProjectAnalysisJob(params: {
     | { processing_mode: string; model_identifier: string }
     | undefined;
 
+  const mode: "online" | "offline" =
+    cfg?.processing_mode === "online" ? "online" : "offline";
+  const remoteWorker = shouldUseRemoteLocalWorker(mode);
   const jobId = `job_${crypto.randomUUID().slice(0, 12)}`;
   const now = new Date().toISOString();
   db.prepare(
     `INSERT INTO analysis_jobs (
       id, project_id, analysis_id, provider, model_identifier, status,
       confirm_replace_approved, error_message, diagnostics_json,
+      execution_target, progress_stage, idempotency_key,
       started_at, completed_at, created_at, updated_at
-    ) VALUES (?, ?, NULL, ?, ?, 'queued', ?, NULL, NULL, NULL, NULL, ?, ?)`
+    ) VALUES (?, ?, NULL, ?, ?, 'queued', ?, NULL, NULL, ?, ?, ?, NULL, NULL, ?, ?)`
   ).run(
     jobId,
     projectId,
-    cfg?.processing_mode === "online" ? "sarvam" : "ollama",
+    mode === "online" ? "sarvam" : "ollama",
     cfg?.model_identifier || "qwen3:8b",
     confirmReplaceApproved ? 1 : 0,
+    remoteWorker ? "local_worker" : "cloud",
+    remoteWorker ? "queued_for_local_worker" : "queued",
+    `anljob:${projectId}:${jobId}`,
     now,
     now
   );
   triggerProjectCloudSync(projectId);
 
-  scheduleAnalysisJobExecution({
-    jobId,
-    projectId,
-    confirmReplaceApproved,
-  });
+  if (!remoteWorker) {
+    scheduleAnalysisJobExecution({
+      jobId,
+      projectId,
+      confirmReplaceApproved,
+    });
+  }
 
   return { job: getAnalysisJob(projectId, jobId), duplicate: false };
 }
@@ -769,7 +780,84 @@ export async function runProjectAnalysis(params: {
     validated.requirements
   );
 
-  // Compute re-analysis diff if previous version exists
+  if (isJobCancelled(jobId, signal)) {
+    throw new Error("Analysis was cancelled.");
+  }
+
+  return persistCompletedAnalysisOutcome({
+    projectId: project.id,
+    jobId,
+    providerName: adapter.providerName,
+    modelIdentifier: adapter.modelIdentifier,
+    validated,
+    clarStage,
+    includedSourceIds,
+    sourceCoverage,
+    confirmReplaceApproved,
+    genDiagnostics,
+    recoveryAttempts,
+    prevAnalysis,
+    prevReqs,
+  });
+}
+
+export function persistCompletedAnalysisOutcome(params: {
+  projectId: string;
+  jobId?: string;
+  providerName: string;
+  modelIdentifier: string;
+  validated: ValidatedAnalysisOutput;
+  clarStage: Awaited<ReturnType<typeof generateValidatedClarifications>>;
+  includedSourceIds: string[];
+  sourceCoverage: Array<Record<string, unknown>>;
+  confirmReplaceApproved: boolean;
+  genDiagnostics?: GenerationDiagnostics | null;
+  recoveryAttempts?: number;
+  prevAnalysis?: { id: string; version_number: number } | undefined;
+  prevReqs?: Array<{
+    id: string;
+    title: string;
+    description: string;
+    status: string;
+    priority: string;
+    manually_edited: number;
+    user_approved: number;
+    reviewed: number;
+    rejected: number;
+    freelancer_note: string | null;
+  }>;
+}) {
+  const {
+    projectId,
+    jobId,
+    providerName,
+    modelIdentifier,
+    validated,
+    clarStage,
+    includedSourceIds,
+    sourceCoverage,
+    confirmReplaceApproved,
+    genDiagnostics,
+    recoveryAttempts = 0,
+  } = params;
+  const db = getDb();
+
+  const prevAnalysis =
+    params.prevAnalysis ??
+    (db
+      .prepare(
+        "SELECT id, version_number FROM analyses WHERE project_id = ? ORDER BY version_number DESC LIMIT 1"
+      )
+      .get(projectId) as { id: string; version_number: number } | undefined);
+
+  const prevReqs =
+    params.prevReqs ??
+    (prevAnalysis
+      ? (db
+          .prepare("SELECT * FROM requirements WHERE analysis_id = ?")
+          .all(prevAnalysis.id) as NonNullable<typeof params.prevReqs>)
+      : []);
+
   let diff: AnalysisDiff | null = null;
   if (prevAnalysis) {
     const prevByTitle = new Map(
@@ -810,10 +898,6 @@ export async function runProjectAnalysis(params: {
     };
   }
 
-  if (isJobCancelled(jobId, signal)) {
-    throw new Error("Analysis was cancelled.");
-  }
-
   const now = new Date().toISOString();
   const analysisId = `anl_${crypto.randomUUID().slice(0, 12)}`;
   const versionNumber = (prevAnalysis?.version_number ?? 0) + 1;
@@ -828,10 +912,10 @@ export async function runProjectAnalysis(params: {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       analysisId,
-      project.id,
+      projectId,
       versionNumber,
-      adapter.providerName,
-      adapter.modelIdentifier,
+      providerName,
+      modelIdentifier,
       validated.summary,
       JSON.stringify(validated.vague_terms),
       JSON.stringify(validated.missing_information),
@@ -889,7 +973,7 @@ export async function runProjectAnalysis(params: {
       insertReq.run(
         reqId,
         analysisId,
-        project.id,
+        projectId,
         req.req_code,
         preservePrev ? prevMatch!.title : req.title,
         preservePrev ? prevMatch!.description : req.description,
@@ -918,7 +1002,7 @@ export async function runProjectAnalysis(params: {
       insertClar.run(
         `clr_${crypto.randomUUID().slice(0, 12)}`,
         analysisId,
-        project.id,
+        projectId,
         linkedReqId,
         clar.req_code,
         clar.title,
@@ -940,7 +1024,7 @@ export async function runProjectAnalysis(params: {
     );
     db.prepare(
       "UPDATE projects SET status_label = ?, updated_at = ? WHERE id = ?"
-    ).run(hasUnclear ? "Needs Clarification" : "Brief Ready", now, project.id);
+    ).run(hasUnclear ? "Needs Clarification" : "Brief Ready", now, projectId);
 
     db.exec("COMMIT");
   } catch (err) {
@@ -949,7 +1033,7 @@ export async function runProjectAnalysis(params: {
   }
 
   generateOrUpdateProjectBrief({
-    projectId: project.id,
+    projectId,
     createdBy: "BriefReady Analysis",
     changeSummary: `Generated evidence-backed brief from Analysis v${versionNumber}.`,
     preserveManualEdits: true,
@@ -958,9 +1042,9 @@ export async function runProjectAnalysis(params: {
   const diagnosticsSummary = {
     analysis_id: analysisId,
     job_id: jobId ?? null,
-    project_id: project.id,
-    provider: adapter.providerName,
-    model: adapter.modelIdentifier,
+    project_id: projectId,
+    provider: providerName,
+    model: modelIdentifier,
     ...(genDiagnostics ?? {}),
     requirement_count: validated.requirements.length,
     unresolved_count: validated.requirements.filter(
@@ -980,8 +1064,8 @@ export async function runProjectAnalysis(params: {
     completed_at: new Date().toISOString(),
   });
 
-  triggerProjectCloudSync(project.id);
-  return getLatestAnalysisForProject(project.id);
+  triggerProjectCloudSync(projectId);
+  return getLatestAnalysisForProject(projectId);
 }
 
 export interface ProjectProgressCounts {

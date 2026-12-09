@@ -31,6 +31,7 @@ import {
   listAccessibleProjectsForUser,
   type ProjectRow,
 } from "../services/workspaceService.js";
+import { getLocalWorkerAvailability } from "../services/workerOrchestrator.js";
 import {
   deletePrivateStorageObjects,
   isSupabaseConfigured,
@@ -128,11 +129,35 @@ projectsRouter.get("/", async (req: Request, res: Response) => {
 projectsRouter.get("/capabilities", async (_req: Request, res: Response) => {
   const cloud = isCloudDeployment();
   const centralSarvamConfigured = Boolean(getCentralSarvamApiKey());
-  const offlineCheck = await testOllamaConnection(
-    DEFAULT_OLLAMA_BASE_URL,
-    DEFAULT_OFFLINE_MODEL
-  );
-  const offlineAvailable = offlineCheck.status === "Connected";
+  const workerSummary = await getLocalWorkerAvailability();
+
+  let offlineAvailable = false;
+  let offlineStatus = "Unavailable";
+  let offlineDetail = workerSummary.detail;
+
+  if (cloud || process.env.BRIEFREADY_USE_REMOTE_LOCAL_WORKER === "true") {
+    if (
+      (workerSummary.state === "online" || workerSummary.state === "busy") &&
+      workerSummary.models_ready
+    ) {
+      offlineAvailable = true;
+      offlineStatus = "Connected";
+    } else if (workerSummary.state === "offline") {
+      offlineAvailable = false;
+      offlineStatus = "Offline";
+    } else {
+      offlineAvailable = false;
+      offlineStatus = "Unavailable";
+    }
+  } else {
+    const offlineCheck = await testOllamaConnection(
+      DEFAULT_OLLAMA_BASE_URL,
+      DEFAULT_OFFLINE_MODEL
+    );
+    offlineAvailable = offlineCheck.status === "Connected";
+    offlineStatus = offlineCheck.status;
+    offlineDetail = offlineCheck.detail;
+  }
 
   res.json({
     cloud_deployment: cloud,
@@ -148,14 +173,15 @@ projectsRouter.get("/capabilities", async (_req: Request, res: Response) => {
     },
     offline: {
       available: offlineAvailable,
-      status: offlineCheck.status,
-      detail: offlineCheck.detail,
+      status: offlineStatus,
+      detail: offlineDetail,
       provider: "ollama",
       model: DEFAULT_OFFLINE_MODEL,
       base_url_loopback: isLoopbackUrl(DEFAULT_OLLAMA_BASE_URL),
       retrieval_mode: offlineAvailable ? "hybrid" : "keyword_only",
       semantic_available: offlineAvailable,
     },
+    worker: workerSummary,
   });
 });
 
@@ -594,6 +620,21 @@ projectsRouter.post("/:id/config/test", async (req: Request, res: Response) => {
       );
     }
     result = await testSarvamConnection(plaintextKey);
+  } else if (
+    isCloudDeployment() ||
+    process.env.BRIEFREADY_USE_REMOTE_LOCAL_WORKER === "true"
+  ) {
+    const workerSummary = await getLocalWorkerAvailability();
+    result = {
+      status:
+        (workerSummary.state === "online" || workerSummary.state === "busy") &&
+        workerSummary.models_ready
+          ? ("Connected" as const)
+          : workerSummary.state === "offline"
+            ? ("Connection Failed" as const)
+            : ("Unavailable" as const),
+      detail: workerSummary.detail,
+    };
   } else {
     result = await testOllamaConnection(
       cfg.ollama_base_url,

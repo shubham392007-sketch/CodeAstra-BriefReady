@@ -168,15 +168,13 @@ export const ProjectProviderConfigPanel: React.FC<
 
         <button
           type="button"
-          disabled={saving || (cloudOfflineUnavailable && mode !== "offline")}
+          disabled={saving}
           onClick={() => handleSaveMode("offline")}
           className={cn(
             "rounded-lg border-2 border-ink p-3.5 text-left transition-all",
-            cloudOfflineUnavailable
-              ? "cursor-not-allowed bg-taupe/40 opacity-70"
-              : mode === "offline"
-                ? "bg-[#D7F7E3] shadow-sticker"
-                : "bg-cream-2 hover:bg-cream"
+            mode === "offline"
+              ? "bg-[#D7F7E3] shadow-sticker"
+              : "bg-cream-2 hover:bg-cream"
           )}
         >
           <div className="flex items-center justify-between gap-2">
@@ -184,21 +182,32 @@ export const ProjectProviderConfigPanel: React.FC<
               <Cpu size={16} />
               <span>Offline Mode</span>
             </div>
-            {cloudOfflineUnavailable && (
-              <span className="rounded border border-ink bg-white px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase text-ink">
-                Unavailable in Cloud
-              </span>
-            )}
+            <span className="rounded border border-ink bg-white px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase text-ink">
+              {capabilities?.worker?.state === "online"
+                ? "Central Server Online"
+                : capabilities?.worker?.state === "busy"
+                  ? `Busy (${capabilities.worker.running_jobs} active)`
+                  : capabilities?.worker?.state === "offline"
+                    ? "Offline (Queues)"
+                    : cloudOfflineUnavailable
+                      ? "Central Server Unavailable"
+                      : "Local"}
+            </span>
           </div>
           <p className="mt-1 font-mono text-[10px] font-bold uppercase text-ink/70">
-            Powered by Local AI — Ollama
+            Powered by Central Local AI Server — Ollama
           </p>
           <p className="mt-1 font-ui text-[11px] text-ink/80">
-            {cloudOfflineUnavailable
-              ? capabilities?.offline.detail ||
-                "Local Ollama is unreachable from this cloud server. Use Online Mode instead."
-              : "Local processing using configured Ollama and RAG models."}
+            {capabilities?.worker?.detail ||
+              capabilities?.offline.detail ||
+              "Runs on BriefReady's central local AI server (qwen3:8b, glm-ocr, nomic-embed-text), not on your own device."}
           </p>
+          {capabilities?.worker && (capabilities.worker.queued_source_jobs + capabilities.worker.queued_analysis_jobs > 0) && (
+            <p className="mt-1 font-mono text-[10px] text-ink/70">
+              Queue: {capabilities.worker.queued_source_jobs} source(s),{" "}
+              {capabilities.worker.queued_analysis_jobs} analysis job(s) waiting
+            </p>
+          )}
         </button>
       </div>
 

@@ -1,6 +1,20 @@
 export type ProcessingMode = "online" | "offline";
 export type ProviderName = "sarvam" | "ollama";
 
+export interface WorkerAvailabilitySummary {
+  state: "online" | "busy" | "offline" | "unavailable";
+  label: string;
+  detail: string;
+  active_workers: number;
+  busy_workers: number;
+  queued_source_jobs: number;
+  queued_analysis_jobs: number;
+  running_jobs: number;
+  last_seen_at: string | null;
+  models_ready: boolean;
+  missing_models: string[];
+}
+
 export interface ProcessingCapabilities {
   cloud_deployment: boolean;
   online: {
@@ -22,6 +36,7 @@ export interface ProcessingCapabilities {
     retrieval_mode: "hybrid" | "keyword_only";
     semantic_available: boolean;
   };
+  worker?: WorkerAvailabilitySummary;
 }
 
 export interface WorkspaceUser {

@@ -13,6 +13,7 @@ import {
   hydrateUserFromCloud,
   hydrateWorkspacesForUser,
   isCloudSyncEnabled,
+  pingCloudPostgres,
   syncMarketplaceToCloud,
 } from "./cloudSync.js";
 import { validateEncryptionKeyConfig } from "./crypto.js";
@@ -27,7 +28,9 @@ import { marketplaceRouter } from "./routes/marketplace.js";
 import { projectsRouter } from "./routes/projects.js";
 import { ragRouter } from "./routes/rag.js";
 import { sourcesRouter } from "./routes/sources.js";
+import { workerRouter } from "./routes/worker.js";
 import { workspacesRouter } from "./routes/workspaces.js";
+import { getLocalWorkerAvailability } from "./services/workerOrchestrator.js";
 import {
   BUCKET_GENERATED,
   BUCKET_ORIGINALS,
@@ -104,7 +107,7 @@ export function createApp() {
         );
         res.setHeader(
           "Access-Control-Allow-Headers",
-          "Content-Type,Authorization"
+          "Content-Type,Authorization,X-Worker-Admin-Secret"
         );
       } else if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
         res.status(403).json({ error: "Cross-origin request blocked." });
@@ -149,8 +152,34 @@ export function createApp() {
 
   app.use(express.json({ limit: "2mb" }));
 
-  app.get("/api/health", (_req: Request, res: Response) => {
-    res.json({ ok: true, service: "briefready-api" });
+  app.get("/api/health", async (_req: Request, res: Response) => {
+    let sqliteOk = false;
+    try {
+      getDb().prepare("SELECT 1").get();
+      sqliteOk = true;
+    } catch {
+      sqliteOk = false;
+    }
+    const pg = await pingCloudPostgres().catch(() => ({
+      enabled: isCloudSyncEnabled(),
+      connected: false,
+      error: "Postgres health check failed",
+    }));
+    const worker = await getLocalWorkerAvailability().catch(() => null);
+    const ok = sqliteOk && (!pg.enabled || pg.connected);
+    res.status(sqliteOk ? 200 : 503).json({
+      ok,
+      service: "briefready-api",
+      db: { sqlite: sqliteOk, postgres: pg },
+      worker: worker
+        ? {
+            state: worker.state,
+            active_workers: worker.active_workers,
+            queued_jobs: worker.queued_source_jobs + worker.queued_analysis_jobs,
+            running_jobs: worker.running_jobs,
+          }
+        : null,
+    });
   });
 
   // Verified Supabase identity endpoint (never issues guest accounts)
@@ -468,6 +497,7 @@ export function createApp() {
     next();
   }
 
+  app.use("/api/worker", workerRouter);
   app.use("/api/workspaces", workspacesRouter);
   app.use("/api/invitations", invitationsRouter);
   app.use("/api/projects/:id", requireUser, requireFreelancer, ensureUserCloudHydrated);

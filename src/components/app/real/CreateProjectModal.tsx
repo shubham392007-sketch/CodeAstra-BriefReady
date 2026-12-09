@@ -229,19 +229,12 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
 
               <button
                 type="button"
-                disabled={cloudOfflineUnavailable}
-                onClick={() => {
-                  if (!cloudOfflineUnavailable) {
-                    setProcessingMode("offline");
-                  }
-                }}
+                onClick={() => setProcessingMode("offline")}
                 className={cn(
                   "rounded-lg border-2 border-ink p-3.5 text-left transition-all",
-                  cloudOfflineUnavailable
-                    ? "cursor-not-allowed bg-taupe/40 opacity-65"
-                    : processingMode === "offline"
-                      ? "bg-[#D7F7E3] shadow-sticker"
-                      : "bg-white hover:bg-cream"
+                  processingMode === "offline"
+                    ? "bg-[#D7F7E3] shadow-sticker"
+                    : "bg-white hover:bg-cream"
                 )}
               >
                 <div className="flex items-center justify-between gap-2">
@@ -250,17 +243,24 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
                     <span>Offline Processing</span>
                   </div>
                   <span className="rounded border border-ink bg-white px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase">
-                    {cloudOfflineUnavailable ? "Unavailable in Cloud" : "Local"}
+                    {capabilities?.worker?.state === "online"
+                      ? "Central Server Online"
+                      : capabilities?.worker?.state === "busy"
+                        ? `Central Server Busy (${capabilities.worker.running_jobs} active)`
+                        : capabilities?.worker?.state === "offline"
+                          ? "Central Server Offline (Queues)"
+                          : cloudOfflineUnavailable
+                            ? "Central Server Unavailable"
+                            : "Local"}
                   </span>
                 </div>
                 <p className="mt-1 font-mono text-[10px] font-bold uppercase text-ink/70">
-                  Powered by Local AI — Ollama
+                  Powered by Central Local AI Server — Ollama (qwen3:8b · OCR · ChromaDB)
                 </p>
                 <p className="mt-1 font-ui text-[11px] text-ink/80">
-                  {cloudOfflineUnavailable
-                    ? capabilities?.offline.detail ||
-                      "Offline Mode requires a local Ollama instance and is unavailable on cloud deployments."
-                    : "Process project information locally using BriefReady's local AI engine. Your configured local models handle document understanding and requirement analysis."}
+                  {capabilities?.worker?.detail ||
+                    capabilities?.offline.detail ||
+                    "Runs on BriefReady's central local AI processing server, not on your own device. Jobs queue automatically if the central server is temporarily offline."}
                 </p>
               </button>
             </div>

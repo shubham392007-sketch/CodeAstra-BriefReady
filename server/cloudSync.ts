@@ -257,7 +257,7 @@ export async function ensureCloudSchema(): Promise<void> {
       try {
         const probe = await client
           .query<{ ready: string | null }>(
-            "SELECT to_regclass('public.analysis_jobs')::text AS ready"
+            "SELECT to_regclass('public.local_workers')::text AS ready"
           )
           .catch(() => null);
         if (probe?.rows[0]?.ready) {
@@ -609,6 +609,24 @@ export async function ensureCloudSchema(): Promise<void> {
             created_at TEXT NOT NULL
           );
 
+          CREATE TABLE IF NOT EXISTS local_workers (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            token_hash TEXT NOT NULL UNIQUE,
+            token_prefix TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'offline',
+            capabilities_json TEXT NOT NULL DEFAULT '{}',
+            active_job_id TEXT,
+            active_job_type TEXT,
+            last_heartbeat_at TEXT,
+            last_seen_at TEXT,
+            revoked_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_pg_local_workers_status
+            ON local_workers(status, last_heartbeat_at DESC);
+
           CREATE TABLE IF NOT EXISTS processing_jobs (
             id TEXT PRIMARY KEY,
             project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -619,11 +637,35 @@ export async function ensureCloudSchema(): Promise<void> {
             status TEXT NOT NULL DEFAULT 'Queued',
             error_message TEXT,
             external_job_id TEXT,
+            execution_target TEXT NOT NULL DEFAULT 'cloud',
+            worker_id TEXT,
+            lease_token TEXT,
+            lease_expires_at TEXT,
+            heartbeat_at TEXT,
+            attempt_count INTEGER NOT NULL DEFAULT 0,
+            max_attempts INTEGER NOT NULL DEFAULT 3,
+            progress_percent INTEGER NOT NULL DEFAULT 0,
+            progress_stage TEXT,
+            checkpoint_json TEXT,
+            idempotency_key TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
           );
+          ALTER TABLE processing_jobs ADD COLUMN IF NOT EXISTS execution_target TEXT NOT NULL DEFAULT 'cloud';
+          ALTER TABLE processing_jobs ADD COLUMN IF NOT EXISTS worker_id TEXT;
+          ALTER TABLE processing_jobs ADD COLUMN IF NOT EXISTS lease_token TEXT;
+          ALTER TABLE processing_jobs ADD COLUMN IF NOT EXISTS lease_expires_at TEXT;
+          ALTER TABLE processing_jobs ADD COLUMN IF NOT EXISTS heartbeat_at TEXT;
+          ALTER TABLE processing_jobs ADD COLUMN IF NOT EXISTS attempt_count INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE processing_jobs ADD COLUMN IF NOT EXISTS max_attempts INTEGER NOT NULL DEFAULT 3;
+          ALTER TABLE processing_jobs ADD COLUMN IF NOT EXISTS progress_percent INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE processing_jobs ADD COLUMN IF NOT EXISTS progress_stage TEXT;
+          ALTER TABLE processing_jobs ADD COLUMN IF NOT EXISTS checkpoint_json TEXT;
+          ALTER TABLE processing_jobs ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
           CREATE INDEX IF NOT EXISTS idx_pg_processing_jobs_project
             ON processing_jobs(project_id, created_at DESC);
+          CREATE INDEX IF NOT EXISTS idx_pg_processing_jobs_worker_queue
+            ON processing_jobs(execution_target, status, created_at ASC);
 
           CREATE TABLE IF NOT EXISTS analysis_jobs (
             id TEXT PRIMARY KEY,
@@ -637,11 +679,35 @@ export async function ensureCloudSchema(): Promise<void> {
             diagnostics_json TEXT,
             started_at TEXT,
             completed_at TEXT,
+            execution_target TEXT NOT NULL DEFAULT 'cloud',
+            worker_id TEXT,
+            lease_token TEXT,
+            lease_expires_at TEXT,
+            heartbeat_at TEXT,
+            attempt_count INTEGER NOT NULL DEFAULT 0,
+            max_attempts INTEGER NOT NULL DEFAULT 3,
+            progress_percent INTEGER NOT NULL DEFAULT 0,
+            progress_stage TEXT,
+            checkpoint_json TEXT,
+            idempotency_key TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
           );
+          ALTER TABLE analysis_jobs ADD COLUMN IF NOT EXISTS execution_target TEXT NOT NULL DEFAULT 'cloud';
+          ALTER TABLE analysis_jobs ADD COLUMN IF NOT EXISTS worker_id TEXT;
+          ALTER TABLE analysis_jobs ADD COLUMN IF NOT EXISTS lease_token TEXT;
+          ALTER TABLE analysis_jobs ADD COLUMN IF NOT EXISTS lease_expires_at TEXT;
+          ALTER TABLE analysis_jobs ADD COLUMN IF NOT EXISTS heartbeat_at TEXT;
+          ALTER TABLE analysis_jobs ADD COLUMN IF NOT EXISTS attempt_count INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE analysis_jobs ADD COLUMN IF NOT EXISTS max_attempts INTEGER NOT NULL DEFAULT 3;
+          ALTER TABLE analysis_jobs ADD COLUMN IF NOT EXISTS progress_percent INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE analysis_jobs ADD COLUMN IF NOT EXISTS progress_stage TEXT;
+          ALTER TABLE analysis_jobs ADD COLUMN IF NOT EXISTS checkpoint_json TEXT;
+          ALTER TABLE analysis_jobs ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
           CREATE INDEX IF NOT EXISTS idx_pg_analysis_jobs_project
             ON analysis_jobs(project_id, created_at DESC);
+          CREATE INDEX IF NOT EXISTS idx_pg_analysis_jobs_worker_queue
+            ON analysis_jobs(execution_target, status, created_at ASC);
 
           CREATE TABLE IF NOT EXISTS marketplace_profiles (
             user_id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -1197,6 +1263,17 @@ const TABLE_SPECS: Array<{ table: string; columns: string[] }> = [
       "status",
       "error_message",
       "external_job_id",
+      "execution_target",
+      "worker_id",
+      "lease_token",
+      "lease_expires_at",
+      "heartbeat_at",
+      "attempt_count",
+      "max_attempts",
+      "progress_percent",
+      "progress_stage",
+      "checkpoint_json",
+      "idempotency_key",
       "created_at",
       "updated_at",
     ],
@@ -1215,6 +1292,17 @@ const TABLE_SPECS: Array<{ table: string; columns: string[] }> = [
       "diagnostics_json",
       "started_at",
       "completed_at",
+      "execution_target",
+      "worker_id",
+      "lease_token",
+      "lease_expires_at",
+      "heartbeat_at",
+      "attempt_count",
+      "max_attempts",
+      "progress_percent",
+      "progress_stage",
+      "checkpoint_json",
+      "idempotency_key",
       "created_at",
       "updated_at",
     ],
@@ -1935,6 +2023,153 @@ export async function hydrateInvitationByTokenHashFromCloud(
   } catch (err) {
     console.warn(
       "[BriefReady:CloudSync] hydrateInvitationByTokenHashFromCloud failed:",
+      err instanceof Error ? err.message : err
+    );
+  }
+}
+
+const LOCAL_WORKER_COLUMNS = [
+  "id",
+  "name",
+  "token_hash",
+  "token_prefix",
+  "status",
+  "capabilities_json",
+  "active_job_id",
+  "active_job_type",
+  "last_heartbeat_at",
+  "last_seen_at",
+  "revoked_at",
+  "created_at",
+  "updated_at",
+];
+
+export async function pingCloudPostgres(): Promise<{
+  enabled: boolean;
+  connected: boolean;
+  error?: string;
+}> {
+  if (!isCloudSyncEnabled()) {
+    return { enabled: false, connected: false };
+  }
+  try {
+    const client = await connectWithFallback();
+    try {
+      await client.query("SELECT 1");
+      return { enabled: true, connected: true };
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    return {
+      enabled: true,
+      connected: false,
+      error: err instanceof Error ? err.message : "Postgres ping failed",
+    };
+  }
+}
+
+export async function syncLocalWorkerToCloud(workerId: string): Promise<void> {
+  if (!isCloudSyncEnabled()) return;
+  try {
+    await ensureCloudSchema();
+    const db = getDb();
+    const row = db
+      .prepare("SELECT * FROM local_workers WHERE id = ?")
+      .get(workerId) as Record<string, unknown> | undefined;
+    if (!row) return;
+    const client = await connectWithFallback();
+    try {
+      await upsertPgRows(client, "local_workers", LOCAL_WORKER_COLUMNS, [row]);
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    console.warn(
+      "[BriefReady:CloudSync] syncLocalWorkerToCloud failed:",
+      err instanceof Error ? err.message : err
+    );
+  }
+}
+
+export async function hydrateLocalWorkersFromCloud(): Promise<void> {
+  if (!isCloudSyncEnabled()) return;
+  try {
+    await ensureCloudSchema();
+    const client = await connectWithFallback();
+    try {
+      const res = await client.query<Record<string, unknown>>(
+        "SELECT * FROM local_workers"
+      );
+      if (res.rows.length > 0) {
+        upsertSqliteRows("local_workers", LOCAL_WORKER_COLUMNS, res.rows);
+      }
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    console.warn(
+      "[BriefReady:CloudSync] hydrateLocalWorkersFromCloud failed:",
+      err instanceof Error ? err.message : err
+    );
+  }
+}
+
+export async function hydratePendingWorkerJobsFromCloud(): Promise<void> {
+  if (!isCloudSyncEnabled()) return;
+  try {
+    await ensureCloudSchema();
+    const client = await connectWithFallback();
+    try {
+      const procRows = await client.query<{ project_id: string }>(
+        `SELECT DISTINCT project_id FROM processing_jobs
+         WHERE execution_target = 'local_worker'
+           AND status IN ('Queued', 'Extracting', 'Normalizing', 'Indexing')`
+      );
+      const analRows = await client.query<{ project_id: string }>(
+        `SELECT DISTINCT project_id FROM analysis_jobs
+         WHERE execution_target = 'local_worker'
+           AND status IN ('queued', 'initializing', 'retrieving_evidence', 'analyzing', 'generating_clarifications', 'validating')`
+      );
+      const projectIds = Array.from(
+        new Set([
+          ...procRows.rows.map((r) => r.project_id),
+          ...analRows.rows.map((r) => r.project_id),
+        ])
+      );
+      if (projectIds.length === 0) return;
+
+      const activePool = getPool();
+      const results = await Promise.all(
+        TABLE_SPECS.map((spec) => {
+          if (spec.table === "rag_chunks") {
+            return Promise.resolve({ rows: [] as Array<Record<string, unknown>> });
+          }
+          const col = spec.table === "projects" ? "id" : "project_id";
+          return activePool.query<Record<string, unknown>>(
+            `SELECT * FROM ${spec.table} WHERE ${col} = ANY($1::text[])`,
+            [projectIds]
+          );
+        })
+      );
+
+      const db = getDb();
+      db.exec("BEGIN");
+      try {
+        for (const [idx, spec] of TABLE_SPECS.entries()) {
+          upsertSqliteRows(spec.table, spec.columns, results[idx].rows);
+        }
+        db.exec("COMMIT");
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    console.warn(
+      "[BriefReady:CloudSync] hydratePendingWorkerJobsFromCloud failed:",
       err instanceof Error ? err.message : err
     );
   }

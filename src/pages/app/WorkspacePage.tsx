@@ -592,11 +592,11 @@ export const WorkspacePage: React.FC = () => {
               {project.processing_config?.processing_mode === "offline" ? (
                 project.processing_config.configuration_status === "Unavailable" ? (
                   <span>
-                    Offline AI: Unavailable in cloud · Switch to Online Mode in Provider Config.
+                    Offline AI: Central Local AI Server unavailable · Jobs will queue or switch to Online Mode.
                   </span>
                 ) : (
                   <span>
-                    Offline AI: Local Ollama + ChromaDB semantic/hybrid RAG.
+                    Offline AI: Central Local AI Server (Ollama qwen3:8b · OCR · ChromaDB hybrid RAG).
                   </span>
                 )
               ) : (
@@ -856,7 +856,7 @@ export const WorkspacePage: React.FC = () => {
               <div className="mt-4 flex items-center justify-between gap-2">
                 <p className="font-ui text-[11px] font-medium text-ink/75">
                   {project.processing_config?.processing_mode === "offline"
-                    ? "Running local Ollama (qwen3:8b)..."
+                    ? "Running on Central Local AI Server (Ollama qwen3:8b)..."
                     : "Running Sarvam AI (sarvam-105b)..."}
                 </p>
                 {activeJobId && (
