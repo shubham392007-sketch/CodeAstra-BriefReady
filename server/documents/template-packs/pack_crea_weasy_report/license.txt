@@ -1,0 +1,10 @@
+Report design and artwork
+Source: https://github.com/CourtBouillon/weasyprint-samples/tree/main/report
+The sample repository's README declares the report assets public domain and
+identifies fonts as separately licensed. The Madcats book-text exception does
+not apply to this report.
+License statement: https://github.com/CourtBouillon/weasyprint-samples/blob/main/README.rst#license
+
+Fira Sans
+Source: https://github.com/google/fonts/tree/main/ofl/firasans
+Copyright and SIL Open Font License 1.1: FiraSans-OFL.txt

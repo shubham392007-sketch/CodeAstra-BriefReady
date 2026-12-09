@@ -1,0 +1,51 @@
+<section class="cover-page" style="background-image: url('{{ASSET:report-cover.jpg}}');">
+  <div class="cover-overlay">
+    <h1>{{DOC_TITLE}}</h1>
+    <div class="cover-sub">{{DOC_SUBTITLE}}</div>
+  </div>
+  <div class="cover-bottom-band">
+    <div><strong>{{PREPARED_BY}}</strong><br>{{PROJECT_NAME}}<br>{{DATE_LABEL}}</div>
+    <div><strong>Prepared for {{CLIENT_NAME}}</strong><br>{{CATEGORY}}<br>{{BANNER_LABEL}}</div>
+  </div>
+</section>
+
+<section>
+  <h2 class="big-title">Executive Overview &amp; Scope</h2>
+  <div class="sub-lead">{{DOC_SUBTITLE}}</div>
+  <div class="two-col">
+    <p>{{EXECUTIVE_SUMMARY}}</p>
+    <p>&ldquo;{{LEAD_QUOTE}}&rdquo;</p>
+    <p>{{HIGHLIGHT_1_TITLE}}: {{HIGHLIGHT_1_DETAIL}}</p>
+    <p>{{HIGHLIGHT_2_TITLE}}: {{HIGHLIGHT_2_DETAIL}}</p>
+    <p>{{HIGHLIGHT_3_TITLE}}: {{HIGHLIGHT_3_DETAIL}}</p>
+  </div>
+</section>
+
+<section class="page-break">
+  <h2 class="big-title">Scope Architecture &amp; Signals</h2>
+  <div class="yellow-banner">Structured delivery blocks grounded in {{EVIDENCE_COUNT}} verified client sources.</div>
+  <div class="icon-row"><div class="icon-box"><img src="{{ASSET:table-content.svg}}" alt=""></div><div><h3>{{HIGHLIGHT_1_TITLE}}</h3><p>{{HIGHLIGHT_1_DETAIL}}</p></div></div>
+  <div class="icon-row"><div class="icon-box"><img src="{{ASSET:heading.svg}}" alt=""></div><div><h3>{{HIGHLIGHT_2_TITLE}}</h3><p>{{HIGHLIGHT_2_DETAIL}}</p></div></div>
+  <div class="icon-row"><div class="icon-box"><img src="{{ASSET:multi-columns.svg}}" alt=""></div><div><h3>{{HIGHLIGHT_3_TITLE}}</h3><p>{{HIGHLIGHT_3_DETAIL}}</p></div></div>
+  <div class="icon-row"><div class="icon-box"><img src="{{ASSET:internal-links.svg}}" alt=""></div><div><h3>Evidence Traceability</h3><p>Every requirement row maps directly to quoted source excerpts with coordinates.</p></div></div>
+  <div class="three-offers">
+    <div class="offer-col"><h4>Requirements</h4><div class="offer-pill">{{REQUIREMENTS_COUNT}} Items</div><p>{{CONFIRMED_COUNT}} confirmed across verified client sources.</p></div>
+    <div class="offer-col"><h4>Clarifications</h4><div class="offer-pill">{{OPEN_CLAR_COUNT}} Open</div><p>Pending client sign-off prior to delivery lock.</p></div>
+    <div class="offer-col"><h4>Checklist</h4><div class="offer-pill">{{CHECKLIST_COUNT}} Steps</div><p>Actionable milestones ready for execution.</p></div>
+  </div>
+</section>
+
+<section class="chapter-divider">
+  <h2>Detailed Specification</h2>
+  <p>Requirements Matrix, Open Clarifications, Supporting Evidence &amp; Actionable Checklist</p>
+</section>
+
+<section>
+  <h2 class="big-title">Requirements &amp; Checklist</h2>
+  <table>
+    <thead><tr><th>Code</th><th>Requirement</th><th>Status</th><th>Priority</th><th>Evidence</th></tr></thead>
+    <tbody>{{REQUIREMENTS_ROWS}}</tbody>
+  </table>
+  <h3 style="margin-top:6mm;">Delivery Checklist</h3>
+  <ul class="chk-list">{{CHECKLIST_ITEMS}}</ul>
+</section>
