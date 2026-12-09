@@ -1,0 +1,19 @@
+<section class="cover-page">
+  <div class="c1"></div><div class="c2"></div><div class="c3"></div>
+  <div style="position:relative;z-index:1;align-self:flex-end;font-weight:700;color:var(--document-primary);">{{PREPARED_BY}}</div>
+  <div class="cover-center">
+    <h1>{{DOC_TITLE}}</h1>
+    <div class="sub">{{DOC_SUBTITLE}}</div>
+    <div>{{DATE_LABEL}} &middot; {{BANNER_LABEL}}</div>
+  </div>
+  <div style="position:relative;z-index:1;font-size:10pt;"><strong>{{CLIENT_NAME}}</strong><br>{{PROJECT_NAME}}<br>{{CATEGORY}}</div>
+</section>
+<section>
+  <h2 class="sec-h">1. Executive Summary</h2>
+  <p>{{EXECUTIVE_SUMMARY}}</p>
+  <div class="clar-item" style="background:var(--document-accent);border-left:3.5px solid var(--document-primary);">&ldquo;{{LEAD_QUOTE}}&rdquo;</div>
+  <h2 class="sec-h">2. Requirements Specification</h2>
+  <table><thead><tr><th>Code</th><th>Requirement</th><th>Status</th><th>Priority</th><th>Evidence</th></tr></thead><tbody>{{REQUIREMENTS_ROWS}}</tbody></table>
+  <h2 class="sec-h" style="margin-top:5mm;">3. Delivery Checklist</h2>
+  <ul class="chk-list">{{CHECKLIST_ITEMS}}</ul>
+</section>

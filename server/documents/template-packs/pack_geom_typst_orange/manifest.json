@@ -1,0 +1,281 @@
+{
+  "id": "pack_geom_typst_orange",
+  "name": "Legrand Orange Geometric Mosaic",
+  "description": "Geometric mosaic square-grid cover with warm orange title band, Roman-numeral Part bars, dotted-leader TOC, and orange chapter bars adapted from Typst orange-book.",
+  "designCategory": "Modern & Geometric",
+  "featured": false,
+  "version": "2.0.0",
+  "sourceVersion": "0.7.1",
+  "sourceFormat": "Typst (orange-book -> HTML+CSS)",
+  "pageSize": "A4",
+  "supportedPageLayouts": [
+    "mosaic_cover",
+    "part_toc",
+    "chapter_bar",
+    "requirements_table",
+    "callout_boxes"
+  ],
+  "sourceAssets": [
+    "main.typ",
+    "lib.typ",
+    "typst.toml"
+  ],
+  "adaptations": [
+    "Converted Typst mosaic grid cover and Part I/II Roman numeral headers into CSS Grid + SVG.",
+    "Mapped primary orange (#F27D16) and peach tint (#FCE0C6) to --document-primary and --document-accent."
+  ],
+  "unsupportedElements": [
+    "Typst mathematical theorem numbering"
+  ],
+  "provenance": {
+    "sourceName": "Typst Universe \u2014 orange-book",
+    "author": "Flavio",
+    "sourceUrl": "https://typst.app/universe/package/orange-book",
+    "repositoryUrl": "https://github.com/flavio20002/typst-orange-template",
+    "upstreamRevision": "0.7.1",
+    "license": "MIT-0",
+    "licenseFilePath": "server/documents/template-packs/pack_geom_typst_orange/license.txt"
+  },
+  "defaultStyling": {
+    "primaryColor": "#E66C1F",
+    "secondaryColor": "#2C241E",
+    "accentColor": "#FBD3B3",
+    "headingColor": "#1E1B18",
+    "bodyTextColor": "#2E2A27",
+    "backgroundColor": "#FFFFFF",
+    "tableHeaderColor": "#E66C1F",
+    "tableBorderColor": "#E6D5C7",
+    "headingFont": "Georgia, 'Times New Roman', serif",
+    "bodyFont": "Georgia, 'Times New Roman', serif",
+    "bodySizePt": 10,
+    "headingScale": 1,
+    "lineHeight": 1.5,
+    "paragraphSpacingPt": 9,
+    "pageSize": "A4",
+    "orientation": "portrait",
+    "marginMm": 20,
+    "showCover": true,
+    "showHeader": true,
+    "showFooter": true,
+    "showPageNumbers": true
+  },
+  "customizableProperties": [
+    {
+      "key": "primaryColor",
+      "label": "Orange Accent",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "secondaryColor",
+      "label": "Deep Umber",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "accentColor",
+      "label": "Peach Title Band",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "headingColor",
+      "label": "Heading Ink",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "bodyTextColor",
+      "label": "Body Ink",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "backgroundColor",
+      "label": "Page Paper",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "tableHeaderColor",
+      "label": "Table Header",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "tableBorderColor",
+      "label": "Warm Rule",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "headingFont",
+      "label": "Heading Font",
+      "group": "typography",
+      "controlType": "font",
+      "options": [
+        {
+          "label": "Georgia (Editorial Serif)",
+          "value": "Georgia, 'Times New Roman', serif"
+        },
+        {
+          "label": "Inter / System Sans",
+          "value": "Inter, 'Segoe UI', system-ui, sans-serif"
+        },
+        {
+          "label": "Palatino / Book Serif",
+          "value": "'Palatino Linotype', 'Book Antiqua', Palatino, serif"
+        },
+        {
+          "label": "Segoe UI / Clean Sans",
+          "value": "'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+        },
+        {
+          "label": "Consolas / Mono",
+          "value": "'JetBrains Mono', Consolas, 'Courier New', monospace"
+        }
+      ]
+    },
+    {
+      "key": "bodyFont",
+      "label": "Body Font",
+      "group": "typography",
+      "controlType": "font",
+      "options": [
+        {
+          "label": "Georgia (Editorial Serif)",
+          "value": "Georgia, 'Times New Roman', serif"
+        },
+        {
+          "label": "Inter / System Sans",
+          "value": "Inter, 'Segoe UI', system-ui, sans-serif"
+        },
+        {
+          "label": "Palatino / Book Serif",
+          "value": "'Palatino Linotype', 'Book Antiqua', Palatino, serif"
+        },
+        {
+          "label": "Segoe UI / Clean Sans",
+          "value": "'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+        },
+        {
+          "label": "Consolas / Mono",
+          "value": "'JetBrains Mono', Consolas, 'Courier New', monospace"
+        }
+      ]
+    },
+    {
+      "key": "bodySizePt",
+      "label": "Body Size (pt)",
+      "group": "typography",
+      "controlType": "range",
+      "min": 8.5,
+      "max": 12.5,
+      "step": 0.5
+    },
+    {
+      "key": "headingScale",
+      "label": "Heading Scale",
+      "group": "typography",
+      "controlType": "range",
+      "min": 0.85,
+      "max": 1.35,
+      "step": 0.05
+    },
+    {
+      "key": "lineHeight",
+      "label": "Line Spacing",
+      "group": "typography",
+      "controlType": "range",
+      "min": 1.25,
+      "max": 1.85,
+      "step": 0.05
+    },
+    {
+      "key": "paragraphSpacingPt",
+      "label": "Paragraph Spacing (pt)",
+      "group": "typography",
+      "controlType": "range",
+      "min": 4,
+      "max": 16,
+      "step": 1
+    },
+    {
+      "key": "pageSize",
+      "label": "Page Size",
+      "group": "page",
+      "controlType": "select",
+      "options": [
+        {
+          "label": "A4",
+          "value": "A4"
+        },
+        {
+          "label": "US Letter",
+          "value": "Letter"
+        }
+      ]
+    },
+    {
+      "key": "orientation",
+      "label": "Orientation",
+      "group": "page",
+      "controlType": "select",
+      "options": [
+        {
+          "label": "Portrait",
+          "value": "portrait"
+        },
+        {
+          "label": "Landscape",
+          "value": "landscape"
+        }
+      ]
+    },
+    {
+      "key": "marginMm",
+      "label": "Margins (mm)",
+      "group": "page",
+      "controlType": "range",
+      "min": 12,
+      "max": 32,
+      "step": 1
+    },
+    {
+      "key": "showCover",
+      "label": "Show Cover Page",
+      "group": "page",
+      "controlType": "boolean"
+    },
+    {
+      "key": "showHeader",
+      "label": "Show Running Header",
+      "group": "page",
+      "controlType": "boolean"
+    },
+    {
+      "key": "showFooter",
+      "label": "Show Running Footer",
+      "group": "page",
+      "controlType": "boolean"
+    },
+    {
+      "key": "showPageNumbers",
+      "label": "Show Page Numbers",
+      "group": "page",
+      "controlType": "boolean"
+    }
+  ],
+  "supportedComponents": [
+    "mosaic_square_cover",
+    "roman_part_bars",
+    "dotted_toc",
+    "orange_section_rule",
+    "requirements_table",
+    "evidence_quotes"
+  ],
+  "originalPreviews": {
+    "cover": "C:\\Users\\verni\\.gemini\\antigravity\\brain\\2975ba81-e968-42a6-9b89-b29babc138c6\\scratch\\orig_previews\\typst_orange-book_p1.png",
+    "interior": "C:\\Users\\verni\\.gemini\\antigravity\\brain\\2975ba81-e968-42a6-9b89-b29babc138c6\\scratch\\orig_previews\\typst_orange-book_p3.png"
+  }
+}
