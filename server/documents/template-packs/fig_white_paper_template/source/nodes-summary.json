@@ -1,0 +1,28 @@
+{
+  "fileName": "White Paper Template (Community).fig",
+  "pageWidth": 595,
+  "pageHeight": 842,
+  "physicalSize": "210mm 297mm",
+  "scaleToPage": 1.33395,
+  "importedPageCount": 11,
+  "totalPortraitFramesFound": 11,
+  "textNodesCount": 70,
+  "vectorNodesCount": 20,
+  "instanceNodesResolved": 14,
+  "usedImageAssets": [
+    "6500ec2d1af750b7ec1649c456f55c46a7c08cbb",
+    "77571343f51738eb5c70f553157da25b6d1e118c"
+  ],
+  "fontsUsed": [
+    "Roboto",
+    "Source Serif Pro"
+  ],
+  "palette": {
+    "primaryColor": "#FE695A",
+    "secondaryColor": "#DE6450",
+    "accentColor": "#FFF0E1",
+    "headingColor": "#404040",
+    "bodyTextColor": "#000000",
+    "backgroundColor": "#FFFFFF"
+  }
+}

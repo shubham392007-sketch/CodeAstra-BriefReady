@@ -1,0 +1,116 @@
+{
+  "id": "fig_white_paper_template",
+  "compositionAdapter": "fig-white-paper",
+  "name": "White Paper Template",
+  "description": "Imported directly from White Paper Template (Community).fig — 11 portrait A4 editorial pages with Roboto & Source Serif Pro typography, resolved component instances, coral/cream covers, Table of Contents, pull-quote, multi-column spreads, case study KPIs, and closing page.",
+  "designCategory": "Professional Collection",
+  "featured": true,
+  "version": "1.1.0",
+  "sourceVersion": "1.0.0",
+  "sourceFormat": "Figma (.fig Kiwi Archive)",
+  "pageSize": "A4",
+  "supportedPageLayouts": [
+    "Title page 1",
+    "Title page 2",
+    "Table of contents 1",
+    "Table of contents 2",
+    "Introduction",
+    "Full-page quote",
+    "Full-page text",
+    "2-column text",
+    "Text with graphic",
+    "Case study",
+    "Final page"
+  ],
+  "sourceAssets": [
+    "White Paper Template (Community).fig",
+    "6500ec2d1af750b7ec1649c456f55c46a7c08cbb",
+    "77571343f51738eb5c70f553157da25b6d1e118c"
+  ],
+  "adaptations": [
+    "Parsed 11 portrait pages (595x842px scaled cleanly to 210mm 297mm) from canvas.fig Kiwi node hierarchy.",
+    "Resolved 14 Figma COMPONENT/INSTANCE nodes with overrides, 70 editable text layers, 20 vector geometries, and 2 embedded images."
+  ],
+  "unsupportedElements": [],
+  "provenance": {
+    "sourceName": "White Paper Template (Community).fig",
+    "author": "Figma Community Creator",
+    "sourceUrl": "https://www.figma.com/community/file/1263665047898236177",
+    "repositoryUrl": null,
+    "upstreamRevision": null,
+    "license": "CC BY 4.0 (Figma Community)",
+    "licenseFilePath": "server/documents/template-packs/fig_white_paper_template/license.txt"
+  },
+  "defaultStyling": {
+    "primaryColor": "#FE695A",
+    "secondaryColor": "#DE6450",
+    "accentColor": "#FFF0E1",
+    "headingColor": "#404040",
+    "bodyTextColor": "#000000",
+    "backgroundColor": "#FFFFFF",
+    "tableHeaderColor": "#FE695A",
+    "tableBorderColor": "#D1D5DB",
+    "headingFont": "Roboto",
+    "bodyFont": "Roboto, Inter, sans-serif",
+    "bodySizePt": 10,
+    "headingScale": 1,
+    "lineHeight": 1.4,
+    "paragraphSpacingPt": 8,
+    "pageSize": "A4",
+    "orientation": "portrait",
+    "marginMm": 0,
+    "showCover": true,
+    "showHeader": false,
+    "showFooter": false,
+    "showPageNumbers": false
+  },
+  "customizableProperties": [
+    {
+      "key": "primaryColor",
+      "label": "Primary Brand Colour",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "secondaryColor",
+      "label": "Secondary Colour",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "accentColor",
+      "label": "Accent Colour",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "headingColor",
+      "label": "Heading Ink",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "bodyTextColor",
+      "label": "Body Text Ink",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "backgroundColor",
+      "label": "Page Background",
+      "group": "colors",
+      "controlType": "color"
+    }
+  ],
+  "supportedComponents": [
+    "figma_exact_frames",
+    "figma_component_instances",
+    "editable_text_layers",
+    "svg_vectors",
+    "embedded_images"
+  ],
+  "originalPreviews": {
+    "cover": "previews/original-thumbnail.png",
+    "interior": "previews/original-thumbnail.png"
+  }
+}
