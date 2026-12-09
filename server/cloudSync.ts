@@ -1,10 +1,15 @@
 import "dotenv/config";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { getDb } from "./db.js";
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
 let pool: pg.Pool | null = null;
+let poolFallbackPromise: Promise<pg.Pool> | null = null;
+let usingPooler = false;
 let schemaReadyPromise: Promise<void> | null = null;
 let marketplaceHydratedAt = 0;
 let marketplaceHydration: Promise<void> | null = null;
@@ -85,6 +90,19 @@ export function resolveSupabaseCaCert(rawInput: string): string {
  * - Production (`NODE_ENV=production` or `RENDER=true`) NEVER disables certificate verification.
  * - When `SUPABASE_DB_CA_CERT` is provided, it validates PEM/file content and sets `rejectUnauthorized: true`.
  */
+function getBundledSupabaseCaCert(): string | undefined {
+  const candidates = [
+    path.resolve(__dirname, "certs", "supabase-ca.pem"),
+    path.resolve(process.cwd(), "server", "certs", "supabase-ca.pem"),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return fs.readFileSync(candidate, "utf8");
+    }
+  }
+  return undefined;
+}
+
 export function buildPgSslConfig(
   env: NodeJS.ProcessEnv = process.env
 ): { rejectUnauthorized: boolean; ca?: string } {
@@ -97,7 +115,10 @@ export function buildPgSslConfig(
   }
   const isProd = env.NODE_ENV === "production" || env.RENDER === "true";
   if (isProd || env.BRIEFREADY_DB_SSL_STRICT === "true") {
-    return { rejectUnauthorized: true };
+    const bundledCa = getBundledSupabaseCaCert();
+    return bundledCa
+      ? { rejectUnauthorized: true, ca: bundledCa }
+      : { rejectUnauthorized: true };
   }
   return { rejectUnauthorized: false };
 }
@@ -120,9 +141,9 @@ function buildPoolerConfig(): pg.PoolConfig | null {
       user: `postgres.${ref}`,
       password: decodeURIComponent(parsed.password),
       ssl: buildPgSslConfig(),
-      max: 5,
+      max: 10,
       idleTimeoutMillis: 30_000,
-      connectionTimeoutMillis: 8_000,
+      connectionTimeoutMillis: 15_000,
     };
   } catch {
     return null;
@@ -158,17 +179,31 @@ async function connectWithFallback(): Promise<pg.PoolClient> {
     return await attachClientErrorHandler(await getPool().connect());
   } catch (err) {
     const code = (err as { code?: string })?.code;
+    const msg = err instanceof Error ? err.message : "";
     const poolerCfg = buildPoolerConfig();
     if (
+      !usingPooler &&
       poolerCfg &&
       (code === "ENOTFOUND" ||
         code === "EAI_AGAIN" ||
         code === "ENETUNREACH" ||
-        code === "ETIMEDOUT")
+        code === "ETIMEDOUT" ||
+        /timeout/i.test(msg))
     ) {
-      await pool?.end().catch(() => undefined);
-      pool = attachPoolErrorHandler(new pg.Pool(poolerCfg));
-      return await attachClientErrorHandler(await pool.connect());
+      if (!poolFallbackPromise) {
+        poolFallbackPromise = (async () => {
+          const oldPool = pool;
+          usingPooler = true;
+          const nextPool = attachPoolErrorHandler(new pg.Pool(poolerCfg));
+          pool = nextPool;
+          await oldPool?.end().catch(() => undefined);
+          return nextPool;
+        })().finally(() => {
+          poolFallbackPromise = null;
+        });
+      }
+      const nextPool = await poolFallbackPromise;
+      return await attachClientErrorHandler(await nextPool.connect());
     }
     throw err;
   }
@@ -182,7 +217,7 @@ function getPool(): pg.Pool {
         ssl: buildPgSslConfig(),
         max: 5,
         idleTimeoutMillis: 30_000,
-        connectionTimeoutMillis: 5_000,
+        connectionTimeoutMillis: 3_000,
       })
     );
   }
@@ -1177,7 +1212,7 @@ export async function syncProjectToCloud(projectId: string): Promise<void> {
         .get(projectId) as Record<string, unknown> | undefined;
       if (!project || !project.owner_id) return;
 
-      const client = await getPool().connect();
+      const client = await connectWithFallback();
       try {
         await client.query("BEGIN");
 
@@ -1313,7 +1348,7 @@ export async function hydrateUserFromCloud(
     try {
       await ensureCloudSchema();
       const db = getDb();
-      const client = await getPool().connect();
+      const client = await connectWithFallback();
       try {
         // 1. Push any local-only projects for this user that don't exist in Postgres yet
         const localProjects = db
@@ -1360,17 +1395,19 @@ export async function hydrateUserFromCloud(
         }
 
         const projectIds = pgProjects.map((p) => String(p.id));
-        const p = getPool();
-        const tableResults = await Promise.all(
-          TABLE_SPECS.map((spec) =>
-            spec.table === "projects"
-              ? Promise.resolve({ rows: pgProjects })
-              : p.query<Record<string, unknown>>(
-                  `SELECT * FROM ${spec.table} WHERE project_id = ANY($1::text[])`,
-                  [projectIds]
-                )
-          )
-        );
+        const tableResults: Array<{ rows: Array<Record<string, unknown>> }> = [];
+        for (const spec of TABLE_SPECS) {
+          if (spec.table === "projects") {
+            tableResults.push({ rows: pgProjects });
+          } else {
+            tableResults.push(
+              await client.query<Record<string, unknown>>(
+                `SELECT * FROM ${spec.table} WHERE project_id = ANY($1::text[])`,
+                [projectIds]
+              )
+            );
+          }
+        }
 
         const tableData = new Map<string, Array<Record<string, unknown>>>();
         TABLE_SPECS.forEach((spec, idx) => {
