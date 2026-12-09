@@ -21,7 +21,11 @@ export function isNativeCursorTarget(target: EventTarget | null): boolean {
     return true;
   }
   if (target.isContentEditable) return true;
-  return Boolean(target.closest("input, textarea, select, [contenteditable='true']"));
+  return Boolean(
+    target.closest(
+      "input, textarea, select, [contenteditable='true'], [data-precision-surface='true']"
+    )
+  );
 }
 
 export function isInteractiveTarget(target: EventTarget | null): boolean {

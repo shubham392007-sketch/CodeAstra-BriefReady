@@ -76,8 +76,10 @@ export const CustomCursorProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   }, []);
 
+  const isEditorRoute = pathname.startsWith("/app/pdf-editor");
+
   useEffect(() => {
-    if (!enabled) {
+    if (!enabled || isEditorRoute) {
       document.documentElement.removeAttribute("data-custom-cursor");
       return;
     }
@@ -87,10 +89,10 @@ export const CustomCursorProvider: React.FC<{ children: React.ReactNode }> = ({
     } else {
       document.documentElement.removeAttribute("data-custom-cursor");
     }
-  }, [enabled, visible, nativeOverride]);
+  }, [enabled, isEditorRoute, visible, nativeOverride]);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || isEditorRoute) return;
 
     const onMouseMove = (e: MouseEvent) => {
       rawX.set(e.clientX);
@@ -133,7 +135,7 @@ export const CustomCursorProvider: React.FC<{ children: React.ReactNode }> = ({
   return (
     <>
       {children}
-      {enabled && (
+      {enabled && !isEditorRoute && (
         <CustomCursor
           x={smoothX}
           y={smoothY}

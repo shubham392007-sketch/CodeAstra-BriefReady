@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
 import DotGrid from "./DotGrid";
 import { ParticleBurstOverlay } from "./ParticleBurstOverlay";
 import {
@@ -10,6 +11,8 @@ import { preloadAllCursorAssets } from "@/components/cursor/cursorUtils";
 const MAX_ACTIVE_BURSTS = 6;
 
 export const GlobalDotGrid: React.FC = () => {
+  const { pathname } = useLocation();
+  const suppressGrid = pathname.startsWith("/app/pdf-editor");
   const [hasFinePointer, setHasFinePointer] = useState(true);
   const [isCompactViewport, setIsCompactViewport] = useState(false);
   const [bursts, setBursts] = useState<ParticleBurst[]>([]);
@@ -60,6 +63,12 @@ export const GlobalDotGrid: React.FC = () => {
       durationMs: number;
       shockRadius: number;
     }) => {
+      if (typeof document !== "undefined") {
+        const el = document.elementFromPoint(payload.x, payload.y);
+        if (el && el.closest("[data-precision-surface='true']")) {
+          return;
+        }
+      }
       const burst = createParticleBurst({
         x: payload.x,
         y: payload.y,
@@ -79,6 +88,8 @@ export const GlobalDotGrid: React.FC = () => {
     },
     [isCompactViewport]
   );
+
+  if (suppressGrid) return null;
 
   return (
     <>

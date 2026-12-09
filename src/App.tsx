@@ -5,6 +5,49 @@ import { LandingPage } from "@/pages/LandingPage";
 import { CustomCursorProvider } from "@/components/cursor/CustomCursorProvider";
 import { GlobalDotGrid } from "@/components/effects/GlobalDotGrid";
 import { AuthProvider, useAuth } from "@/context/AuthContext";
+import { ProjectProvider } from "@/context/ProjectContext";
+import { AppLayout } from "@/components/app/AppLayout";
+import { installEarlyPopStateGuard } from "@/lib/navigationGuardBridge";
+import { lazyWithRetry } from "@/lib/lazyWithRetry";
+
+installEarlyPopStateGuard();
+
+class RootErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { error: Error | null }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { error: null };
+  }
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="min-h-screen bg-cream flex items-center justify-center p-6">
+          <div className="max-w-md rounded-xl border-2 border-ink bg-cream-2 p-6 shadow-card text-center">
+            <h2 className="font-display text-2xl uppercase text-ink">
+              Application Load Error
+            </h2>
+            <p className="mt-2 font-ui text-xs text-ink/80">
+              {this.state.error.message}
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="br-btn br-btn-haldi mt-4 px-4 py-2 text-xs"
+            >
+              Reload BriefReady
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 const AuthPage = lazy(() =>
   import("@/pages/auth/AuthPage").then((m) => ({ default: m.AuthPage }))
@@ -14,7 +57,16 @@ const RequireAuth: React.FC<{ children: React.ReactElement }> = ({
   children,
 }) => {
   const { user, loading, configured } = useAuth();
-  if (!configured) return children;
+  if (!configured) {
+    if (import.meta.env.PROD) {
+      return (
+        <div className="min-h-screen bg-cream flex items-center justify-center p-6 font-mono text-xs font-bold uppercase text-ink">
+          Authentication configuration is missing. Please configure Supabase authentication.
+        </div>
+      );
+    }
+    return children;
+  }
   if (loading) {
     return (
       <div className="min-h-screen bg-cream flex items-center justify-center font-mono text-xs font-bold uppercase text-ink">
@@ -135,30 +187,29 @@ const SettingsPage = lazy(() =>
 );
 
 // Phase 3 Advanced Document Studio & Collaboration (Frontend Prototype)
-const DocumentStudioPage = lazy(() =>
-  import("@/pages/app/DocumentStudioPage").then((m) => ({
-    default: m.DocumentStudioPage,
-  }))
+const DocumentStudioPage = lazyWithRetry(
+  () => import("@/pages/app/DocumentStudioPage").then((m) => ({ default: m.DocumentStudioPage })),
+  "DocumentStudioPage"
 );
-const TemplateGalleryPage = lazy(() =>
-  import("@/pages/app/TemplateGalleryPage").then((m) => ({
-    default: m.TemplateGalleryPage,
-  }))
+const TemplateGalleryPage = lazyWithRetry(
+  () => import("@/pages/app/TemplateGalleryPage").then((m) => ({ default: m.TemplateGalleryPage })),
+  "TemplateGalleryPage"
 );
-const PdfEditorPage = lazy(() =>
-  import("@/pages/app/PdfEditorPage").then((m) => ({
-    default: m.PdfEditorPage,
-  }))
+const TemplateDesignerPage = lazyWithRetry(
+  () => import("@/pages/app/TemplateDesignerPage").then((m) => ({ default: m.TemplateDesignerPage })),
+  "TemplateDesignerPage"
 );
-const DocumentVersionHistoryPage = lazy(() =>
-  import("@/pages/app/DocumentVersionHistoryPage").then((m) => ({
-    default: m.DocumentVersionHistoryPage,
-  }))
+const PdfEditorPage = lazyWithRetry(
+  () => import("@/pages/app/PdfEditorPage").then((m) => ({ default: m.PdfEditorPage })),
+  "PdfEditorPage"
 );
-const TeamMembersPage = lazy(() =>
-  import("@/pages/app/TeamMembersPage").then((m) => ({
-    default: m.TeamMembersPage,
-  }))
+const DocumentVersionHistoryPage = lazyWithRetry(
+  () => import("@/pages/app/DocumentVersionHistoryPage").then((m) => ({ default: m.DocumentVersionHistoryPage })),
+  "DocumentVersionHistoryPage"
+);
+const TeamMembersPage = lazyWithRetry(
+  () => import("@/pages/app/TeamMembersPage").then((m) => ({ default: m.TeamMembersPage })),
+  "TeamMembersPage"
 );
 
 const RouteFallback: React.FC = () => (
@@ -171,9 +222,11 @@ export const App: React.FC = () => {
   return (
     <MotionConfig reducedMotion="user">
       <AuthProvider>
+      <ProjectProvider>
       <BrowserRouter>
         <GlobalDotGrid />
         <CustomCursorProvider>
+          <RootErrorBoundary>
           <Suspense fallback={<RouteFallback />}>
           <Routes>
             <Route path="/" element={<LandingPage />} />
@@ -208,35 +261,50 @@ export const App: React.FC = () => {
             <Route path="/reset-password" element={<AuthPage mode="reset" />} />
             <Route path="/verify-email" element={<AuthPage mode="verify" />} />
 
-            {/* Phase 1 Core Application */}
-            <Route path="/app" element={<Navigate to="/app/dashboard" replace />} />
-            <Route path="/app/dashboard" element={<RequireAuth><DashboardPage /></RequireAuth>} />
-            <Route path="/app/workspace/:id" element={<RequireAuth><WorkspacePage /></RequireAuth>} />
-            <Route path="/app/clarifications/:id" element={<RequireAuth><ClarificationsPage /></RequireAuth>} />
-            <Route path="/app/brief/:id" element={<RequireAuth><BriefStudioPage /></RequireAuth>} />
-
-            {/* Phase 2 Project Management & Workspace Control */}
-            <Route path="/app/projects" element={<RequireAuth><AllProjectsPage /></RequireAuth>} />
-            <Route path="/app/projects/:id" element={<RequireAuth><ProjectOverviewPage /></RequireAuth>} />
-            <Route path="/app/history" element={<RequireAuth><AnalysisHistoryPage /></RequireAuth>} />
-            <Route path="/app/exports" element={<RequireAuth><ExportCentrePage /></RequireAuth>} />
-            <Route path="/app/settings" element={<RequireAuth><SettingsPage /></RequireAuth>} />
-
-            {/* Phase 3 Document Studio & Collaboration */}
-            <Route path="/app/documents/:id" element={<RequireAuth><DocumentStudioPage /></RequireAuth>} />
-            <Route path="/app/templates" element={<RequireAuth><TemplateGalleryPage /></RequireAuth>} />
-            <Route path="/app/pdf-editor/:id" element={<RequireAuth><PdfEditorPage /></RequireAuth>} />
+            {/* Authenticated Application Shell (persistent sidebar & header) */}
             <Route
-              path="/app/documents/:id/versions"
-              element={<RequireAuth><DocumentVersionHistoryPage /></RequireAuth>}
-            />
-            <Route path="/app/team" element={<RequireAuth><TeamMembersPage /></RequireAuth>} />
+              path="/app"
+              element={
+                <RequireAuth>
+                  <AppLayout />
+                </RequireAuth>
+              }
+            >
+              <Route index element={<Navigate to="/app/dashboard" replace />} />
+              <Route path="dashboard" element={<DashboardPage />} />
+              <Route path="workspace/:id" element={<WorkspacePage />} />
+              <Route path="clarifications/:id" element={<ClarificationsPage />} />
+              <Route path="brief/:id" element={<BriefStudioPage />} />
+
+              <Route path="projects" element={<AllProjectsPage />} />
+              <Route path="projects/:id" element={<ProjectOverviewPage />} />
+              <Route path="projects/:projectId/documents" element={<DocumentStudioPage />} />
+              <Route path="history" element={<AnalysisHistoryPage />} />
+              <Route path="exports" element={<ExportCentrePage />} />
+              <Route path="settings" element={<SettingsPage />} />
+
+              <Route path="documents" element={<DocumentStudioPage />} />
+              <Route path="documents/:id" element={<DocumentStudioPage />} />
+              <Route path="documents/:id/versions" element={<DocumentVersionHistoryPage />} />
+              <Route path="versions" element={<DocumentVersionHistoryPage />} />
+
+              <Route path="templates" element={<TemplateGalleryPage />} />
+              <Route path="templates/new" element={<TemplateDesignerPage />} />
+              <Route path="templates/:templateId/edit" element={<TemplateDesignerPage />} />
+              <Route path="templates/:templateId/preview" element={<TemplateDesignerPage />} />
+
+              <Route path="pdf-editor" element={<PdfEditorPage />} />
+              <Route path="pdf-editor/:id" element={<PdfEditorPage />} />
+              <Route path="team" element={<TeamMembersPage />} />
+            </Route>
 
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </Suspense>
+        </RootErrorBoundary>
         </CustomCursorProvider>
       </BrowserRouter>
+      </ProjectProvider>
       </AuthProvider>
     </MotionConfig>
   );
