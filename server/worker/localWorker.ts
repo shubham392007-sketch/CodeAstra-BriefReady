@@ -377,22 +377,64 @@ async function executeSourceJob(
 
     let vectorWarning: string | null = null;
     try {
-      const chunksForIndex = extraction.blocks.map((b, idx) => ({
-        id: `chk_${crypto.randomUUID().slice(0, 12)}`,
-        chunk_text: b.content,
-        evidence_ids: [`ev_local_${idx + 1}`],
-        location_metadata: {
-          source_id: source.id,
-          source_label: source.source_label,
-          source_type: source.source_type,
-          page_number: b.page_number,
-          paragraph_number: b.paragraph_number,
-          line_start: b.line_start,
-          line_end: b.line_end,
-          bounding_box: b.bounding_box,
-        },
-        chunk_index: idx,
-      }));
+      const chunksForIndex: Array<{
+        id: string;
+        chunk_text: string;
+        evidence_ids: string[];
+        location_metadata: Record<string, unknown>;
+        chunk_index: number;
+      }> = [];
+      let chunkIdx = 0;
+
+      for (const b of extraction.blocks) {
+        const lines = b.content
+          .split(/\r?\n+|(?<=[.!?])\s+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        let buf = "";
+        for (const piece of lines.length > 0 ? lines : [b.content]) {
+          if (buf && buf.length + piece.length + 1 > 480) {
+            chunksForIndex.push({
+              id: `chk_${crypto.randomUUID().slice(0, 12)}`,
+              chunk_text: buf,
+              evidence_ids: [`ev_local_${chunkIdx + 1}`],
+              location_metadata: {
+                source_id: source.id,
+                source_label: source.source_label,
+                source_type: source.source_type,
+                page_number: b.page_number,
+                paragraph_number: b.paragraph_number,
+                line_start: b.line_start,
+                line_end: b.line_end,
+                bounding_box: b.bounding_box,
+              },
+              chunk_index: chunkIdx++,
+            });
+            buf = piece;
+          } else {
+            buf = buf ? `${buf} ${piece}` : piece;
+          }
+        }
+        if (buf) {
+          chunksForIndex.push({
+            id: `chk_${crypto.randomUUID().slice(0, 12)}`,
+            chunk_text: buf,
+            evidence_ids: [`ev_local_${chunkIdx + 1}`],
+            location_metadata: {
+              source_id: source.id,
+              source_label: source.source_label,
+              source_type: source.source_type,
+              page_number: b.page_number,
+              paragraph_number: b.paragraph_number,
+              line_start: b.line_start,
+              line_end: b.line_end,
+              bounding_box: b.bounding_box,
+            },
+            chunk_index: chunkIdx++,
+          });
+        }
+      }
+
       await runPythonWorker("index", {
         project_id: projectId,
         source_id: source.id,

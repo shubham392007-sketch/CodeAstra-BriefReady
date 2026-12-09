@@ -4,11 +4,17 @@ import path from "node:path";
 import multer from "multer";
 import { Router, type Request, type Response } from "express";
 import { requireUser } from "../auth.js";
-import { triggerProjectCloudSync } from "../cloudSync.js";
+import {
+  hydrateSingleProjectFromCloud,
+  isCloudSyncEnabled,
+  syncProjectToCloud,
+  triggerProjectCloudSync,
+} from "../cloudSync.js";
 import { getDb, STORAGE_DIR } from "../db.js";
 import {
   deleteSourceFromVectorIndex,
   enqueueSourcePipeline,
+  shouldUseRemoteLocalWorker,
 } from "../intelligence/pipeline.js";
 import {
   BUCKET_ORIGINALS,
@@ -167,22 +173,40 @@ function getProjectMode(projectId: string): {
   };
 }
 
-sourcesRouter.get("/", (req: Request, res: Response) => {
+sourcesRouter.get("/", async (req: Request, res: Response) => {
   const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
   if (!access) return;
   const project = access.project;
 
   const db = getDb();
-  const rows = db
+  let rows = db
     .prepare(
       "SELECT * FROM source_documents WHERE project_id = ? ORDER BY uploaded_at DESC"
     )
     .all(project.id) as unknown as SourceRow[];
 
+  const hasPendingRemoteSource = rows.some(
+    (r) =>
+      r.processing_mode_used === "offline" &&
+      ["Queued", "Extracting", "Normalizing", "Indexing"].includes(
+        r.processing_status
+      )
+  );
+  if (isCloudSyncEnabled() && hasPendingRemoteSource) {
+    await hydrateSingleProjectFromCloud(project.id, req.user!.id).catch(
+      () => undefined
+    );
+    rows = db
+      .prepare(
+        "SELECT * FROM source_documents WHERE project_id = ? ORDER BY uploaded_at DESC"
+      )
+      .all(project.id) as unknown as SourceRow[];
+  }
+
   res.json({ sources: rows.map(sanitizeSource) });
 });
 
-sourcesRouter.post("/message", (req: Request, res: Response) => {
+sourcesRouter.post("/message", async (req: Request, res: Response) => {
   const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
   if (!access) return;
   const project = access.project;
@@ -259,7 +283,11 @@ sourcesRouter.post("/message", (req: Request, res: Response) => {
   }
 
   enqueueSourcePipeline(sourceId, jobId);
-  triggerProjectCloudSync(project.id);
+  if (shouldUseRemoteLocalWorker(cfg.mode) && isCloudSyncEnabled()) {
+    await syncProjectToCloud(project.id).catch(() => undefined);
+  } else {
+    triggerProjectCloudSync(project.id);
+  }
 
   const created = db
     .prepare("SELECT * FROM source_documents WHERE id = ?")
@@ -435,7 +463,11 @@ sourcesRouter.post("/upload", (req: Request, res: Response) => {
     for (const item of createdJobs) {
       enqueueSourcePipeline(item.sourceId, item.jobId);
     }
-    triggerProjectCloudSync(project.id);
+    if (shouldUseRemoteLocalWorker(cfg.mode) && isCloudSyncEnabled()) {
+      await syncProjectToCloud(project.id).catch(() => undefined);
+    } else {
+      triggerProjectCloudSync(project.id);
+    }
 
     const createdRows = createdJobs.map(({ sourceId }) =>
       sanitizeSource(
@@ -504,7 +536,7 @@ sourcesRouter.get("/:sourceId/file", async (req: Request, res: Response) => {
   res.status(404).json({ error: "No stored binary file for this source." });
 });
 
-sourcesRouter.post("/:sourceId/retry", (req: Request, res: Response) => {
+sourcesRouter.post("/:sourceId/retry", async (req: Request, res: Response) => {
   const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
   if (!access) return;
   const project = access.project;
@@ -546,6 +578,11 @@ sourcesRouter.post("/:sourceId/retry", (req: Request, res: Response) => {
   );
 
   enqueueSourcePipeline(row.id, jobId);
+  if (shouldUseRemoteLocalWorker(cfg.mode) && isCloudSyncEnabled()) {
+    await syncProjectToCloud(project.id).catch(() => undefined);
+  } else {
+    triggerProjectCloudSync(project.id);
+  }
 
   const updated = db
     .prepare("SELECT * FROM source_documents WHERE id = ?")

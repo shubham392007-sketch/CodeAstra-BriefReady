@@ -4,8 +4,11 @@ import { Router, type Request, type Response } from "express";
 import { requireUser } from "../auth.js";
 import {
   hasLocalProjectsForUser,
+  hydrateSingleProjectFromCloud,
   hydrateUserFromCloud,
   hydrateWorkspacesForUser,
+  isCloudSyncEnabled,
+  syncProjectToCloud,
   triggerProjectCloudSync,
 } from "../cloudSync.js";
 import { getDb } from "../db.js";
@@ -78,6 +81,9 @@ analysisRouter.post("/run", async (req: Request, res: Response) => {
       projectId: project.id,
       confirmReplaceApproved: confirmReplace,
     });
+    if (isCloudSyncEnabled()) {
+      await syncProjectToCloud(project.id).catch(() => undefined);
+    }
     res.status(duplicate ? 200 : 202).json({ job, duplicate });
     return;
   }
@@ -99,19 +105,49 @@ analysisRouter.post("/run", async (req: Request, res: Response) => {
   }
 });
 
-analysisRouter.get("/jobs/active", (req: Request, res: Response) => {
+analysisRouter.get("/jobs/active", async (req: Request, res: Response) => {
   const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
   if (!access) return;
-  res.json({ job: getActiveAnalysisJob(access.project.id) });
+  let job = getActiveAnalysisJob(access.project.id) as
+    | { execution_target?: string }
+    | null;
+  if (isCloudSyncEnabled() && (!job || job.execution_target === "local_worker")) {
+    await hydrateSingleProjectFromCloud(access.project.id, req.user!.id).catch(
+      () => undefined
+    );
+    job = getActiveAnalysisJob(access.project.id) as
+      | { execution_target?: string }
+      | null;
+  }
+  res.json({ job });
 });
 
-analysisRouter.get("/jobs/:jobId", (req: Request, res: Response) => {
+analysisRouter.get("/jobs/:jobId", async (req: Request, res: Response) => {
   const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
   if (!access) return;
   const project = access.project;
-  const job = getAnalysisJob(project.id, paramStr(req.params.jobId)) as
-    | { status?: string }
+  const jobId = paramStr(req.params.jobId);
+  let job = getAnalysisJob(project.id, jobId) as
+    | { status?: string; execution_target?: string }
     | null;
+
+  const isTerminal =
+    job?.status === "completed" ||
+    job?.status === "failed" ||
+    job?.status === "cancelled";
+
+  if (
+    isCloudSyncEnabled() &&
+    (!job || (job.execution_target === "local_worker" && !isTerminal))
+  ) {
+    await hydrateSingleProjectFromCloud(project.id, req.user!.id).catch(
+      () => undefined
+    );
+    job = getAnalysisJob(project.id, jobId) as
+      | { status?: string; execution_target?: string }
+      | null;
+  }
+
   if (!job) {
     res.status(404).json({ error: "Analysis job not found." });
     return;
