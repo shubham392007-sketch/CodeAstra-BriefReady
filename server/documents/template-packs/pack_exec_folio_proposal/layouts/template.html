@@ -1,0 +1,57 @@
+<section class="cover cover-page">
+  <div class="cover-brand">{{PREPARED_BY}}</div>
+  <div class="cover-kicker">{{CATEGORY}} &middot; {{BANNER_LABEL}}</div>
+  <h1>{{DOC_TITLE}}</h1>
+  <p class="sub">{{DOC_SUBTITLE}}</p>
+  <div class="cover-rule"></div>
+  <div class="cover-meta">
+    <div><span class="k">Project</span>{{PROJECT_NAME}}</div>
+    <div><span class="k">Issued</span>{{DATE_LABEL}}</div>
+    <div><span class="k">Design</span>{{DESIGN_NAME}}</div>
+    <div><span class="k">For</span>{{CLIENT_NAME}}</div>
+  </div>
+</section>
+
+<div class="section-wrap">
+  <h2 class="section"><span class="idx">01</span>Executive Scope &amp; Findings</h2>
+  <p class="lead">{{EXECUTIVE_SUMMARY}}</p>
+  <dl class="facts">
+    <div><dt>Project</dt><dd>{{PROJECT_NAME}}</dd></div>
+    <div><dt>Client</dt><dd>{{CLIENT_NAME}}</dd></div>
+    <div><dt>Requirements</dt><dd>{{REQUIREMENTS_COUNT}} tracked</dd></div>
+    <div><dt>Open Items</dt><dd>{{OPEN_CLAR_COUNT}} pending</dd></div>
+  </dl>
+  <h3>Key Scope Highlights</h3>
+  <ul class="tick">
+    <li><strong>{{HIGHLIGHT_1_TITLE}}:</strong> {{HIGHLIGHT_1_DETAIL}}</li>
+    <li><strong>{{HIGHLIGHT_2_TITLE}}:</strong> {{HIGHLIGHT_2_DETAIL}}</li>
+    <li><strong>{{HIGHLIGHT_3_TITLE}}:</strong> {{HIGHLIGHT_3_DETAIL}}</li>
+  </ul>
+  <div class="callout info">
+    <span class="ico">Source Quote</span>
+    <div class="body"><p>&ldquo;{{LEAD_QUOTE}}&rdquo;</p></div>
+  </div>
+</div>
+
+<div class="section-wrap page-break">
+  <h2 class="section"><span class="idx">02</span>Requirements &amp; Specifications</h2>
+  <div class="kpi-row">
+    <div class="metric"><div class="v">{{REQUIREMENTS_COUNT}}</div><div class="l">Total Items</div></div>
+    <div class="metric"><div class="v">{{CONFIRMED_COUNT}}</div><div class="l">Confirmed</div></div>
+    <div class="metric"><div class="v">{{OPEN_CLAR_COUNT}}</div><div class="l">Clarifications</div></div>
+  </div>
+  <table>
+    <thead><tr><th>Code</th><th>Requirement</th><th>Status</th><th>Priority</th><th>Evidence</th></tr></thead>
+    <tbody>{{REQUIREMENTS_ROWS}}</tbody>
+  </table>
+</div>
+
+<div class="section-wrap page-break">
+  <h2 class="section"><span class="idx">03</span>Clarifications, Evidence &amp; Sign-Off</h2>
+  <h3>Open Client Clarifications</h3>
+  {{CLARIFICATIONS_CARDS}}
+  <h3>Supporting Evidence</h3>
+  {{EVIDENCE_CARDS}}
+  <h3>Delivery Checklist</h3>
+  <ul class="chk-list">{{CHECKLIST_ITEMS}}</ul>
+</div>
