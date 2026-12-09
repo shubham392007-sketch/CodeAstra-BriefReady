@@ -66,7 +66,21 @@ export function createApp() {
 
     const origin = req.headers.origin;
     if (origin) {
+      let isSameOrigin = false;
+      try {
+        const originHost = new URL(origin).host.toLowerCase();
+        const requestHost = (req.headers["x-forwarded-host"] || req.headers.host || "")
+          .toString()
+          .split(",")[0]
+          .trim()
+          .toLowerCase();
+        isSameOrigin = Boolean(requestHost && originHost === requestHost);
+      } catch {
+        isSameOrigin = false;
+      }
+
       const allowed =
+        isSameOrigin ||
         /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|[a-z0-9-]+\.local)(:\d+)?$/i.test(
           origin
         ) || configuredOrigins.has(origin);

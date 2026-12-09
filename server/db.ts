@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
@@ -9,9 +10,11 @@ const candidateMigrations = path.resolve(__dirname, "migrations");
 const MIGRATIONS_DIR = fs.existsSync(candidateMigrations)
   ? candidateMigrations
   : path.resolve(process.cwd(), "server", "migrations");
-const defaultServerRoot = fs.existsSync(candidateMigrations)
-  ? __dirname
-  : path.resolve(process.cwd(), "server");
+const defaultServerRoot = process.env.VERCEL
+  ? path.join(os.tmpdir(), "briefready")
+  : fs.existsSync(candidateMigrations)
+    ? __dirname
+    : path.resolve(process.cwd(), "server");
 
 export const DATA_DIR = process.env.BRIEFREADY_DATA_DIR
   ? path.resolve(process.env.BRIEFREADY_DATA_DIR)
