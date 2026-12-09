@@ -1,6 +1,10 @@
 import crypto from "node:crypto";
 import { getDb } from "../db.js";
 import type { EvidenceRef } from "../reasoning/types.js";
+import {
+  formatCleanLocation,
+  type ContentBlock,
+} from "./contentBlocks.js";
 
 export interface BriefEvidenceRef extends EvidenceRef {
   source_label?: string;
@@ -20,6 +24,7 @@ export interface Phase5BriefSection {
   manually_edited: boolean;
   evidence_warning: string | null;
   status_tag?: string;
+  blocks?: ContentBlock[];
   last_modified: string;
 }
 
@@ -92,13 +97,8 @@ function parseEvidence(
 }
 
 function formatLocation(loc: Record<string, unknown> | undefined): string {
-  if (!loc) return "";
-  const parts: string[] = [];
-  if (loc.page_number !== undefined) parts.push(`p.${loc.page_number}`);
-  if (loc.paragraph_index !== undefined)
-    parts.push(`para ${loc.paragraph_index}`);
-  if (loc.line_start !== undefined) parts.push(`line ${loc.line_start}`);
-  return parts.length > 0 ? ` (${parts.join(", ")})` : "";
+  const clean = formatCleanLocation(loc);
+  return clean ? ` (${clean.replace(/^,\s*/, "")})` : "";
 }
 
 function filterByKeywords(reqs: ReqRow[], keywords: RegExp): ReqRow[] {
@@ -169,7 +169,8 @@ function build13Sections(params: {
     content: string,
     reqs: ReqRow[],
     statusTag?: string,
-    explicitEvidence?: BriefEvidenceRef[]
+    explicitEvidence?: BriefEvidenceRef[],
+    blocks?: ContentBlock[]
   ): Phase5BriefSection => {
     const { reqRefs, evRefs } = collectRefs(reqs);
     return {
@@ -186,11 +187,32 @@ function build13Sections(params: {
       manually_edited: false,
       evidence_warning: null,
       status_tag: statusTag,
+      ...(blocks ? { blocks } : {}),
       last_modified: now,
     };
   };
 
   // 1. Project Overview
+  const overviewEntries = [
+    { key: "Project Name", value: project.name },
+    { key: "Client / Organization", value: project.client_name || "To be confirmed" },
+    { key: "Category", value: project.category || "To be confirmed" },
+    { key: "Description", value: project.description || analysisSummary || "To be confirmed" },
+    {
+      key: "Objective",
+      value:
+        confirmed.length > 0
+          ? confirmed.map((r) => r.title).join("; ")
+          : "To be confirmed",
+    },
+    {
+      key: "Sources",
+      value: `${sources.length} source(s): ${sources.map((s) => s.source_label).join(", ")}`,
+    },
+  ];
+  const overviewBlocks: ContentBlock[] = [
+    { id: "sec_project_overview_kv", type: "key_value", entries: overviewEntries },
+  ];
   const overviewContent = [
     `Project Name: ${project.name}`,
     `Client / Organization: ${project.client_name || "To be confirmed"}`,
@@ -294,11 +316,20 @@ function build13Sections(params: {
     "Other Stakeholders & Sign-off Ownership: To be confirmed",
   ].join("\n\n");
 
-  // 8. Budget and Commercial Details
+  // 8. Budget and Commercial Details (exclude storefront price-filtering / checkout payment methods)
   const budgetReqs = filterByKeywords(
     activeReqs,
-    /\b(budget|cost|price|pricing|fee|payment|invoice|commercial|retainer)\b/i
-  );
+    /\b(budget|project cost|project fee|retainer|invoice|commercial|sow|pricing model|milestone payment)\b/i
+  ).filter((r) => {
+    const txt = `${r.title} ${r.description}`;
+    const isStorefrontPriceFilter =
+      /\b(filter|sort|range|catalog|product)\b/i.test(txt) && /\bprice\b/i.test(txt);
+    const isCheckoutPaymentMethod =
+      /\b(checkout|upi|stripe|razorpay|paypal|cod|cash on delivery|payment method|payment gateway|credit card)\b/i.test(
+        txt
+      );
+    return !isStorefrontPriceFilter && !isCheckoutPaymentMethod;
+  });
   const confirmedBudget = budgetReqs.filter((r) => r.status === "confirmed");
   const budgetContent =
     confirmedBudget.length > 0
@@ -421,23 +452,242 @@ function build13Sections(params: {
       : ["- No direct quotations attached yet."]),
   ];
 
+  const execBlocks: ContentBlock[] = [
+    {
+      id: "sec_executive_summary_p1",
+      type: "paragraph",
+      text: analysisSummary || `Evidence-backed brief for ${project.name}.`,
+    },
+    {
+      id: "sec_executive_summary_stats",
+      type: "statistic",
+      items: [
+        { label: "Confirmed Requirements", value: String(confirmed.length) },
+        { label: "Unresolved Decisions", value: String(unresolvedTotal) },
+        { label: "Open Clarifications", value: String(openClars.length) },
+      ],
+    },
+  ];
+
+  const confirmedBlocks: ContentBlock[] =
+    confirmed.length > 0
+      ? confirmed.map((r, i) => ({
+          id: `sec_confirmed_scope_r${i + 1}`,
+          type: "requirement_ref" as const,
+          requirementRef: r.req_code,
+        }))
+      : [
+          {
+            id: "sec_confirmed_scope_empty",
+            type: "paragraph",
+            text: "No confirmed deliverables, features, or platforms established yet — To be confirmed.",
+          },
+        ];
+
+  const buildScopedReqBlocks = (
+    secKey: string,
+    confirmedList: ReqRow[],
+    unresolvedList: ReqRow[],
+    emptyConfirmedMsg: string
+  ): ContentBlock[] => {
+    const out: ContentBlock[] = [];
+    if (confirmedList.length > 0) {
+      out.push({ id: `${secKey}_h_conf`, type: "heading", level: 3, text: "Confirmed" });
+      confirmedList.forEach((r, i) =>
+        out.push({
+          id: `${secKey}_c${i + 1}`,
+          type: "requirement_ref",
+          requirementRef: r.req_code,
+        })
+      );
+    } else {
+      out.push({ id: `${secKey}_p_empty`, type: "paragraph", text: emptyConfirmedMsg });
+    }
+    if (unresolvedList.length > 0) {
+      out.push({
+        id: `${secKey}_h_unres`,
+        type: "heading",
+        level: 3,
+        text: "Unresolved Decisions (To be confirmed)",
+      });
+      unresolvedList.forEach((r, i) =>
+        out.push({
+          id: `${secKey}_u${i + 1}`,
+          type: "requirement_ref",
+          requirementRef: r.req_code,
+        })
+      );
+    }
+    return out;
+  };
+
+  const designBlocks = buildScopedReqBlocks(
+    "sec_design_content",
+    confirmedDesign,
+    unresolvedDesign,
+    "Confirmed Design Direction: To be confirmed"
+  );
+  const techBlocks = buildScopedReqBlocks(
+    "sec_technical_requirements",
+    confirmedTech,
+    unresolvedTech,
+    "Confirmed Technologies & Integrations: To be confirmed"
+  );
+  const timelineBlocks = buildScopedReqBlocks(
+    "sec_timeline_milestones",
+    confirmedTimeline,
+    unresolvedTimeline,
+    "Exact Launch Date & Milestones: To be confirmed"
+  );
+  const rolesBlocks = buildScopedReqBlocks(
+    "sec_roles_responsibilities",
+    confirmedRoles,
+    roleReqs.filter((r) => r.status !== "confirmed"),
+    "Client & Freelancer Responsibilities: To be confirmed"
+  );
+  const budgetBlocks: ContentBlock[] =
+    confirmedBudget.length > 0
+      ? confirmedBudget.map((r, i) => ({
+          id: `sec_budget_c${i + 1}`,
+          type: "requirement_ref" as const,
+          requirementRef: r.req_code,
+        }))
+      : [
+          {
+            id: "sec_budget_kv",
+            type: "key_value",
+            entries: [
+              { key: "Project Budget", value: "To be confirmed" },
+              { key: "Payment Schedule & Commercial Terms", value: "To be confirmed" },
+            ],
+          },
+        ];
+
+  const unclearBlocks: ContentBlock[] = [
+    ...unclear.map((r, i) => ({
+      id: `sec_unclear_r${i + 1}`,
+      type: "requirement_ref" as const,
+      requirementRef: r.req_code,
+    })),
+    ...vagueTerms
+      .filter((vt) => !unclear.some((r) => r.description.toLowerCase().includes(vt.phrase.toLowerCase())))
+      .map((vt, i) => ({
+        id: `sec_unclear_vt${i + 1}`,
+        type: "unresolved_decision" as const,
+        title: `Ambiguous phrase "${vt.phrase}"`,
+        reason: vt.why_vague,
+      })),
+  ];
+  if (unclearBlocks.length === 0) {
+    unclearBlocks.push({
+      id: "sec_unclear_empty",
+      type: "paragraph",
+      text: "No unclear requirements remaining.",
+    });
+  }
+
+  const conflictBlocks: ContentBlock[] = [
+    ...conflicting.map((r, i) => ({
+      id: `sec_conflict_r${i + 1}`,
+      type: "requirement_ref" as const,
+      requirementRef: r.req_code,
+    })),
+    ...conflicts.map((c, i) => ({
+      id: `sec_conflict_c${i + 1}`,
+      type: "unresolved_decision" as const,
+      title: c.title,
+      reason: c.explanation,
+    })),
+  ];
+  if (conflictBlocks.length === 0) {
+    conflictBlocks.push({
+      id: "sec_conflict_empty",
+      type: "paragraph",
+      text: "No conflicting requirements detected.",
+    });
+  }
+
+  const missingBlocks: ContentBlock[] = [
+    ...missing.map((r, i) => ({
+      id: `sec_missing_r${i + 1}`,
+      type: "requirement_ref" as const,
+      requirementRef: r.req_code,
+    })),
+    ...missingInfo.map((m, i) => ({
+      id: `sec_missing_m${i + 1}`,
+      type: "unresolved_decision" as const,
+      title: m.field,
+      reason: m.why_it_matters,
+    })),
+  ];
+  if (missingBlocks.length === 0) {
+    missingBlocks.push({
+      id: "sec_missing_empty",
+      type: "paragraph",
+      text: "No critical missing information flagged.",
+    });
+  }
+
+  const clarBlocks: ContentBlock[] =
+    clarifications.length > 0
+      ? clarifications.map((c, i) => ({
+          id: `sec_clar_c${i + 1}`,
+          type: "clarification_ref" as const,
+          clarificationRef: c.id,
+        }))
+      : [
+          {
+            id: "sec_clar_empty",
+            type: "paragraph",
+            text: "All clarification questions have been addressed.",
+          },
+        ];
+
+  const appendixBlocks: ContentBlock[] = [
+    {
+      id: "sec_appendix_sources",
+      type: "bullet_list",
+      items: sources.map(
+        (s) =>
+          `${s.source_label} (${s.source_type}${s.original_filename ? `, file: ${s.original_filename}` : ""})`
+      ),
+    },
+    ...(allEvRefs.length > 0
+      ? allEvRefs.map((e, i) => ({
+          id: `sec_appendix_ev${i + 1}`,
+          type: "evidence_ref" as const,
+          evidenceRef: e.evidence_id || `${e.source_id}:${i}`,
+        }))
+      : [
+          {
+            id: "sec_appendix_no_ev",
+            type: "paragraph" as const,
+            text: "No direct quotations attached yet.",
+          },
+        ]),
+  ];
+
   const sections: Phase5BriefSection[] = [
-    makeSec("project_overview", "Project Overview", overviewContent, activeReqs, "overview"),
-    makeSec("executive_summary", "Executive Summary", executiveSummary, activeReqs, "summary"),
-    makeSec("confirmed_scope", "Confirmed Scope", confirmedContent, confirmed, "confirmed"),
+    makeSec("project_overview", "Project Overview", overviewContent, activeReqs, "overview", undefined, overviewBlocks),
+    makeSec("executive_summary", "Executive Summary", executiveSummary, activeReqs, "summary", undefined, execBlocks),
+    makeSec("confirmed_scope", "Confirmed Scope", confirmedContent, confirmed, "confirmed", undefined, confirmedBlocks),
     makeSec(
       "design_content",
       "Design and Content Requirements",
       designContent,
       designReqs,
-      unresolvedDesign.length > 0 ? "partial" : "confirmed"
+      unresolvedDesign.length > 0 ? "partial" : "confirmed",
+      undefined,
+      designBlocks
     ),
     makeSec(
       "technical_requirements",
       "Technical Requirements",
       techContent,
       techReqs,
-      unresolvedTech.length > 0 ? "partial" : "confirmed"
+      unresolvedTech.length > 0 ? "partial" : "confirmed",
+      undefined,
+      techBlocks
     ),
     makeSec(
       "timeline_milestones",
@@ -446,21 +696,25 @@ function build13Sections(params: {
       timelineReqs,
       confirmedTimeline.length > 0 && unresolvedTimeline.length === 0
         ? "confirmed"
-        : "to_be_confirmed"
+        : "to_be_confirmed",
+      undefined,
+      timelineBlocks
     ),
-    makeSec("roles_responsibilities", "Roles and Responsibilities", rolesContent, roleReqs, "to_be_confirmed"),
+    makeSec("roles_responsibilities", "Roles and Responsibilities", rolesContent, roleReqs, "to_be_confirmed", undefined, rolesBlocks),
     makeSec(
       "budget_commercial",
       "Budget and Commercial Details",
       budgetContent,
       budgetReqs,
-      confirmedBudget.length > 0 ? "confirmed" : "to_be_confirmed"
+      confirmedBudget.length > 0 ? "confirmed" : "to_be_confirmed",
+      undefined,
+      budgetBlocks
     ),
-    makeSec("unclear_requirements", "Unclear Requirements", unclearContent, unclear, "unclear"),
-    makeSec("conflicting_requirements", "Conflicting Requirements", conflictContent, conflicting, "conflicting"),
-    makeSec("missing_information", "Missing Information", missingContent, missing, "missing"),
-    makeSec("clarification_checklist", "Clarification Checklist", clarContent, activeReqs.filter((r) => r.status !== "confirmed"), "open"),
-    makeSec("evidence_appendix", "Evidence Appendix", appendixLines.join("\n"), activeReqs, "evidence", allEvRefs),
+    makeSec("unclear_requirements", "Unclear Requirements", unclearContent, unclear, "unclear", undefined, unclearBlocks),
+    makeSec("conflicting_requirements", "Conflicting Requirements", conflictContent, conflicting, "conflicting", undefined, conflictBlocks),
+    makeSec("missing_information", "Missing Information", missingContent, missing, "missing", undefined, missingBlocks),
+    makeSec("clarification_checklist", "Clarification Checklist", clarContent, activeReqs.filter((r) => r.status !== "confirmed"), "open", undefined, clarBlocks),
+    makeSec("evidence_appendix", "Evidence Appendix", appendixLines.join("\n"), activeReqs, "evidence", allEvRefs, appendixBlocks),
   ];
 
   return { executiveSummary, sections };
