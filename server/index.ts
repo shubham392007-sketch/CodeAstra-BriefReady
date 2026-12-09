@@ -7,6 +7,7 @@ import {
   closeCloudSyncPool,
   deleteUserFromCloud,
   ensureCloudSchema,
+  hasCompletedFullUserHydration,
   hasLocalProjectsForUser,
   hydrateSingleProjectFromCloud,
   hydrateUserFromCloud,
@@ -450,7 +451,11 @@ export function createApp() {
             hydrateWorkspacesForUser(userId).catch(() => undefined),
             hydrateSingleProjectFromCloud(projectId, userId).catch(() => undefined),
           ]);
-        } else if (!projectId && !hasLocalProjectsForUser(userId)) {
+        } else if (
+          !projectId &&
+          (!hasLocalProjectsForUser(userId) ||
+            (process.env.VERCEL && !hasCompletedFullUserHydration(userId)))
+        ) {
           await Promise.all([
             hydrateWorkspacesForUser(userId).catch(() => undefined),
             hydrateUserFromCloud(userId).catch(() => undefined),

@@ -28,6 +28,10 @@ export function hasLocalProjectsForUser(userId: string): boolean {
   return Boolean(row);
 }
 
+export function hasCompletedFullUserHydration(userId: string): boolean {
+  return hydratedUsers.has(userId);
+}
+
 export function isCloudSyncEnabled(): boolean {
   if (!process.env.DATABASE_URL) return false;
   if (process.env.BRIEFREADY_DISABLE_CLOUD_SYNC === "true") return false;

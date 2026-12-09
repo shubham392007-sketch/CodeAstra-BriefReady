@@ -4,6 +4,7 @@ import { Router, type Request, type Response } from "express";
 import { requireUser } from "../auth.js";
 import {
   deleteProjectFromCloud,
+  hasCompletedFullUserHydration,
   hasLocalProjectsForUser,
   hydrateUserFromCloud,
   hydrateWorkspacesForUser,
@@ -85,7 +86,10 @@ export function assertProjectOwnership(
 
 projectsRouter.get("/", async (req: Request, res: Response) => {
   await hydrateWorkspacesForUser(req.user!.id).catch(() => undefined);
-  if (!hasLocalProjectsForUser(req.user!.id)) {
+  if (
+    !hasLocalProjectsForUser(req.user!.id) ||
+    (process.env.VERCEL && !hasCompletedFullUserHydration(req.user!.id))
+  ) {
     await hydrateUserFromCloud(req.user!.id);
   } else {
     void hydrateUserFromCloud(req.user!.id);
