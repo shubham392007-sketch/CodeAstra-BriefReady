@@ -23,5 +23,11 @@ server/storage/
 .DS_Store
 Thumbs.db
 
+# Test outputs, caches, and oversized raw Figma source archives
+output/
+graphify-out/cache/
+template-sources/*.fig
+*.tmp
+
 # Supabase CLI local state
 supabase/.temp/
