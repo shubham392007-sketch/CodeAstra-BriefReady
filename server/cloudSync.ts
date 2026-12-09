@@ -1964,7 +1964,25 @@ export async function hydrateWorkspacesForUser(
         db.exec("BEGIN");
         try {
           for (const [idx, spec] of WORKSPACE_SPECS.entries()) {
-            upsertSqliteRows(spec.table, spec.columns, results[idx].rows);
+            const rows = results[idx].rows;
+            if (spec.table === "workspaces") {
+              for (const row of rows) {
+                const cloudId = String(row.id || "");
+                const ownerId = String(row.owner_id || "");
+                if (!cloudId || !ownerId) continue;
+                const conflicting = db
+                  .prepare("SELECT id FROM workspaces WHERE owner_id = ? AND id != ?")
+                  .all(ownerId, cloudId) as Array<{ id: string }>;
+                for (const stale of conflicting) {
+                  db.prepare("UPDATE projects SET workspace_id = ? WHERE workspace_id = ?").run(cloudId, stale.id);
+                  db.prepare("DELETE FROM workspace_members WHERE workspace_id = ?").run(stale.id);
+                  db.prepare("DELETE FROM workspace_invitations WHERE workspace_id = ?").run(stale.id);
+                  db.prepare("DELETE FROM workspace_project_access WHERE workspace_id = ?").run(stale.id);
+                  db.prepare("DELETE FROM workspaces WHERE id = ?").run(stale.id);
+                }
+              }
+            }
+            upsertSqliteRows(spec.table, spec.columns, rows);
           }
           db.exec("COMMIT");
         } catch (err) {
