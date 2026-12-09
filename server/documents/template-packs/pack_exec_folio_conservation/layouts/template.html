@@ -1,0 +1,25 @@
+<section class="cover cover-page">
+  <div class="cover-brand">{{PREPARED_BY}}</div>
+  <div class="cover-kicker">Executive Dossier &middot; {{BANNER_LABEL}}</div>
+  <h1>{{DOC_TITLE}}</h1>
+  <p class="sub">{{DOC_SUBTITLE}}</p>
+  <div class="cover-rule"></div>
+  <div class="cover-meta">
+    <div><span class="k">Dossier</span>{{PROJECT_NAME}}</div>
+    <div><span class="k">Client</span>{{CLIENT_NAME}}</div>
+    <div><span class="k">Date</span>{{DATE_LABEL}}</div>
+    <div><span class="k">Tracked</span>{{REQUIREMENTS_COUNT}} items</div>
+  </div>
+</section>
+<div class="section-wrap">
+  <h2 class="section"><span class="idx">01</span>Condition &amp; Scope Assessment</h2>
+  <p class="lead">{{EXECUTIVE_SUMMARY}}</p>
+  <table><thead><tr><th>Code</th><th>Requirement</th><th>Status</th><th>Priority</th><th>Evidence</th></tr></thead><tbody>{{REQUIREMENTS_ROWS}}</tbody></table>
+  <div class="callout info" style="margin-top:4mm;"><span class="ico">Finding</span><div class="body"><p>&ldquo;{{LEAD_QUOTE}}&rdquo;</p></div></div>
+</div>
+<div class="section-wrap page-break">
+  <h2 class="section"><span class="idx">02</span>Clarifications &amp; Sign-Off Checklist</h2>
+  <table><thead><tr><th>ID</th><th>Clarification</th><th>Status</th><th>Response</th></tr></thead><tbody>{{CLARIFICATIONS_ROWS}}</tbody></table>
+  <h3 style="margin-top:6mm;">Verification Checklist</h3>
+  <ul class="chk-list">{{CHECKLIST_ITEMS}}</ul>
+</div>

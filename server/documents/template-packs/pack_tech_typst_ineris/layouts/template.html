@@ -1,0 +1,24 @@
+<section class="cover-page">
+  <div class="bp-band"><div style="font-family:var(--font-mono);font-size:8.5pt;letter-spacing:0.08em;">TECHNICAL SPECIFICATION &middot; {{CATEGORY}}</div></div>
+  <div class="bp-body">
+    <div class="bp-rule-box">
+      <div style="display:flex;justify-content:space-between;font-size:8.5pt;color:#64748b;"><span>{{PROJECT_NAME}}</span><span>{{DATE_LABEL}}</span></div>
+      <h1>{{DOC_TITLE}}</h1>
+      <p style="font-weight:700;margin:0 0 6mm;">{{DOC_SUBTITLE}}</p>
+      <div style="text-align:right;font-size:9.5pt;">Prepared for {{CLIENT_NAME}}</div>
+    </div>
+    <div class="bp-badge">{{PREPARED_BY}}</div>
+  </div>
+</section>
+<section>
+  <h2 style="font-variant:small-caps;border-bottom:1.5px solid var(--document-primary);padding-bottom:2mm;">1. Executive &amp; Technical Overview</h2>
+  <p>{{EXECUTIVE_SUMMARY}}</p>
+  <div class="clar-item" style="background:var(--document-accent);border-left:3px solid var(--document-primary);">&ldquo;{{LEAD_QUOTE}}&rdquo;</div>
+  <h2 style="font-variant:small-caps;border-bottom:1.5px solid var(--document-primary);padding-bottom:2mm;margin-top:6mm;">2. Requirements Matrix</h2>
+  <table><thead><tr><th>Code</th><th>Specification</th><th>Status</th><th>Priority</th><th>Evidence</th></tr></thead><tbody>{{REQUIREMENTS_ROWS}}</tbody></table>
+</section>
+<section class="page-break">
+  <h2 style="font-variant:small-caps;border-bottom:1.5px solid var(--document-primary);padding-bottom:2mm;">3. Clarifications &amp; Checklist</h2>
+  {{CLARIFICATIONS_CARDS}}
+  <ul class="chk-list" style="margin-top:4mm;">{{CHECKLIST_ITEMS}}</ul>
+</section>

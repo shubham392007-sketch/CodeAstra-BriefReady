@@ -1,0 +1,24 @@
+<div style="font:italic 9pt var(--font-body);color:var(--brand);margin-bottom:2mm;">{{PREPARED_BY}} &middot; Collection Notes</div>
+<h1 style="font:400 28pt/1.08 var(--font-heading);margin:0 0 2mm;color:var(--ink);">{{DOC_TITLE}}</h1>
+<p class="lead" style="font-style:italic;">{{DOC_SUBTITLE}}</p>
+<div style="height:1px;background:var(--ink);margin:4mm 0 6mm;"></div>
+<div class="asym">
+  <div><p class="lead">{{EXECUTIVE_SUMMARY}}</p><p>&ldquo;{{LEAD_QUOTE}}&rdquo;</p></div>
+  <aside class="rail">
+    <div style="font-style:italic;">Specification</div>
+    <div class="rk">Project</div><div>{{PROJECT_NAME}}</div>
+    <div class="rk">Client</div><div>{{CLIENT_NAME}}</div>
+    <div class="rk">Items</div><div>{{REQUIREMENTS_COUNT}} tracked</div>
+    <div class="rk">Issued</div><div>{{DATE_LABEL}}</div>
+  </aside>
+</div>
+<div class="swatches">
+  <div><img src="{{ASSET:linen.jpg}}" alt=""><strong>{{HIGHLIGHT_1_TITLE}}</strong><p style="font-size:8.8pt;">{{HIGHLIGHT_1_DETAIL}}</p></div>
+  <div><img src="{{ASSET:wool.jpg}}" alt=""><strong>{{HIGHLIGHT_2_TITLE}}</strong><p style="font-size:8.8pt;">{{HIGHLIGHT_2_DETAIL}}</p></div>
+</div>
+<div class="section-wrap page-break">
+  <h2 class="section"><span class="idx">01</span>Line Sheet &amp; Specification</h2>
+  <table><thead><tr><th>Code</th><th>Element</th><th>Status</th><th>Priority</th><th>Evidence</th></tr></thead><tbody>{{REQUIREMENTS_ROWS}}</tbody></table>
+  <h3 style="margin-top:5mm;">Checklist</h3>
+  <ul class="chk-list">{{CHECKLIST_ITEMS}}</ul>
+</div>

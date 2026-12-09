@@ -1,0 +1,33 @@
+<section class="cover-page">
+  <div class="cover-top">
+    <div class="cover-top-links">{{PREPARED_BY}}<br>{{CLIENT_NAME}}<br>{{DATE_LABEL}}</div>
+    <div class="cover-lines"></div>
+  </div>
+  <div class="cover-title">
+    <h1>{{DOC_TITLE}}</h1>
+    <p>{{DOC_SUBTITLE}}</p>
+  </div>
+  <div class="cover-foot"><span>{{PROJECT_NAME}} &middot; {{BANNER_LABEL}}</span><div class="cover-foot-line"></div></div>
+</section>
+<section>
+  <div class="toc-title">Table of Contents</div>
+  <div class="toc-grid">
+    <div><div class="toc-num">01</div><div class="toc-lbl">Executive Overview</div></div>
+    <div><div class="toc-num">02</div><div class="toc-lbl">Key Highlights</div></div>
+    <div><div class="toc-num">03</div><div class="toc-lbl">Requirements ({{REQUIREMENTS_COUNT}})</div></div>
+    <div><div class="toc-num">04</div><div class="toc-lbl">Client Clarifications</div></div>
+    <div><div class="toc-num">05</div><div class="toc-lbl">Source Evidence</div></div>
+    <div><div class="toc-num">06</div><div class="toc-lbl">Delivery Checklist</div></div>
+  </div>
+  <h2 class="sec-h">01 &middot; Executive Overview</h2>
+  <p>{{EXECUTIVE_SUMMARY}}</p>
+  <div class="clar-item" style="background:var(--document-accent);border-left:3px solid var(--document-primary);"><strong>{{HIGHLIGHT_1_TITLE}}:</strong> {{HIGHLIGHT_1_DETAIL}}</div>
+  <div class="clar-item" style="background:var(--document-accent);border-left:3px solid var(--document-primary);"><strong>{{HIGHLIGHT_2_TITLE}}:</strong> {{HIGHLIGHT_2_DETAIL}}</div>
+</section>
+<section class="page-break">
+  <h2 class="sec-h">03 &middot; Requirements Specification</h2>
+  <table><thead><tr><th>Code</th><th>Requirement</th><th>Status</th><th>Priority</th><th>Evidence</th></tr></thead><tbody>{{REQUIREMENTS_ROWS}}</tbody></table>
+  <h2 class="sec-h" style="margin-top:6mm;">04 &middot; Clarifications &amp; Checklist</h2>
+  {{CLARIFICATIONS_CARDS}}
+  <ul class="chk-list">{{CHECKLIST_ITEMS}}</ul>
+</section>

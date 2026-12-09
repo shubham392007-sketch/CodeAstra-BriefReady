@@ -1,0 +1,277 @@
+{
+  "id": "pack_geom_folio_quarterly",
+  "name": "Meridian Geometric Quarterly",
+  "description": "Geometric halftone cover report from Folio featuring a 4-KPI bordered grid, structured engineering progress summary, and left-accented status callout.",
+  "designCategory": "Modern & Geometric",
+  "version": "2.0.0",
+  "sourceVersion": "f8ad00c",
+  "sourceFormat": "HTML+CSS (Folio)",
+  "pageSize": "A4",
+  "supportedPageLayouts": [
+    "halftone_cover",
+    "four_kpi_grid",
+    "status_callout",
+    "requirements_table"
+  ],
+  "sourceAssets": [
+    "base.css",
+    "report.css",
+    "quarterly-report/document.html",
+    "quarterly-report/art/cover-report.jpg"
+  ],
+  "adaptations": [
+    "Retained original cover-report.jpg halftone plate and 4-KPI metric strip."
+  ],
+  "unsupportedElements": [
+    "Python-generated PNG bar chart"
+  ],
+  "provenance": {
+    "sourceName": "Folio \u2014 Quarterly Engineering Report",
+    "author": "Abhiraj Singh",
+    "sourceUrl": "https://github.com/abhirajsingh101/folio/blob/main/examples/quarterly-report/document.html",
+    "repositoryUrl": "https://github.com/abhirajsingh101/folio",
+    "upstreamRevision": "f8ad00c269a8999cb39f37bb83bfe2118a523543",
+    "license": "MIT",
+    "licenseFilePath": "server/documents/template-packs/pack_geom_folio_quarterly/license.txt"
+  },
+  "defaultStyling": {
+    "primaryColor": "#003F87",
+    "secondaryColor": "#002B6B",
+    "accentColor": "#EEF3FA",
+    "headingColor": "#14181F",
+    "bodyTextColor": "#333A44",
+    "backgroundColor": "#FFFFFF",
+    "tableHeaderColor": "#003F87",
+    "tableBorderColor": "#D5DCE6",
+    "headingFont": "Inter, 'Segoe UI', system-ui, sans-serif",
+    "bodyFont": "Georgia, 'Times New Roman', serif",
+    "bodySizePt": 10,
+    "headingScale": 1,
+    "lineHeight": 1.5,
+    "paragraphSpacingPt": 9,
+    "pageSize": "A4",
+    "orientation": "portrait",
+    "marginMm": 20,
+    "showCover": true,
+    "showHeader": true,
+    "showFooter": true,
+    "showPageNumbers": true
+  },
+  "customizableProperties": [
+    {
+      "key": "primaryColor",
+      "label": "Royal Blue",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "secondaryColor",
+      "label": "Deep Navy",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "accentColor",
+      "label": "Metric Tint",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "headingColor",
+      "label": "Heading Ink",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "bodyTextColor",
+      "label": "Body Ink",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "backgroundColor",
+      "label": "Paper",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "tableHeaderColor",
+      "label": "Table Header",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "tableBorderColor",
+      "label": "Rule",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "headingFont",
+      "label": "Heading Font",
+      "group": "typography",
+      "controlType": "font",
+      "options": [
+        {
+          "label": "Georgia (Editorial Serif)",
+          "value": "Georgia, 'Times New Roman', serif"
+        },
+        {
+          "label": "Inter / System Sans",
+          "value": "Inter, 'Segoe UI', system-ui, sans-serif"
+        },
+        {
+          "label": "Palatino / Book Serif",
+          "value": "'Palatino Linotype', 'Book Antiqua', Palatino, serif"
+        },
+        {
+          "label": "Segoe UI / Clean Sans",
+          "value": "'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+        },
+        {
+          "label": "Consolas / Mono",
+          "value": "'JetBrains Mono', Consolas, 'Courier New', monospace"
+        }
+      ]
+    },
+    {
+      "key": "bodyFont",
+      "label": "Body Font",
+      "group": "typography",
+      "controlType": "font",
+      "options": [
+        {
+          "label": "Georgia (Editorial Serif)",
+          "value": "Georgia, 'Times New Roman', serif"
+        },
+        {
+          "label": "Inter / System Sans",
+          "value": "Inter, 'Segoe UI', system-ui, sans-serif"
+        },
+        {
+          "label": "Palatino / Book Serif",
+          "value": "'Palatino Linotype', 'Book Antiqua', Palatino, serif"
+        },
+        {
+          "label": "Segoe UI / Clean Sans",
+          "value": "'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+        },
+        {
+          "label": "Consolas / Mono",
+          "value": "'JetBrains Mono', Consolas, 'Courier New', monospace"
+        }
+      ]
+    },
+    {
+      "key": "bodySizePt",
+      "label": "Body Size (pt)",
+      "group": "typography",
+      "controlType": "range",
+      "min": 8.5,
+      "max": 12.5,
+      "step": 0.5
+    },
+    {
+      "key": "headingScale",
+      "label": "Heading Scale",
+      "group": "typography",
+      "controlType": "range",
+      "min": 0.85,
+      "max": 1.35,
+      "step": 0.05
+    },
+    {
+      "key": "lineHeight",
+      "label": "Line Spacing",
+      "group": "typography",
+      "controlType": "range",
+      "min": 1.25,
+      "max": 1.85,
+      "step": 0.05
+    },
+    {
+      "key": "paragraphSpacingPt",
+      "label": "Paragraph Spacing (pt)",
+      "group": "typography",
+      "controlType": "range",
+      "min": 4,
+      "max": 16,
+      "step": 1
+    },
+    {
+      "key": "pageSize",
+      "label": "Page Size",
+      "group": "page",
+      "controlType": "select",
+      "options": [
+        {
+          "label": "A4",
+          "value": "A4"
+        },
+        {
+          "label": "US Letter",
+          "value": "Letter"
+        }
+      ]
+    },
+    {
+      "key": "orientation",
+      "label": "Orientation",
+      "group": "page",
+      "controlType": "select",
+      "options": [
+        {
+          "label": "Portrait",
+          "value": "portrait"
+        },
+        {
+          "label": "Landscape",
+          "value": "landscape"
+        }
+      ]
+    },
+    {
+      "key": "marginMm",
+      "label": "Margins (mm)",
+      "group": "page",
+      "controlType": "range",
+      "min": 12,
+      "max": 32,
+      "step": 1
+    },
+    {
+      "key": "showCover",
+      "label": "Show Cover Page",
+      "group": "page",
+      "controlType": "boolean"
+    },
+    {
+      "key": "showHeader",
+      "label": "Show Running Header",
+      "group": "page",
+      "controlType": "boolean"
+    },
+    {
+      "key": "showFooter",
+      "label": "Show Running Footer",
+      "group": "page",
+      "controlType": "boolean"
+    },
+    {
+      "key": "showPageNumbers",
+      "label": "Show Page Numbers",
+      "group": "page",
+      "controlType": "boolean"
+    }
+  ],
+  "supportedComponents": [
+    "halftone_cover",
+    "four_kpi_grid",
+    "status_callout",
+    "requirements_table"
+  ],
+  "originalPreviews": {
+    "cover": "C:\\Users\\verni\\AppData\\Local\\Temp\\br-upstream-templates\\folio/docs/gallery/doc-quarterly-report.png",
+    "interior": "C:\\Users\\verni\\AppData\\Local\\Temp\\br-upstream-templates\\folio/docs/gallery/doc-quarterly-report.png"
+  }
+}

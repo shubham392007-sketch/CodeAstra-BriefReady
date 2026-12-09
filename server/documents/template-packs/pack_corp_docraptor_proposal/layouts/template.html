@@ -1,0 +1,43 @@
+<section class="cover-page">
+  <div class="cover-top-line"><span>{{BANNER_LABEL}}</span><span>{{DATE_LABEL}} &middot; {{PREPARED_BY}}</span></div>
+  <div class="cover-panel">
+    <div class="cover-circle">{{PREPARED_BY}}</div>
+    <div>
+      <h1>Proposal:<br>{{DOC_TITLE}}</h1>
+      <div class="cover-panel-rule"></div>
+      <div class="cover-panel-meta">
+        <div>Prepared for {{CLIENT_NAME}}</div>
+        <div><strong>{{PROJECT_NAME}}</strong></div>
+        <div>{{DATE_LABEL}}</div>
+      </div>
+    </div>
+    <div class="cover-panel-foot">{{DOC_SUBTITLE}}<br>{{CATEGORY}}</div>
+  </div>
+</section>
+
+<section class="interior-sec">
+  <div class="sec-banner"><h2>01 &middot; Executive Scope</h2><span>{{PROJECT_NAME}}</span></div>
+  <p>{{EXECUTIVE_SUMMARY}}</p>
+  <div class="quote-strip">&ldquo;{{LEAD_QUOTE}}&rdquo;</div>
+  <div class="three-cards">
+    <div class="t-card"><h4>{{HIGHLIGHT_1_TITLE}}</h4><p>{{HIGHLIGHT_1_DETAIL}}</p></div>
+    <div class="t-card"><h4>{{HIGHLIGHT_2_TITLE}}</h4><p>{{HIGHLIGHT_2_DETAIL}}</p></div>
+    <div class="t-card"><h4>{{HIGHLIGHT_3_TITLE}}</h4><p>{{HIGHLIGHT_3_DETAIL}}</p></div>
+  </div>
+</section>
+
+<section class="interior-sec page-break">
+  <div class="sec-banner"><h2>02 &middot; Requirements Matrix</h2><span>{{REQUIREMENTS_COUNT}} ITEMS</span></div>
+  <table>
+    <thead><tr><th>Code</th><th>Requirement</th><th>Status</th><th>Priority</th><th>Evidence</th></tr></thead>
+    <tbody>{{REQUIREMENTS_ROWS}}</tbody>
+  </table>
+</section>
+
+<section class="interior-sec page-break">
+  <div class="sec-banner"><h2>03 &middot; Clarifications &amp; Evidence</h2><span>{{OPEN_CLAR_COUNT}} OPEN</span></div>
+  {{CLARIFICATIONS_CARDS}}
+  {{EVIDENCE_CARDS}}
+  <div class="sec-banner" style="margin-top:6mm;"><h2>04 &middot; Delivery Checklist</h2><span>{{CHECKLIST_COUNT}} STEPS</span></div>
+  <ul class="chk-list">{{CHECKLIST_ITEMS}}</ul>
+</section>

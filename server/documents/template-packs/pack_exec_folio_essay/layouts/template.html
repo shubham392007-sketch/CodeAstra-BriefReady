@@ -1,0 +1,33 @@
+<section class="cover cover-page">
+  <div class="cover-brand">{{PREPARED_BY}}</div>
+  <div class="cover-kicker">{{CATEGORY}} &middot; {{BANNER_LABEL}}</div>
+  <h1>{{DOC_TITLE}}</h1>
+  <p class="sub">{{DOC_SUBTITLE}}</p>
+  <div class="cover-rule"></div>
+  <div class="cover-meta">
+    <div><span class="k">Author</span>{{PREPARED_BY}}</div>
+    <div><span class="k">Client</span>{{CLIENT_NAME}}</div>
+    <div><span class="k">Date</span>{{DATE_LABEL}}</div>
+    <div><span class="k">Scope</span>{{REQUIREMENTS_COUNT}} items</div>
+  </div>
+</section>
+<div class="section-wrap">
+  <h2 class="section"><span class="idx">01</span>Context &amp; Grounding</h2>
+  <p>{{EXECUTIVE_SUMMARY}}</p>
+  <p><strong>{{HIGHLIGHT_1_TITLE}}:</strong> {{HIGHLIGHT_1_DETAIL}}</p>
+  <p><strong>{{HIGHLIGHT_2_TITLE}}:</strong> {{HIGHLIGHT_2_DETAIL}}</p>
+  <p><strong>{{HIGHLIGHT_3_TITLE}}:</strong> {{HIGHLIGHT_3_DETAIL}}</p>
+  <div class="footnote-rule">
+    <strong>Primary Evidence Citations:</strong><br>
+    1. &ldquo;{{LEAD_QUOTE}}&rdquo;<br>
+    {{EVIDENCE_CARDS}}
+  </div>
+</div>
+<div class="section-wrap page-break">
+  <h2 class="section"><span class="idx">02</span>Specification &amp; Clarifications</h2>
+  <table><thead><tr><th>Code</th><th>Requirement</th><th>Status</th><th>Priority</th><th>Evidence</th></tr></thead><tbody>{{REQUIREMENTS_ROWS}}</tbody></table>
+  <h3 style="margin-top:6mm;">Open Clarifications</h3>
+  {{CLARIFICATIONS_CARDS}}
+  <h3 style="margin-top:6mm;">Checklist</h3>
+  <ul class="chk-list">{{CHECKLIST_ITEMS}}</ul>
+</div>

@@ -342,6 +342,65 @@ for idx, text in enumerate(["SCREENSHOT ONE: LOGIN", "SCREENSHOT TWO: CART"], st
   } finally {
     process.env.SARVAM_API_KEY = savedSarvamKey;
   }
+
+  // Targeted status semantics coverage:
+  // 1. Invalid/corrupted PDF extraction -> Failed
+  const badPdfForm = new FormData();
+  badPdfForm.append(
+    "files",
+    new Blob([Buffer.from("NOT_A_VALID_PDF_FILE")], { type: "application/pdf" }),
+    "corrupt.pdf"
+  );
+  const badRes = await fetch(`${baseUrl}/api/projects/${projA.id}/sources/upload`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: badPdfForm,
+  });
+  assert.equal(badRes.status, 201);
+  const settledBad = await waitForSourcesSettled(projA.id, token, 6);
+  const corruptRow = settledBad.find((s) => s.source_label === "corrupt.pdf");
+  assert.ok(corruptRow);
+  assert.equal(corruptRow.processing_status, "Failed");
+
+  // 2. Provider unavailable during analysis (unreachable Ollama URL) -> 400/502 failure, never silent fallback
+  const badCfgProjRes = await fetch(`${baseUrl}/api/projects`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      name: "Unavailable Provider Project",
+      processing_mode: "offline",
+      ollama_base_url: "http://127.0.0.1:19999",
+    }),
+  });
+  assert.equal(badCfgProjRes.status, 201);
+  const badCfgProj = ((await badCfgProjRes.json()) as { project: { id: string } }).project;
+  await fetch(`${baseUrl}/api/projects/${badCfgProj.id}/sources/message`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      source_label: "Msg",
+      content: "User login required.",
+    }),
+  });
+  await waitForSourcesSettled(badCfgProj.id, token, 1);
+  const failAnalysisRes = await fetch(
+    `${baseUrl}/api/projects/${badCfgProj.id}/analysis/run`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({}),
+    }
+  );
+  assert.ok(failAnalysisRes.status >= 400, "Unavailable provider must fail cleanly");
 });
 
 test.after(async () => {

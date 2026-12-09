@@ -1,0 +1,276 @@
+{
+  "id": "pack_exec_typst_bookly",
+  "name": "Crimson Executive Monograph",
+  "description": "Formal executive monograph adapted from Typst bookly with crimson top/bottom framing bands, double crimson cover rules, centered edition metadata, and structured chapters.",
+  "designCategory": "Executive & Luxury",
+  "version": "2.0.0",
+  "sourceVersion": "5.3.1",
+  "sourceFormat": "Typst (bookly -> HTML+CSS)",
+  "pageSize": "A4",
+  "supportedPageLayouts": [
+    "framed_crimson_cover",
+    "formal_toc",
+    "requirements_table",
+    "checklist"
+  ],
+  "sourceAssets": [
+    "main.typ",
+    "typst.toml"
+  ],
+  "adaptations": [
+    "Converted Typst bookly crimson header/footer bars and double-rule title block to HTML+CSS.",
+    "Omitted external cover raster illustration in favor of clean crimson typographic framing."
+  ],
+  "unsupportedElements": [
+    "Bookly cover raster art"
+  ],
+  "provenance": {
+    "sourceName": "Typst Universe \u2014 bookly",
+    "author": "Mathieu Aucejo",
+    "sourceUrl": "https://typst.app/universe/package/bookly",
+    "repositoryUrl": "https://github.com/maucejo/bookly",
+    "upstreamRevision": "5.3.1",
+    "license": "MIT",
+    "licenseFilePath": "server/documents/template-packs/pack_exec_typst_bookly/license.txt"
+  },
+  "defaultStyling": {
+    "primaryColor": "#B0122A",
+    "secondaryColor": "#6B0B1A",
+    "accentColor": "#FDF2F4",
+    "headingColor": "#141414",
+    "bodyTextColor": "#27272A",
+    "backgroundColor": "#FFFFFF",
+    "tableHeaderColor": "#B0122A",
+    "tableBorderColor": "#E2D5D7",
+    "headingFont": "Georgia, 'Times New Roman', serif",
+    "bodyFont": "Georgia, 'Times New Roman', serif",
+    "bodySizePt": 10,
+    "headingScale": 1,
+    "lineHeight": 1.52,
+    "paragraphSpacingPt": 9,
+    "pageSize": "A4",
+    "orientation": "portrait",
+    "marginMm": 20,
+    "showCover": true,
+    "showHeader": true,
+    "showFooter": true,
+    "showPageNumbers": true
+  },
+  "customizableProperties": [
+    {
+      "key": "primaryColor",
+      "label": "Crimson Frame",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "secondaryColor",
+      "label": "Deep Crimson",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "accentColor",
+      "label": "Rose Wash",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "headingColor",
+      "label": "Heading Ink",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "bodyTextColor",
+      "label": "Body Ink",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "backgroundColor",
+      "label": "Paper",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "tableHeaderColor",
+      "label": "Table Header",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "tableBorderColor",
+      "label": "Rule",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "headingFont",
+      "label": "Heading Font",
+      "group": "typography",
+      "controlType": "font",
+      "options": [
+        {
+          "label": "Georgia (Editorial Serif)",
+          "value": "Georgia, 'Times New Roman', serif"
+        },
+        {
+          "label": "Inter / System Sans",
+          "value": "Inter, 'Segoe UI', system-ui, sans-serif"
+        },
+        {
+          "label": "Palatino / Book Serif",
+          "value": "'Palatino Linotype', 'Book Antiqua', Palatino, serif"
+        },
+        {
+          "label": "Segoe UI / Clean Sans",
+          "value": "'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+        },
+        {
+          "label": "Consolas / Mono",
+          "value": "'JetBrains Mono', Consolas, 'Courier New', monospace"
+        }
+      ]
+    },
+    {
+      "key": "bodyFont",
+      "label": "Body Font",
+      "group": "typography",
+      "controlType": "font",
+      "options": [
+        {
+          "label": "Georgia (Editorial Serif)",
+          "value": "Georgia, 'Times New Roman', serif"
+        },
+        {
+          "label": "Inter / System Sans",
+          "value": "Inter, 'Segoe UI', system-ui, sans-serif"
+        },
+        {
+          "label": "Palatino / Book Serif",
+          "value": "'Palatino Linotype', 'Book Antiqua', Palatino, serif"
+        },
+        {
+          "label": "Segoe UI / Clean Sans",
+          "value": "'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+        },
+        {
+          "label": "Consolas / Mono",
+          "value": "'JetBrains Mono', Consolas, 'Courier New', monospace"
+        }
+      ]
+    },
+    {
+      "key": "bodySizePt",
+      "label": "Body Size (pt)",
+      "group": "typography",
+      "controlType": "range",
+      "min": 8.5,
+      "max": 12.5,
+      "step": 0.5
+    },
+    {
+      "key": "headingScale",
+      "label": "Heading Scale",
+      "group": "typography",
+      "controlType": "range",
+      "min": 0.85,
+      "max": 1.35,
+      "step": 0.05
+    },
+    {
+      "key": "lineHeight",
+      "label": "Line Spacing",
+      "group": "typography",
+      "controlType": "range",
+      "min": 1.25,
+      "max": 1.85,
+      "step": 0.05
+    },
+    {
+      "key": "paragraphSpacingPt",
+      "label": "Paragraph Spacing (pt)",
+      "group": "typography",
+      "controlType": "range",
+      "min": 4,
+      "max": 16,
+      "step": 1
+    },
+    {
+      "key": "pageSize",
+      "label": "Page Size",
+      "group": "page",
+      "controlType": "select",
+      "options": [
+        {
+          "label": "A4",
+          "value": "A4"
+        },
+        {
+          "label": "US Letter",
+          "value": "Letter"
+        }
+      ]
+    },
+    {
+      "key": "orientation",
+      "label": "Orientation",
+      "group": "page",
+      "controlType": "select",
+      "options": [
+        {
+          "label": "Portrait",
+          "value": "portrait"
+        },
+        {
+          "label": "Landscape",
+          "value": "landscape"
+        }
+      ]
+    },
+    {
+      "key": "marginMm",
+      "label": "Margins (mm)",
+      "group": "page",
+      "controlType": "range",
+      "min": 12,
+      "max": 32,
+      "step": 1
+    },
+    {
+      "key": "showCover",
+      "label": "Show Cover Page",
+      "group": "page",
+      "controlType": "boolean"
+    },
+    {
+      "key": "showHeader",
+      "label": "Show Running Header",
+      "group": "page",
+      "controlType": "boolean"
+    },
+    {
+      "key": "showFooter",
+      "label": "Show Running Footer",
+      "group": "page",
+      "controlType": "boolean"
+    },
+    {
+      "key": "showPageNumbers",
+      "label": "Show Page Numbers",
+      "group": "page",
+      "controlType": "boolean"
+    }
+  ],
+  "supportedComponents": [
+    "crimson_cover_bars",
+    "double_rule_title",
+    "requirements_table",
+    "evidence_quotes"
+  ],
+  "originalPreviews": {
+    "cover": "C:\\Users\\verni\\.gemini\\antigravity\\brain\\2975ba81-e968-42a6-9b89-b29babc138c6\\scratch\\orig_previews\\typst_bookly_p1.png",
+    "interior": "C:\\Users\\verni\\.gemini\\antigravity\\brain\\2975ba81-e968-42a6-9b89-b29babc138c6\\scratch\\orig_previews\\typst_bookly_p2.png"
+  }
+}

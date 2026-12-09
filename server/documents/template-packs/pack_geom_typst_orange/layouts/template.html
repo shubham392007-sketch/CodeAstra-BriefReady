@@ -1,0 +1,50 @@
+<section class="cover-page">
+  <div class="mosaic">
+    <div style="opacity:0.45"></div><div style="opacity:0.15"></div><div style="opacity:0.55"></div><div style="opacity:0.05"></div><div style="opacity:0.65"></div><div style="opacity:0.35"></div><div style="opacity:0.5"></div><div style="opacity:0.2"></div><div style="opacity:0.6"></div><div style="opacity:0.4"></div><div style="opacity:0.1"></div><div style="opacity:0.55"></div>
+    <div style="opacity:0.1"></div><div style="opacity:0.5"></div><div style="opacity:0.35"></div><div style="opacity:0.45"></div><div style="opacity:0.15"></div><div style="opacity:0.4"></div><div style="opacity:0.1"></div><div style="opacity:0.45"></div><div style="opacity:0.5"></div><div style="opacity:0.3"></div><div style="opacity:0.45"></div><div style="opacity:0.4"></div>
+    <div style="opacity:0.05"></div><div style="opacity:0.2"></div><div style="opacity:0.35"></div><div style="opacity:0.25"></div><div style="opacity:0.3"></div><div style="opacity:0.1"></div><div style="opacity:0.2"></div><div style="opacity:0.15"></div><div style="opacity:0.35"></div><div style="opacity:0.25"></div><div style="opacity:0.05"></div><div style="opacity:0.2"></div>
+    <div style="opacity:0.2"></div><div style="opacity:0.25"></div><div style="opacity:0.15"></div><div style="opacity:0.05"></div><div style="opacity:0.2"></div><div style="opacity:0.25"></div><div style="opacity:0.1"></div><div style="opacity:0.15"></div><div style="opacity:0.05"></div><div style="opacity:0.2"></div><div style="opacity:0.1"></div><div style="opacity:0.25"></div>
+  </div>
+  <div class="cover-band">
+    <div style="font-size:8pt;text-transform:uppercase;letter-spacing:0.14em;margin-bottom:3mm;">{{BANNER_LABEL}}</div>
+    <h1>{{DOC_TITLE}}</h1>
+    <p class="sub">{{DOC_SUBTITLE}}</p>
+    <div class="auth">{{PREPARED_BY}} &middot; {{CLIENT_NAME}} &middot; {{DATE_LABEL}}</div>
+  </div>
+  <div class="mosaic">
+    <div style="opacity:0.1;background:var(--document-secondary)"></div><div style="opacity:0.2;background:var(--document-secondary)"></div><div style="opacity:0.05;background:var(--document-secondary)"></div><div style="opacity:0.15;background:var(--document-secondary)"></div><div style="opacity:0.1;background:var(--document-secondary)"></div><div style="opacity:0.2;background:var(--document-secondary)"></div><div style="opacity:0.1;background:var(--document-secondary)"></div><div style="opacity:0.05;background:var(--document-secondary)"></div><div style="opacity:0.15;background:var(--document-secondary)"></div><div style="opacity:0.1;background:var(--document-secondary)"></div><div style="opacity:0.05;background:var(--document-secondary)"></div><div style="opacity:0.15;background:var(--document-secondary)"></div>
+    <div style="opacity:0.2;background:var(--document-secondary)"></div><div style="opacity:0.3;background:var(--document-secondary)"></div><div style="opacity:0.15;background:var(--document-secondary)"></div><div style="opacity:0.25;background:var(--document-secondary)"></div><div style="opacity:0.1;background:var(--document-secondary)"></div><div style="opacity:0.3;background:var(--document-secondary)"></div><div style="opacity:0.2;background:var(--document-secondary)"></div><div style="opacity:0.35;background:var(--document-secondary)"></div><div style="opacity:0.25;background:var(--document-secondary)"></div><div style="opacity:0.2;background:var(--document-secondary)"></div><div style="opacity:0.3;background:var(--document-secondary)"></div><div style="opacity:0.15;background:var(--document-secondary)"></div>
+    <div style="opacity:0.45;background:var(--document-secondary)"></div><div style="opacity:0.35;background:var(--document-secondary)"></div><div style="opacity:0.5;background:var(--document-secondary)"></div><div style="opacity:0.4;background:var(--document-secondary)"></div><div style="opacity:0.55;background:var(--document-secondary)"></div><div style="opacity:0.45;background:var(--document-secondary)"></div><div style="opacity:0.35;background:var(--document-secondary)"></div><div style="opacity:0.5;background:var(--document-secondary)"></div><div style="opacity:0.4;background:var(--document-secondary)"></div><div style="opacity:0.55;background:var(--document-secondary)"></div><div style="opacity:0.35;background:var(--document-secondary)"></div><div style="opacity:0.45;background:var(--document-secondary)"></div>
+  </div>
+</section>
+
+<section>
+  <h2 class="sec-h"><span>&sect;</span>Contents &amp; Executive Overview</h2>
+  <div class="part-bar"><div class="part-num">I</div><div class="part-title">Scope, Summary &amp; Requirements</div></div>
+  <div class="toc-row"><span class="t-num">1</span><span>Executive Summary</span><span class="t-dots"></span><span>02</span></div>
+  <div class="toc-row"><span class="t-num">2</span><span>Requirements Specification ({{REQUIREMENTS_COUNT}} items)</span><span class="t-dots"></span><span>03</span></div>
+  <div class="part-bar"><div class="part-num">II</div><div class="part-title">Clarifications, Evidence &amp; Checklist</div></div>
+  <div class="toc-row"><span class="t-num">3</span><span>Client Clarifications &amp; Evidence</span><span class="t-dots"></span><span>04</span></div>
+  <div class="toc-row"><span class="t-num">4</span><span>Delivery Checklist</span><span class="t-dots"></span><span>04</span></div>
+  <h2 class="sec-h"><span>1</span>Executive Summary</h2>
+  <p>{{EXECUTIVE_SUMMARY}}</p>
+  <div class="orange-box"><strong>Client Evidence Quote:</strong> &ldquo;{{LEAD_QUOTE}}&rdquo;</div>
+</section>
+
+<section class="page-break">
+  <h2 class="sec-h"><span>2</span>Requirements Matrix</h2>
+  <table>
+    <thead><tr><th>Code</th><th>Requirement</th><th>Status</th><th>Priority</th><th>Evidence</th></tr></thead>
+    <tbody>{{REQUIREMENTS_ROWS}}</tbody>
+  </table>
+</section>
+
+<section class="page-break">
+  <h2 class="sec-h"><span>3</span>Clarifications &amp; Checklist</h2>
+  <table>
+    <thead><tr><th>ID</th><th>Question</th><th>Status</th><th>Client Response</th></tr></thead>
+    <tbody>{{CLARIFICATIONS_ROWS}}</tbody>
+  </table>
+  <h2 class="sec-h"><span>4</span>Delivery Checklist</h2>
+  <ul class="chk-list">{{CHECKLIST_ITEMS}}</ul>
+</section>

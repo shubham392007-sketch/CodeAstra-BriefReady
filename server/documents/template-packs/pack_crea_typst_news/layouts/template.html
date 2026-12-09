@@ -1,0 +1,28 @@
+<section class="cover-page">
+  <div class="main-col">
+    <div>
+      <div style="font-size:8pt;text-transform:uppercase;letter-spacing:0.1em;color:var(--document-primary);margin-bottom:2mm;">{{BANNER_LABEL}}</div>
+      <h1>{{DOC_TITLE}}</h1>
+      <h2 style="font-size:14pt;margin:0 0 3mm;color:var(--document-heading);">{{DOC_SUBTITLE}}</h2>
+      <p>{{EXECUTIVE_SUMMARY}}</p>
+      <div class="quote-block"><span class="quote-mark">&ldquo;</span>{{LEAD_QUOTE}}</div>
+    </div>
+    <div style="font-size:8.5pt;color:#64748b;">{{PREPARED_BY}} &middot; {{PROJECT_NAME}} &middot; {{DATE_LABEL}}</div>
+  </div>
+  <aside class="coral-col">
+    <div style="text-align:right;font-size:9.5pt;">{{DATE_LABEL}}<br>{{CLIENT_NAME}}</div>
+    <div>
+      <h3>{{HIGHLIGHT_1_TITLE}}</h3><p style="font-size:9pt;">{{HIGHLIGHT_1_DETAIL}}</p>
+      <h3 style="margin-top:6mm;">{{HIGHLIGHT_2_TITLE}}</h3><p style="font-size:9pt;">{{HIGHLIGHT_2_DETAIL}}</p>
+      <h3 style="margin-top:6mm;">{{HIGHLIGHT_3_TITLE}}</h3><p style="font-size:9pt;">{{HIGHLIGHT_3_DETAIL}}</p>
+    </div>
+    <div style="font-size:8pt;opacity:0.9;">{{REQUIREMENTS_COUNT}} Requirements &middot; {{OPEN_CLAR_COUNT}} Open</div>
+  </aside>
+</section>
+<section>
+  <h2 style="font-family:var(--font-heading);border-bottom:2px solid var(--document-primary);padding-bottom:2mm;">Requirements Matrix</h2>
+  <table><thead><tr><th>Code</th><th>Requirement</th><th>Status</th><th>Priority</th><th>Evidence</th></tr></thead><tbody>{{REQUIREMENTS_ROWS}}</tbody></table>
+  <h3 style="margin-top:6mm;">Clarifications &amp; Delivery Checklist</h3>
+  {{CLARIFICATIONS_CARDS}}
+  <ul class="chk-list">{{CHECKLIST_ITEMS}}</ul>
+</section>

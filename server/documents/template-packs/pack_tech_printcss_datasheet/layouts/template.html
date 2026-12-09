@@ -1,0 +1,21 @@
+<div class="ds-shell">
+  <h1 class="ds-title"><span>SPEC-01</span> {{DOC_TITLE}}</h1>
+  <p style="margin:0 0 4mm;">{{EXECUTIVE_SUMMARY}}</p>
+  <div class="kv-cols">
+    <table class="kv-table">
+      <tr><td class="k">Project</td><td class="v">{{PROJECT_NAME}}</td></tr>
+      <tr><td class="k">Client</td><td class="v">{{CLIENT_NAME}}</td></tr>
+      <tr><td class="k">Owner</td><td class="v">{{PREPARED_BY}}</td></tr>
+      <tr><td class="k">Date</td><td class="v">{{DATE_LABEL}}</td></tr>
+    </table>
+    <table class="kv-table">
+      <tr><td class="k">Requirements</td><td class="v">{{REQUIREMENTS_COUNT}} tracked</td></tr>
+      <tr><td class="k">Confirmed</td><td class="v">{{CONFIRMED_COUNT}} verified</td></tr>
+      <tr><td class="k">Clarifications</td><td class="v">{{OPEN_CLAR_COUNT}} open</td></tr>
+      <tr><td class="k">Checklist</td><td class="v">{{CHECKLIST_COUNT}} items</td></tr>
+    </table>
+  </div>
+  <table class="main"><thead><tr><th>Code</th><th>Specification</th><th>Status</th><th>Priority</th><th>Evidence</th></tr></thead><tbody>{{REQUIREMENTS_ROWS}}</tbody></table>
+  <h3 style="margin-top:5mm;">Delivery Checklist</h3>
+  <ul class="chk-list">{{CHECKLIST_ITEMS}}</ul>
+</div>

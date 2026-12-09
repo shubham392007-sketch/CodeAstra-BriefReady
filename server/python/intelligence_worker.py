@@ -276,8 +276,6 @@ def extract_docx(file_path: str) -> Dict[str, Any]:
 
 
 def extract_txt(file_path: str) -> Dict[str, Any]:
-    import chardet
-
     try:
         raw = open(file_path, "rb").read()
     except Exception as exc:
@@ -286,12 +284,21 @@ def extract_txt(file_path: str) -> Dict[str, Any]:
     if not raw.strip():
         return {"status": "Failed", "blocks": [], "warnings": [], "error": "TXT file is empty."}
 
-    detected = chardet.detect(raw)
-    encoding = detected.get("encoding") or "utf-8"
+    encoding = "utf-8"
     try:
-        text = raw.decode(encoding, errors="replace")
+        import chardet  # type: ignore
+        detected = chardet.detect(raw)
+        encoding = detected.get("encoding") or "utf-8"
+    except ImportError:
+        pass
+
+    try:
+        text = raw.decode(encoding, errors="strict")
     except Exception:
-        text = raw.decode("utf-8", errors="replace")
+        try:
+            text = raw.decode("utf-8", errors="replace")
+        except Exception:
+            text = raw.decode("latin-1", errors="replace")
 
     lines = text.splitlines()
     blocks: List[Dict[str, Any]] = []

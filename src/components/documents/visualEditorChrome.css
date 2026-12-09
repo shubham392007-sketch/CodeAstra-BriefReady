@@ -1,0 +1,70 @@
+.editor-document-header {
+  flex: none;
+  border-bottom: 1px solid color-mix(in srgb, var(--ink) 15%, transparent);
+  background: var(--cream);
+}
+
+.editor-menu-action {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  text-align: left;
+}
+
+.editor-menu-action:hover,
+.editor-menu-action[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--haldi) 38%, var(--cream));
+}
+
+.editor-header-mode-menu {
+  display: none;
+}
+
+.editor-panel-header {
+  display: flex;
+  min-height: 40px;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-inline: 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ink) 15%, transparent);
+}
+
+.editor-library-drawer {
+  width: clamp(172px, 14vw, 226px);
+}
+
+.editor-properties-drawer {
+  width: clamp(200px, 17vw, 260px);
+}
+
+.editor-focus-mode [data-testid="canva-left-sidebar"] {
+  display: none;
+}
+
+@media (max-width: 1024px) {
+  .editor-header-mode {
+    display: none;
+  }
+  .editor-header-mode-menu {
+    display: block;
+  }
+  .editor-header-library-label {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .editor-header-status {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}

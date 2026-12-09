@@ -1,0 +1,274 @@
+{
+  "id": "pack_geom_folio_programme",
+  "name": "Nightjar Geometric Programme",
+  "description": "Minimalist geometric programme from Folio featuring an upper brushstroke artwork plate, monospaced uppercase metadata, clean schedule table, and timeline-dot columns.",
+  "designCategory": "Modern & Geometric",
+  "version": "2.0.0",
+  "sourceVersion": "f8ad00c",
+  "sourceFormat": "HTML+CSS (Folio)",
+  "pageSize": "A4",
+  "supportedPageLayouts": [
+    "plate_schedule_page",
+    "timeline_dot_columns",
+    "requirements_table"
+  ],
+  "sourceAssets": [
+    "base.css",
+    "minimal.css",
+    "programme/document.html",
+    "programme/art/plate.jpg"
+  ],
+  "adaptations": [
+    "Retained plate.jpg artwork plate and monospaced running-order schedule composition."
+  ],
+  "unsupportedElements": [],
+  "provenance": {
+    "sourceName": "Folio \u2014 Programme Example",
+    "author": "Abhiraj Singh",
+    "sourceUrl": "https://github.com/abhirajsingh101/folio/blob/main/examples/programme/document.html",
+    "repositoryUrl": "https://github.com/abhirajsingh101/folio",
+    "upstreamRevision": "f8ad00c269a8999cb39f37bb83bfe2118a523543",
+    "license": "MIT",
+    "licenseFilePath": "server/documents/template-packs/pack_geom_folio_programme/license.txt"
+  },
+  "defaultStyling": {
+    "primaryColor": "#C2410C",
+    "secondaryColor": "#18181B",
+    "accentColor": "#FFF7ED",
+    "headingColor": "#18181B",
+    "bodyTextColor": "#3F3F46",
+    "backgroundColor": "#FFFFFF",
+    "tableHeaderColor": "#18181B",
+    "tableBorderColor": "#E4E4E7",
+    "headingFont": "Inter, 'Segoe UI', system-ui, sans-serif",
+    "bodyFont": "Inter, 'Segoe UI', system-ui, sans-serif",
+    "bodySizePt": 9.5,
+    "headingScale": 1,
+    "lineHeight": 1.5,
+    "paragraphSpacingPt": 8,
+    "pageSize": "A4",
+    "orientation": "portrait",
+    "marginMm": 18,
+    "showCover": false,
+    "showHeader": true,
+    "showFooter": true,
+    "showPageNumbers": true
+  },
+  "customizableProperties": [
+    {
+      "key": "primaryColor",
+      "label": "Signal Dot",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "secondaryColor",
+      "label": "Charcoal Ink",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "accentColor",
+      "label": "Warm Tint",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "headingColor",
+      "label": "Heading Ink",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "bodyTextColor",
+      "label": "Body Ink",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "backgroundColor",
+      "label": "Paper",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "tableHeaderColor",
+      "label": "Table Header",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "tableBorderColor",
+      "label": "Hairline Rule",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "headingFont",
+      "label": "Heading Font",
+      "group": "typography",
+      "controlType": "font",
+      "options": [
+        {
+          "label": "Georgia (Editorial Serif)",
+          "value": "Georgia, 'Times New Roman', serif"
+        },
+        {
+          "label": "Inter / System Sans",
+          "value": "Inter, 'Segoe UI', system-ui, sans-serif"
+        },
+        {
+          "label": "Palatino / Book Serif",
+          "value": "'Palatino Linotype', 'Book Antiqua', Palatino, serif"
+        },
+        {
+          "label": "Segoe UI / Clean Sans",
+          "value": "'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+        },
+        {
+          "label": "Consolas / Mono",
+          "value": "'JetBrains Mono', Consolas, 'Courier New', monospace"
+        }
+      ]
+    },
+    {
+      "key": "bodyFont",
+      "label": "Body Font",
+      "group": "typography",
+      "controlType": "font",
+      "options": [
+        {
+          "label": "Georgia (Editorial Serif)",
+          "value": "Georgia, 'Times New Roman', serif"
+        },
+        {
+          "label": "Inter / System Sans",
+          "value": "Inter, 'Segoe UI', system-ui, sans-serif"
+        },
+        {
+          "label": "Palatino / Book Serif",
+          "value": "'Palatino Linotype', 'Book Antiqua', Palatino, serif"
+        },
+        {
+          "label": "Segoe UI / Clean Sans",
+          "value": "'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+        },
+        {
+          "label": "Consolas / Mono",
+          "value": "'JetBrains Mono', Consolas, 'Courier New', monospace"
+        }
+      ]
+    },
+    {
+      "key": "bodySizePt",
+      "label": "Body Size (pt)",
+      "group": "typography",
+      "controlType": "range",
+      "min": 8.5,
+      "max": 12.5,
+      "step": 0.5
+    },
+    {
+      "key": "headingScale",
+      "label": "Heading Scale",
+      "group": "typography",
+      "controlType": "range",
+      "min": 0.85,
+      "max": 1.35,
+      "step": 0.05
+    },
+    {
+      "key": "lineHeight",
+      "label": "Line Spacing",
+      "group": "typography",
+      "controlType": "range",
+      "min": 1.25,
+      "max": 1.85,
+      "step": 0.05
+    },
+    {
+      "key": "paragraphSpacingPt",
+      "label": "Paragraph Spacing (pt)",
+      "group": "typography",
+      "controlType": "range",
+      "min": 4,
+      "max": 16,
+      "step": 1
+    },
+    {
+      "key": "pageSize",
+      "label": "Page Size",
+      "group": "page",
+      "controlType": "select",
+      "options": [
+        {
+          "label": "A4",
+          "value": "A4"
+        },
+        {
+          "label": "US Letter",
+          "value": "Letter"
+        }
+      ]
+    },
+    {
+      "key": "orientation",
+      "label": "Orientation",
+      "group": "page",
+      "controlType": "select",
+      "options": [
+        {
+          "label": "Portrait",
+          "value": "portrait"
+        },
+        {
+          "label": "Landscape",
+          "value": "landscape"
+        }
+      ]
+    },
+    {
+      "key": "marginMm",
+      "label": "Margins (mm)",
+      "group": "page",
+      "controlType": "range",
+      "min": 12,
+      "max": 32,
+      "step": 1
+    },
+    {
+      "key": "showCover",
+      "label": "Show Cover Page",
+      "group": "page",
+      "controlType": "boolean"
+    },
+    {
+      "key": "showHeader",
+      "label": "Show Running Header",
+      "group": "page",
+      "controlType": "boolean"
+    },
+    {
+      "key": "showFooter",
+      "label": "Show Running Footer",
+      "group": "page",
+      "controlType": "boolean"
+    },
+    {
+      "key": "showPageNumbers",
+      "label": "Show Page Numbers",
+      "group": "page",
+      "controlType": "boolean"
+    }
+  ],
+  "supportedComponents": [
+    "plate_banner",
+    "running_order_table",
+    "timeline_dots",
+    "requirements_table"
+  ],
+  "originalPreviews": {
+    "cover": "C:\\Users\\verni\\AppData\\Local\\Temp\\br-upstream-templates\\folio/docs/gallery/doc-programme.png",
+    "interior": "C:\\Users\\verni\\AppData\\Local\\Temp\\br-upstream-templates\\folio/docs/gallery/doc-programme.png"
+  }
+}

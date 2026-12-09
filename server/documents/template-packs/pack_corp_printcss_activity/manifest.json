@@ -1,0 +1,276 @@
+{
+  "id": "pack_corp_printcss_activity",
+  "name": "Metric Executive Dashboard Report",
+  "description": "Structured corporate dashboard report from PrintCSS with emerald banner, dark-navy metric cards, SVG ring breakdown chart, and full-width emerald summary footer.",
+  "designCategory": "Corporate & Consulting",
+  "version": "2.0.0",
+  "sourceVersion": "master",
+  "sourceFormat": "HTML+CSS (PrintCSS)",
+  "pageSize": "A4",
+  "supportedPageLayouts": [
+    "dashboard_header",
+    "two_col_metric_panels",
+    "emerald_review_band",
+    "requirements_table"
+  ],
+  "sourceAssets": [
+    "index.html",
+    "style.css"
+  ],
+  "adaptations": [
+    "Preserved emerald header band, dark navy KPI card, SVG donut chart, and 3-column summary band."
+  ],
+  "unsupportedElements": [
+    "External portrait avatars"
+  ],
+  "provenance": {
+    "sourceName": "PrintCSS \u2014 Monthly Activity Report",
+    "author": "Andreas Zettl",
+    "sourceUrl": "https://github.com/CSS-Paged-Media/printcss-example-code/tree/master/HTML%20Examples/Company%20Examples/Reports/Monthly%20Customer%20Activity%20Report",
+    "repositoryUrl": "https://github.com/CSS-Paged-Media/printcss-example-code",
+    "upstreamRevision": "master",
+    "license": "WTFPL",
+    "licenseFilePath": "server/documents/template-packs/pack_corp_printcss_activity/license.txt"
+  },
+  "defaultStyling": {
+    "primaryColor": "#45B35C",
+    "secondaryColor": "#070C26",
+    "accentColor": "#EDF9F0",
+    "headingColor": "#070C26",
+    "bodyTextColor": "#1E293B",
+    "backgroundColor": "#FFFFFF",
+    "tableHeaderColor": "#070C26",
+    "tableBorderColor": "#CBD5E1",
+    "headingFont": "'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
+    "bodyFont": "'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
+    "bodySizePt": 9.8,
+    "headingScale": 1,
+    "lineHeight": 1.48,
+    "paragraphSpacingPt": 8,
+    "pageSize": "A4",
+    "orientation": "portrait",
+    "marginMm": 16,
+    "showCover": false,
+    "showHeader": true,
+    "showFooter": true,
+    "showPageNumbers": true
+  },
+  "customizableProperties": [
+    {
+      "key": "primaryColor",
+      "label": "Emerald Banner",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "secondaryColor",
+      "label": "Navy Metric Card",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "accentColor",
+      "label": "Soft Mint",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "headingColor",
+      "label": "Heading Ink",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "bodyTextColor",
+      "label": "Body Ink",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "backgroundColor",
+      "label": "Paper",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "tableHeaderColor",
+      "label": "Table Header",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "tableBorderColor",
+      "label": "Rule",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "headingFont",
+      "label": "Heading Font",
+      "group": "typography",
+      "controlType": "font",
+      "options": [
+        {
+          "label": "Georgia (Editorial Serif)",
+          "value": "Georgia, 'Times New Roman', serif"
+        },
+        {
+          "label": "Inter / System Sans",
+          "value": "Inter, 'Segoe UI', system-ui, sans-serif"
+        },
+        {
+          "label": "Palatino / Book Serif",
+          "value": "'Palatino Linotype', 'Book Antiqua', Palatino, serif"
+        },
+        {
+          "label": "Segoe UI / Clean Sans",
+          "value": "'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+        },
+        {
+          "label": "Consolas / Mono",
+          "value": "'JetBrains Mono', Consolas, 'Courier New', monospace"
+        }
+      ]
+    },
+    {
+      "key": "bodyFont",
+      "label": "Body Font",
+      "group": "typography",
+      "controlType": "font",
+      "options": [
+        {
+          "label": "Georgia (Editorial Serif)",
+          "value": "Georgia, 'Times New Roman', serif"
+        },
+        {
+          "label": "Inter / System Sans",
+          "value": "Inter, 'Segoe UI', system-ui, sans-serif"
+        },
+        {
+          "label": "Palatino / Book Serif",
+          "value": "'Palatino Linotype', 'Book Antiqua', Palatino, serif"
+        },
+        {
+          "label": "Segoe UI / Clean Sans",
+          "value": "'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+        },
+        {
+          "label": "Consolas / Mono",
+          "value": "'JetBrains Mono', Consolas, 'Courier New', monospace"
+        }
+      ]
+    },
+    {
+      "key": "bodySizePt",
+      "label": "Body Size (pt)",
+      "group": "typography",
+      "controlType": "range",
+      "min": 8.5,
+      "max": 12.5,
+      "step": 0.5
+    },
+    {
+      "key": "headingScale",
+      "label": "Heading Scale",
+      "group": "typography",
+      "controlType": "range",
+      "min": 0.85,
+      "max": 1.35,
+      "step": 0.05
+    },
+    {
+      "key": "lineHeight",
+      "label": "Line Spacing",
+      "group": "typography",
+      "controlType": "range",
+      "min": 1.25,
+      "max": 1.85,
+      "step": 0.05
+    },
+    {
+      "key": "paragraphSpacingPt",
+      "label": "Paragraph Spacing (pt)",
+      "group": "typography",
+      "controlType": "range",
+      "min": 4,
+      "max": 16,
+      "step": 1
+    },
+    {
+      "key": "pageSize",
+      "label": "Page Size",
+      "group": "page",
+      "controlType": "select",
+      "options": [
+        {
+          "label": "A4",
+          "value": "A4"
+        },
+        {
+          "label": "US Letter",
+          "value": "Letter"
+        }
+      ]
+    },
+    {
+      "key": "orientation",
+      "label": "Orientation",
+      "group": "page",
+      "controlType": "select",
+      "options": [
+        {
+          "label": "Portrait",
+          "value": "portrait"
+        },
+        {
+          "label": "Landscape",
+          "value": "landscape"
+        }
+      ]
+    },
+    {
+      "key": "marginMm",
+      "label": "Margins (mm)",
+      "group": "page",
+      "controlType": "range",
+      "min": 12,
+      "max": 32,
+      "step": 1
+    },
+    {
+      "key": "showCover",
+      "label": "Show Cover Page",
+      "group": "page",
+      "controlType": "boolean"
+    },
+    {
+      "key": "showHeader",
+      "label": "Show Running Header",
+      "group": "page",
+      "controlType": "boolean"
+    },
+    {
+      "key": "showFooter",
+      "label": "Show Running Footer",
+      "group": "page",
+      "controlType": "boolean"
+    },
+    {
+      "key": "showPageNumbers",
+      "label": "Show Page Numbers",
+      "group": "page",
+      "controlType": "boolean"
+    }
+  ],
+  "supportedComponents": [
+    "dashboard_header",
+    "navy_kpi_panel",
+    "svg_donut_ring",
+    "three_col_emerald_band",
+    "requirements_table"
+  ],
+  "originalPreviews": {
+    "cover": "C:\\Users\\verni\\.gemini\\antigravity\\brain\\2975ba81-e968-42a6-9b89-b29babc138c6\\scratch\\orig_previews\\printcss_Reports_Monthly_Customer_Activity_Report_p1.png",
+    "interior": "C:\\Users\\verni\\.gemini\\antigravity\\brain\\2975ba81-e968-42a6-9b89-b29babc138c6\\scratch\\orig_previews\\printcss_Reports_Monthly_Customer_Activity_Report_p1.png"
+  }
+}

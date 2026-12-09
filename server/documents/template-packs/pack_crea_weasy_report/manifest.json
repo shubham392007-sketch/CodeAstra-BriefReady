@@ -1,0 +1,302 @@
+{
+  "id": "pack_crea_weasy_report",
+  "compositionAdapter": "editorial",
+  "editorialLayout": {
+    "frame": "studio-report",
+    "width": 793.7008,
+    "height": 1122.5197,
+    "inset": 75.5906,
+    "contentTop": 92,
+    "contentBottom": 1058,
+    "columns": 2,
+    "columnGap": 30.2362,
+    "blockGap": 4,
+    "coverAsset": "report-cover.jpg"
+  },
+  "name": "Canary & Charcoal Studio Report",
+  "description": "Bold canary-yellow and dark-charcoal studio publication from CourtBouillon WeasyPrint Samples with full-bleed cover band, corner page squares, two-column editorial spread, icon rows, and full-bleed yellow divider.",
+  "designCategory": "Creative & Agency",
+  "featured": false,
+  "version": "2.0.0",
+  "sourceVersion": "main",
+  "sourceFormat": "HTML+CSS (WeasyPrint Samples)",
+  "pageSize": "A4",
+  "supportedPageLayouts": [
+    "cover",
+    "two_column_editorial",
+    "icon_feature_list",
+    "three_column_offer_grid",
+    "full_bleed_chapter_divider",
+    "requirements_table"
+  ],
+  "sourceAssets": [
+    "report.html",
+    "report.css",
+    "report-cover.jpg",
+    "heading.svg",
+    "table-content.svg",
+    "multi-columns.svg",
+    "internal-links.svg",
+    "style.svg"
+  ],
+  "adaptations": [
+    "Preserved original report-cover.jpg and SVG feature icons offline.",
+    "Mapped --orange and --black CSS custom properties to --document-primary and --document-secondary.",
+    "Bundled the source design's Fira Sans faces from the Google Fonts repository; see FiraSans-OFL.txt."
+  ],
+  "unsupportedElements": [],
+  "provenance": {
+    "sourceName": "WeasyPrint Samples \u2014 Report Template",
+    "author": "CourtBouillon",
+    "sourceUrl": "https://github.com/CourtBouillon/weasyprint-samples/tree/main/report",
+    "repositoryUrl": "https://github.com/CourtBouillon/weasyprint-samples",
+    "upstreamRevision": "main",
+    "license": "Public domain (report assets); SIL OFL 1.1 (Fira Sans)",
+    "licenseFilePath": "server/documents/template-packs/pack_crea_weasy_report/license.txt"
+  },
+  "defaultStyling": {
+    "primaryColor": "#FBC847",
+    "secondaryColor": "#393939",
+    "accentColor": "#FFF8E1",
+    "headingColor": "#1F242B",
+    "bodyTextColor": "#393939",
+    "backgroundColor": "#FFFFFF",
+    "tableHeaderColor": "#393939",
+    "tableBorderColor": "#E5E7EB",
+    "headingFont": "'Fira Sans', sans-serif",
+    "bodyFont": "'Fira Sans', sans-serif",
+    "bodySizePt": 10,
+    "headingScale": 1,
+    "lineHeight": 1.5,
+    "paragraphSpacingPt": 9,
+    "pageSize": "A4",
+    "orientation": "portrait",
+    "marginMm": 20,
+    "showCover": true,
+    "showHeader": true,
+    "showFooter": true,
+    "showPageNumbers": true
+  },
+  "customizableProperties": [
+    {
+      "key": "primaryColor",
+      "label": "Canary Yellow Band",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "secondaryColor",
+      "label": "Charcoal Ink",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "accentColor",
+      "label": "Soft Cream Tint",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "headingColor",
+      "label": "Heading Ink",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "bodyTextColor",
+      "label": "Body Ink",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "backgroundColor",
+      "label": "Page Paper",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "tableHeaderColor",
+      "label": "Table Header",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "tableBorderColor",
+      "label": "Light Divider",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "headingFont",
+      "label": "Heading Font",
+      "group": "typography",
+      "controlType": "font",
+      "options": [
+        { "label": "Fira Sans (Original)", "value": "'Fira Sans', sans-serif" },
+        {
+          "label": "Georgia (Editorial Serif)",
+          "value": "Georgia, 'Times New Roman', serif"
+        },
+        {
+          "label": "Inter / System Sans",
+          "value": "Inter, 'Segoe UI', system-ui, sans-serif"
+        },
+        {
+          "label": "Palatino / Book Serif",
+          "value": "'Palatino Linotype', 'Book Antiqua', Palatino, serif"
+        },
+        {
+          "label": "Segoe UI / Clean Sans",
+          "value": "'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+        },
+        {
+          "label": "Consolas / Mono",
+          "value": "'JetBrains Mono', Consolas, 'Courier New', monospace"
+        }
+      ]
+    },
+    {
+      "key": "bodyFont",
+      "label": "Body Font",
+      "group": "typography",
+      "controlType": "font",
+      "options": [
+        { "label": "Fira Sans (Original)", "value": "'Fira Sans', sans-serif" },
+        {
+          "label": "Georgia (Editorial Serif)",
+          "value": "Georgia, 'Times New Roman', serif"
+        },
+        {
+          "label": "Inter / System Sans",
+          "value": "Inter, 'Segoe UI', system-ui, sans-serif"
+        },
+        {
+          "label": "Palatino / Book Serif",
+          "value": "'Palatino Linotype', 'Book Antiqua', Palatino, serif"
+        },
+        {
+          "label": "Segoe UI / Clean Sans",
+          "value": "'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+        },
+        {
+          "label": "Consolas / Mono",
+          "value": "'JetBrains Mono', Consolas, 'Courier New', monospace"
+        }
+      ]
+    },
+    {
+      "key": "bodySizePt",
+      "label": "Body Size (pt)",
+      "group": "typography",
+      "controlType": "range",
+      "min": 8.5,
+      "max": 12.5,
+      "step": 0.5
+    },
+    {
+      "key": "headingScale",
+      "label": "Heading Scale",
+      "group": "typography",
+      "controlType": "range",
+      "min": 0.85,
+      "max": 1.35,
+      "step": 0.05
+    },
+    {
+      "key": "lineHeight",
+      "label": "Line Spacing",
+      "group": "typography",
+      "controlType": "range",
+      "min": 1.25,
+      "max": 1.85,
+      "step": 0.05
+    },
+    {
+      "key": "paragraphSpacingPt",
+      "label": "Paragraph Spacing (pt)",
+      "group": "typography",
+      "controlType": "range",
+      "min": 4,
+      "max": 16,
+      "step": 1
+    },
+    {
+      "key": "pageSize",
+      "label": "Page Size",
+      "group": "page",
+      "controlType": "select",
+      "options": [
+        {
+          "label": "A4",
+          "value": "A4"
+        },
+        {
+          "label": "US Letter",
+          "value": "Letter"
+        }
+      ]
+    },
+    {
+      "key": "orientation",
+      "label": "Orientation",
+      "group": "page",
+      "controlType": "select",
+      "options": [
+        {
+          "label": "Portrait",
+          "value": "portrait"
+        },
+        {
+          "label": "Landscape",
+          "value": "landscape"
+        }
+      ]
+    },
+    {
+      "key": "marginMm",
+      "label": "Margins (mm)",
+      "group": "page",
+      "controlType": "range",
+      "min": 12,
+      "max": 32,
+      "step": 1
+    },
+    {
+      "key": "showCover",
+      "label": "Show Cover Page",
+      "group": "page",
+      "controlType": "boolean"
+    },
+    {
+      "key": "showHeader",
+      "label": "Show Running Header",
+      "group": "page",
+      "controlType": "boolean"
+    },
+    {
+      "key": "showFooter",
+      "label": "Show Running Footer",
+      "group": "page",
+      "controlType": "boolean"
+    },
+    {
+      "key": "showPageNumbers",
+      "label": "Show Page Numbers",
+      "group": "page",
+      "controlType": "boolean"
+    }
+  ],
+  "supportedComponents": [
+    "full_bleed_cover_band",
+    "corner_page_square",
+    "two_column_prose",
+    "yellow_banner",
+    "svg_icon_rows",
+    "three_col_grid",
+    "full_bleed_divider"
+  ],
+  "originalPreviews": {
+    "cover": "C:\\Users\\verni\\.gemini\\antigravity\\brain\\2975ba81-e968-42a6-9b89-b29babc138c6\\scratch\\orig_previews\\weasy_report_p1.png",
+    "interior": "C:\\Users\\verni\\.gemini\\antigravity\\brain\\2975ba81-e968-42a6-9b89-b29babc138c6\\scratch\\orig_previews\\weasy_report_p4.png"
+  }
+}

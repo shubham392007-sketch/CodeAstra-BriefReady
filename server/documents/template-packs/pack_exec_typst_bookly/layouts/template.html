@@ -1,0 +1,30 @@
+<section class="cover-page">
+  <div class="crimson-bar">{{CATEGORY}} &middot; {{BANNER_LABEL}}</div>
+  <div class="cover-center">
+    <div class="double-frame">
+      <h1>{{DOC_TITLE}}</h1>
+      <div class="sub">{{DOC_SUBTITLE}}</div>
+      <div class="ed">{{PROJECT_NAME}} &middot; {{DATE_LABEL}}</div>
+      <div class="auth">{{PREPARED_BY}} &middot; Prepared for {{CLIENT_NAME}}</div>
+    </div>
+  </div>
+  <div class="crimson-bar">{{PREPARED_BY}}</div>
+</section>
+<section>
+  <h2 class="chap-head"><span>Chapter 1</span>Executive Summary</h2>
+  <p>{{EXECUTIVE_SUMMARY}}</p>
+  <div class="rose-box">&ldquo;{{LEAD_QUOTE}}&rdquo;</div>
+  <p><strong>{{HIGHLIGHT_1_TITLE}}:</strong> {{HIGHLIGHT_1_DETAIL}}</p>
+  <p><strong>{{HIGHLIGHT_2_TITLE}}:</strong> {{HIGHLIGHT_2_DETAIL}}</p>
+  <p><strong>{{HIGHLIGHT_3_TITLE}}:</strong> {{HIGHLIGHT_3_DETAIL}}</p>
+</section>
+<section class="page-break">
+  <h2 class="chap-head"><span>Chapter 2</span>Requirements Specification</h2>
+  <table><thead><tr><th>Code</th><th>Requirement</th><th>Status</th><th>Priority</th><th>Evidence</th></tr></thead><tbody>{{REQUIREMENTS_ROWS}}</tbody></table>
+</section>
+<section class="page-break">
+  <h2 class="chap-head"><span>Chapter 3</span>Clarifications, Evidence &amp; Checklist</h2>
+  {{CLARIFICATIONS_CARDS}}
+  {{EVIDENCE_CARDS}}
+  <ul class="chk-list" style="margin-top:4mm;">{{CHECKLIST_ITEMS}}</ul>
+</section>

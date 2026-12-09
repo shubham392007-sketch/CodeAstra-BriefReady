@@ -1,0 +1,278 @@
+{
+  "id": "pack_tech_folio_runbook",
+  "name": "SOP Technical Architecture Runbook",
+  "description": "Engineering SOP and technical runbook from Folio with monospace metadata grid, STOP/REVERSIBLE left-bordered callouts, verification table, and sign-off blocks.",
+  "designCategory": "Technology & Innovation",
+  "featured": false,
+  "version": "2.0.0",
+  "sourceVersion": "f8ad00c269a8999cb39f37bb83bfe2118a523543",
+  "sourceFormat": "HTML+CSS (Folio)",
+  "pageSize": "A4",
+  "supportedPageLayouts": [
+    "sop_header",
+    "metadata_grid",
+    "stop_callout",
+    "procedure_steps",
+    "verification_table",
+    "signoff_footer"
+  ],
+  "sourceAssets": [
+    "base.css",
+    "technical.css",
+    "runbook/document.html"
+  ],
+  "adaptations": [
+    "Mapped Folio technical.css tokens to --document-* CSS custom properties.",
+    "Added BriefReady requirements, clarifications, and checklist verification slots."
+  ],
+  "unsupportedElements": [],
+  "provenance": {
+    "sourceName": "Folio \u2014 Runbook Example (Technical Theme)",
+    "author": "Abhiraj Singh",
+    "sourceUrl": "https://github.com/abhirajsingh101/folio/blob/main/examples/runbook/document.html",
+    "repositoryUrl": "https://github.com/abhirajsingh101/folio",
+    "upstreamRevision": "f8ad00c269a8999cb39f37bb83bfe2118a523543",
+    "license": "MIT",
+    "licenseFilePath": "server/documents/template-packs/pack_tech_folio_runbook/license.txt"
+  },
+  "defaultStyling": {
+    "primaryColor": "#0F5257",
+    "secondaryColor": "#08383B",
+    "accentColor": "#EDF4F4",
+    "headingColor": "#16191C",
+    "bodyTextColor": "#40474D",
+    "backgroundColor": "#FFFFFF",
+    "tableHeaderColor": "#0F5257",
+    "tableBorderColor": "#D4D8DB",
+    "headingFont": "Inter, 'Segoe UI', system-ui, sans-serif",
+    "bodyFont": "Inter, 'Segoe UI', system-ui, sans-serif",
+    "bodySizePt": 9,
+    "headingScale": 1,
+    "lineHeight": 1.45,
+    "paragraphSpacingPt": 7,
+    "pageSize": "A4",
+    "orientation": "portrait",
+    "marginMm": 16,
+    "showCover": false,
+    "showHeader": true,
+    "showFooter": true,
+    "showPageNumbers": true
+  },
+  "customizableProperties": [
+    {
+      "key": "primaryColor",
+      "label": "Signal Teal",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "secondaryColor",
+      "label": "Deep Teal",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "accentColor",
+      "label": "Callout Wash",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "headingColor",
+      "label": "Heading Ink",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "bodyTextColor",
+      "label": "Body Ink",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "backgroundColor",
+      "label": "Page Paper",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "tableHeaderColor",
+      "label": "Table Header",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "tableBorderColor",
+      "label": "Hairline Rule",
+      "group": "colors",
+      "controlType": "color"
+    },
+    {
+      "key": "headingFont",
+      "label": "Heading Font",
+      "group": "typography",
+      "controlType": "font",
+      "options": [
+        {
+          "label": "Georgia (Editorial Serif)",
+          "value": "Georgia, 'Times New Roman', serif"
+        },
+        {
+          "label": "Inter / System Sans",
+          "value": "Inter, 'Segoe UI', system-ui, sans-serif"
+        },
+        {
+          "label": "Palatino / Book Serif",
+          "value": "'Palatino Linotype', 'Book Antiqua', Palatino, serif"
+        },
+        {
+          "label": "Segoe UI / Clean Sans",
+          "value": "'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+        },
+        {
+          "label": "Consolas / Mono",
+          "value": "'JetBrains Mono', Consolas, 'Courier New', monospace"
+        }
+      ]
+    },
+    {
+      "key": "bodyFont",
+      "label": "Body Font",
+      "group": "typography",
+      "controlType": "font",
+      "options": [
+        {
+          "label": "Georgia (Editorial Serif)",
+          "value": "Georgia, 'Times New Roman', serif"
+        },
+        {
+          "label": "Inter / System Sans",
+          "value": "Inter, 'Segoe UI', system-ui, sans-serif"
+        },
+        {
+          "label": "Palatino / Book Serif",
+          "value": "'Palatino Linotype', 'Book Antiqua', Palatino, serif"
+        },
+        {
+          "label": "Segoe UI / Clean Sans",
+          "value": "'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+        },
+        {
+          "label": "Consolas / Mono",
+          "value": "'JetBrains Mono', Consolas, 'Courier New', monospace"
+        }
+      ]
+    },
+    {
+      "key": "bodySizePt",
+      "label": "Body Size (pt)",
+      "group": "typography",
+      "controlType": "range",
+      "min": 8.5,
+      "max": 12.5,
+      "step": 0.5
+    },
+    {
+      "key": "headingScale",
+      "label": "Heading Scale",
+      "group": "typography",
+      "controlType": "range",
+      "min": 0.85,
+      "max": 1.35,
+      "step": 0.05
+    },
+    {
+      "key": "lineHeight",
+      "label": "Line Spacing",
+      "group": "typography",
+      "controlType": "range",
+      "min": 1.25,
+      "max": 1.85,
+      "step": 0.05
+    },
+    {
+      "key": "paragraphSpacingPt",
+      "label": "Paragraph Spacing (pt)",
+      "group": "typography",
+      "controlType": "range",
+      "min": 4,
+      "max": 16,
+      "step": 1
+    },
+    {
+      "key": "pageSize",
+      "label": "Page Size",
+      "group": "page",
+      "controlType": "select",
+      "options": [
+        {
+          "label": "A4",
+          "value": "A4"
+        },
+        {
+          "label": "US Letter",
+          "value": "Letter"
+        }
+      ]
+    },
+    {
+      "key": "orientation",
+      "label": "Orientation",
+      "group": "page",
+      "controlType": "select",
+      "options": [
+        {
+          "label": "Portrait",
+          "value": "portrait"
+        },
+        {
+          "label": "Landscape",
+          "value": "landscape"
+        }
+      ]
+    },
+    {
+      "key": "marginMm",
+      "label": "Margins (mm)",
+      "group": "page",
+      "controlType": "range",
+      "min": 12,
+      "max": 32,
+      "step": 1
+    },
+    {
+      "key": "showCover",
+      "label": "Show Cover Page",
+      "group": "page",
+      "controlType": "boolean"
+    },
+    {
+      "key": "showHeader",
+      "label": "Show Running Header",
+      "group": "page",
+      "controlType": "boolean"
+    },
+    {
+      "key": "showFooter",
+      "label": "Show Running Footer",
+      "group": "page",
+      "controlType": "boolean"
+    },
+    {
+      "key": "showPageNumbers",
+      "label": "Show Page Numbers",
+      "group": "page",
+      "controlType": "boolean"
+    }
+  ],
+  "supportedComponents": [
+    "metadata_grid",
+    "stop_callout",
+    "verification_table",
+    "signoff_grid"
+  ],
+  "originalPreviews": {
+    "cover": "C:\\Users\\verni\\AppData\\Local\\Temp\\br-upstream-templates\\folio/docs/gallery/doc-runbook.png",
+    "interior": "C:\\Users\\verni\\AppData\\Local\\Temp\\br-upstream-templates\\folio/docs/gallery/doc-runbook.png"
+  }
+}

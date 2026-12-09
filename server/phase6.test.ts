@@ -125,7 +125,7 @@ test("Phase 6 Security: Headers, Cross-Origin Guard, Ownership Isolation, Secret
 
 test(
   "Phase 6 Integration Matrix: Mixed Offline Inputs (Message + TXT + PDF + DOCX), Background Job Polling, Failed Online Isolation & Export",
-  { timeout: 360000 },
+  { skip: process.env.RUN_LIVE_OLLAMA_TESTS !== "1", timeout: 360000 },
   async () => {
     const session = await createSupabaseTestUser("Matrix Tester", "p6-matrix");
     cleanups.push(session.cleanup);

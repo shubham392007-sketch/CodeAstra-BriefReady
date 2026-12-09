@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
+import { useAppLayoutContext } from "./appLayoutContext";
 import {
   ChevronRight,
   Ellipsis,
@@ -31,10 +32,70 @@ interface AppShellProps {
   pageDescription: string;
   breadcrumbLabel: string;
   primaryAction?: React.ReactNode;
+  hidePageHeader?: boolean;
   children: React.ReactNode;
 }
 
-export const AppShell: React.FC<AppShellProps> = ({
+const EmbeddedAppShell: React.FC<AppShellProps> = ({
+  activeSection,
+  project = null,
+  pageTitle,
+  pageDescription,
+  breadcrumbLabel,
+  primaryAction,
+  hidePageHeader = false,
+  children,
+}) => {
+  const { setHeaderConfig } = useAppLayoutContext();
+  const { pathname } = useLocation();
+  const projectId = project?.id ?? null;
+
+  useEffect(() => {
+    setHeaderConfig({
+      activeSection,
+      project,
+      breadcrumbLabel,
+    });
+  }, [setHeaderConfig, activeSection, projectId, breadcrumbLabel]);
+
+  return (
+    <>
+      {!hidePageHeader && (
+        <div className="mb-6 flex flex-col gap-4 border-b-[1.5px] border-ink/15 pb-5 sm:flex-row sm:items-end sm:justify-between">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2 mb-1.5">
+              <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-ink/65">
+                {pathname}
+              </span>
+            </div>
+            <h1 className="font-display text-3xl sm:text-4xl uppercase leading-none tracking-tight text-ink">
+              {pageTitle}
+            </h1>
+            <p className="mt-1.5 max-w-[720px] font-ui text-sm font-medium text-ink/80">
+              {pageDescription}
+            </p>
+          </div>
+          {primaryAction && (
+            <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+              {primaryAction}
+            </div>
+          )}
+        </div>
+      )}
+      {children}
+    </>
+  );
+};
+
+export const AppShell: React.FC<AppShellProps> = (props) => {
+  const { insideLayout } = useAppLayoutContext();
+  if (insideLayout) {
+    return <EmbeddedAppShell {...props} />;
+  }
+  return <StandaloneAppShell {...props} />;
+};
+
+const StandaloneAppShell: React.FC<AppShellProps> = ({
   activeSection,
   project = null,
   pageTitle,
@@ -43,6 +104,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   primaryAction,
   children,
 }) => {
+
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);

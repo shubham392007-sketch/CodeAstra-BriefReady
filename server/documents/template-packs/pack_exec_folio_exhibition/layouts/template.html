@@ -1,0 +1,32 @@
+<section class="cover cover-page">
+  <img class="cover-plate" src="{{ASSET:cover.jpg}}" alt="">
+  <div class="cover-brand">{{PREPARED_BY}}</div>
+  <div class="cover-kicker">{{CATEGORY}} &middot; {{BANNER_LABEL}}</div>
+  <h1>{{DOC_TITLE}}</h1>
+  <p class="sub">{{DOC_SUBTITLE}}</p>
+  <div class="cover-rule"></div>
+  <div class="cover-meta">
+    <div><span class="k">Project</span>{{PROJECT_NAME}}</div>
+    <div><span class="k">Client</span>{{CLIENT_NAME}}</div>
+    <div><span class="k">Issued</span>{{DATE_LABEL}}</div>
+    <div><span class="k">Items</span>{{REQUIREMENTS_COUNT}} tracked</div>
+  </div>
+</section>
+<div class="section-wrap">
+  <h2 class="section"><span class="idx">01</span>The Mandate &amp; Executive Overview</h2>
+  <p class="lead">{{EXECUTIVE_SUMMARY}}</p>
+  <p>&ldquo;{{LEAD_QUOTE}}&rdquo;</p>
+  <h3>Confirmed &amp; Open Scope</h3>
+  <ul class="tick">
+    <li><strong>{{HIGHLIGHT_1_TITLE}}:</strong> {{HIGHLIGHT_1_DETAIL}}</li>
+    <li><strong>{{HIGHLIGHT_2_TITLE}}:</strong> {{HIGHLIGHT_2_DETAIL}}</li>
+    <li><strong>{{HIGHLIGHT_3_TITLE}}:</strong> {{HIGHLIGHT_3_DETAIL}}</li>
+  </ul>
+</div>
+<div class="section-wrap page-break">
+  <h2 class="section"><span class="idx">02</span>Requirements &amp; Verification Schedule</h2>
+  <table><thead><tr><th>Code</th><th>Specification</th><th>Status</th><th>Priority</th><th>Evidence</th></tr></thead><tbody>{{REQUIREMENTS_ROWS}}</tbody></table>
+  <h3 style="margin-top:6mm;">Open Clarifications &amp; Delivery Checklist</h3>
+  {{CLARIFICATIONS_CARDS}}
+  <ul class="chk-list">{{CHECKLIST_ITEMS}}</ul>
+</div>

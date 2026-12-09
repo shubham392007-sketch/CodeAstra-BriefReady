@@ -78,7 +78,6 @@ export async function requireUser(
     });
     return;
   }
-
   try {
     const user = await resolveUserFromRequestAsync(req);
     if (!user) {

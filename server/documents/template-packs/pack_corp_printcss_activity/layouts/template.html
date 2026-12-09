@@ -1,0 +1,36 @@
+<div class="dash-top">
+  <h1>{{DOC_TITLE}}</h1>
+  <div class="sub">{{PROJECT_NAME}} &middot; {{CLIENT_NAME}} &middot; {{DATE_LABEL}}</div>
+</div>
+<div class="dash-grid">
+  <div>
+    <div class="panel-head">Executive Scope Breakdown</div>
+    <div class="panel-body">
+      <p style="margin:0 0 3mm;font-size:9pt;">{{EXECUTIVE_SUMMARY}}</p>
+      <div style="display:flex;align-items:center;gap:4mm;">
+        <svg width="68" height="68" viewBox="0 0 36 36"><circle cx="18" cy="18" r="15" fill="none" stroke="#070C26" stroke-width="4"/><circle cx="18" cy="18" r="15" fill="none" stroke="#45B35C" stroke-width="4" stroke-dasharray="70 30" stroke-dashoffset="25"/></svg>
+        <div style="font-size:8.5pt;"><strong>{{CONFIRMED_COUNT}} Confirmed</strong><br>{{REQUIREMENTS_COUNT}} Total Tracked<br>{{OPEN_CLAR_COUNT}} Open Clarifications</div>
+      </div>
+    </div>
+  </div>
+  <div>
+    <div class="panel-head">Delivery &amp; Evidence Telemetry</div>
+    <div class="navy-panel">
+      <div class="navy-row"><span>Requirements Tracked</span><strong>{{REQUIREMENTS_COUNT}}</strong></div>
+      <div class="navy-row"><span>Confirmed Specifications</span><strong>{{CONFIRMED_COUNT}}</strong></div>
+      <div class="navy-row"><span>Open Clarifications</span><strong>{{OPEN_CLAR_COUNT}}</strong></div>
+      <div class="navy-row" style="border:none;"><span>Verified Evidence Sources</span><strong>{{EVIDENCE_COUNT}}</strong></div>
+    </div>
+  </div>
+</div>
+<div class="emerald-cards">
+  <div class="em-card"><h4>{{HIGHLIGHT_1_TITLE}}</h4><p>{{HIGHLIGHT_1_DETAIL}}</p></div>
+  <div class="em-card"><h4>{{HIGHLIGHT_2_TITLE}}</h4><p>{{HIGHLIGHT_2_DETAIL}}</p></div>
+  <div class="em-card"><h4>{{HIGHLIGHT_3_TITLE}}</h4><p>{{HIGHLIGHT_3_DETAIL}}</p></div>
+</div>
+<section class="page-break">
+  <div class="panel-head">Requirements Specification Matrix</div>
+  <table><thead><tr><th>Code</th><th>Requirement</th><th>Status</th><th>Priority</th><th>Evidence</th></tr></thead><tbody>{{REQUIREMENTS_ROWS}}</tbody></table>
+  <div class="panel-head" style="margin-top:5mm;">Delivery Checklist</div>
+  <ul class="chk-list" style="margin-top:2mm;">{{CHECKLIST_ITEMS}}</ul>
+</section>

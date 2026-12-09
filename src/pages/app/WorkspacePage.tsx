@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowRight,
   Check,
+  FileText,
   History,
   MessageSquareQuote,
   Plus,
@@ -12,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { AppShell } from "@/components/app/AppShell";
+import { DocumentGenerationWizard } from "@/components/documents/DocumentGenerationWizard";
 import { RequirementBadge } from "@/components/app/RequirementBadge";
 import { InputCollectionPanel } from "@/components/app/real/InputCollectionPanel";
 import { ProjectProviderConfigPanel } from "@/components/app/real/ProjectProviderConfigPanel";
@@ -81,6 +83,7 @@ export const WorkspacePage: React.FC = () => {
   const [activeSourceDetails, setActiveSourceDetails] =
     useState<SourceDetailsResponse | null>(null);
   const [showAddInput, setShowAddInput] = useState(false);
+  const [wizardOpen, setWizardOpen] = useState(false);
   const [showConfigDrawer, setShowConfigDrawer] = useState(false);
 
   const [analysisBundle, setAnalysisBundle] = useState<AnalysisBundle | null>(
@@ -484,6 +487,14 @@ export const WorkspacePage: React.FC = () => {
                   ? "Re-run AI Analysis"
                   : "Run AI Analysis"}
             </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setWizardOpen(true)}
+            className="br-btn br-btn-ghost px-3.5 py-2.5"
+          >
+            <FileText size={14} />
+            <span>Generate Document</span>
           </button>
           <Link
             to={
@@ -1465,6 +1476,11 @@ export const WorkspacePage: React.FC = () => {
           </div>
         </div>
       )}
+      <DocumentGenerationWizard
+        open={wizardOpen}
+        onClose={() => setWizardOpen(false)}
+        initialProjectId={project?.id}
+      />
     </AppShell>
   );
 };

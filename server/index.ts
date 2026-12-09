@@ -1,3 +1,4 @@
+import { runtimeFontRouter } from "./documents/runtimeFontCatalog.js";
 import express, { type Request, type Response } from "express";
 import fs from "node:fs";
 import path from "node:path";
@@ -23,6 +24,7 @@ import { recoverInterruptedAnalysisJobs } from "./reasoning/engine.js";
 import { analysisRouter, globalHistoryRouter } from "./routes/analysis.js";
 import { briefsRouter } from "./routes/briefs.js";
 import { clientRouter } from "./routes/client.js";
+import { documentsRouter } from "./routes/documents.js";
 import { invitationsRouter } from "./routes/invitations.js";
 import { marketplaceRouter } from "./routes/marketplace.js";
 import { projectsRouter } from "./routes/projects.js";
@@ -58,7 +60,7 @@ function parseTrustProxyHops(): number {
   return Math.min(3, parsed);
 }
 
-export function createApp() {
+export function createApp(rateLimitTest?: { windowMs: number; apiLimit: number }) {
   validateEncryptionKeyConfig();
   getDb();
   recoverInterruptedSourceJobs();
@@ -122,13 +124,21 @@ export function createApp() {
     next();
   });
 
-  // Sliding-window rate limiter (auth + general API)
+  // Keep visual preview traffic out of the ordinary API and session buckets.
   const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+  let nextBucketCleanup = 0;
   app.use("/api", (req, res, next) => {
-    const isAuth = req.path.startsWith("/auth/");
-    const limit = isAuth ? 40 : 600;
-    const windowMs = 60_000;
-    const key = `${req.ip || "local"}:${isAuth ? "auth" : "api"}`;
+    const isAuthMe = req.path === "/auth/me";
+    const isMutatingAuth = req.path.startsWith("/auth/") && !isAuthMe;
+    const isVisualPreview = /^(?:GET|POST)$/.test(req.method) &&
+      /^\/visual-designs\/[^/]+\/(?:preview\.pdf|project-preview\.pdf|(?:project-preview\/)?pages\/[^/]+\.png)\/?$/i.test(req.path);
+    const bucketType = isMutatingAuth ? "auth" : isAuthMe ? "auth_me" : isVisualPreview ? "visual_preview" : "api";
+    const localDev = process.env.NODE_ENV !== "production" &&
+      /^(127\.0\.0\.1|::1|::ffff:127\.0\.0\.1)$/.test(req.socket.remoteAddress ?? "");
+    const apiLimit = rateLimitTest?.apiLimit ?? (localDev ? 2400 : 600);
+    const limit = isMutatingAuth ? 40 : isAuthMe ? 120 : apiLimit;
+    const windowMs = rateLimitTest?.windowMs ?? 60_000;
+    const key = `${req.ip || "local"}:${bucketType}`;
     const now = Date.now();
     if (rateBuckets.size > 5000) {
       for (const [k, v] of rateBuckets) {
@@ -141,6 +151,7 @@ export function createApp() {
     } else {
       bucket.count += 1;
       if (bucket.count > limit) {
+        res.setHeader("Retry-After", String(Math.ceil((bucket.resetAt - now) / 1000)));
         res.status(429).json({
           error: "Too many requests. Please wait a moment and try again.",
         });
@@ -515,6 +526,8 @@ export function createApp() {
     ensureUserCloudHydrated,
     globalHistoryRouter
   );
+  app.use("/api", runtimeFontRouter);
+  app.use("/api", documentsRouter);
 
   // Global safe error handler (never leaks stack traces or secrets)
   app.use(

@@ -1,0 +1,14 @@
+<img class="plate-banner" src="{{ASSET:plate.jpg}}" alt="">
+<div style="font:600 7.5pt var(--font-mono);letter-spacing:0.12em;text-transform:uppercase;color:#71717a;margin-bottom:2mm;">{{PREPARED_BY}} &middot; {{DATE_LABEL}}</div>
+<h1 style="font:700 24pt var(--font-heading);margin:0 0 2mm;color:var(--ink);">{{DOC_TITLE}}</h1>
+<p class="lead">{{DOC_SUBTITLE}}</p>
+<div class="two-c">
+  <div><h4 class="eyebrow">Scope Overview</h4><p>{{EXECUTIVE_SUMMARY}}</p></div>
+  <div><h4 class="eyebrow">Key Highlights</h4><p><strong>{{HIGHLIGHT_1_TITLE}}:</strong> {{HIGHLIGHT_1_DETAIL}}</p><p><strong>{{HIGHLIGHT_2_TITLE}}:</strong> {{HIGHLIGHT_2_DETAIL}}</p></div>
+</div>
+<table><thead><tr><th>Code</th><th>Requirement</th><th>Status</th><th>Priority</th><th>Evidence</th></tr></thead><tbody>{{REQUIREMENTS_ROWS}}</tbody></table>
+<div class="section-wrap page-break">
+  <h2 class="section"><span class="idx">02</span>Clarifications &amp; Delivery Sequence</h2>
+  {{CLARIFICATIONS_CARDS}}
+  <ul class="chk-list" style="margin-top:4mm;">{{CHECKLIST_ITEMS}}</ul>
+</div>

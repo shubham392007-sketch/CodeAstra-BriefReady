@@ -1,0 +1,15 @@
+<section class="cover-page">
+  <h1>{{DOC_TITLE}}</h1>
+  <div class="sub">{{DOC_SUBTITLE}}</div>
+  <div class="auth">{{PREPARED_BY}}</div>
+  <div style="margin:12mm 0 0 8mm;font-size:9pt;color:var(--document-secondary);">{{CLIENT_NAME}} &middot; {{DATE_LABEL}}</div>
+</section>
+<section>
+  <h2 class="sec-h">Chapter I &middot; Executive Summary</h2>
+  <p>{{EXECUTIVE_SUMMARY}}</p>
+  <blockquote style="font-style:italic;border-left:2px solid var(--document-primary);padding-left:4mm;margin:5mm 0;">&ldquo;{{LEAD_QUOTE}}&rdquo;</blockquote>
+  <h2 class="sec-h">Chapter II &middot; Requirements</h2>
+  <table><thead><tr><th>Code</th><th>Requirement</th><th>Status</th><th>Priority</th><th>Evidence</th></tr></thead><tbody>{{REQUIREMENTS_ROWS}}</tbody></table>
+  <h2 class="sec-h">Chapter III &middot; Checklist</h2>
+  <ul class="chk-list">{{CHECKLIST_ITEMS}}</ul>
+</section>
