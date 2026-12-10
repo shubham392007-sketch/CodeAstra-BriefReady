@@ -736,6 +736,28 @@ export const AppLayout: React.FC = () => {
                           type="button"
                           onClick={() => {
                             setProfileOpen(false);
+                            guardNavigation(() => navigate("/app/profile"));
+                          }}
+                          className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left font-ui text-xs font-semibold text-ink hover:bg-haldi"
+                        >
+                          <Sparkles size={13} />
+                          <span>Freelancer Profile</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProfileOpen(false);
+                            guardNavigation(() => navigate("/app/settings"));
+                          }}
+                          className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left font-ui text-xs font-semibold text-ink hover:bg-haldi"
+                        >
+                          <Settings size={13} />
+                          <span>Account Settings</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProfileOpen(false);
                             guardNavigation(() => navigate("/login"));
                           }}
                           className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left font-ui text-xs font-semibold text-ink hover:bg-haldi"
