@@ -2,7 +2,7 @@ import type {
   AIReasoningProvider,
   FocusedClarificationInputItem,
 } from "./types.js";
-import type { ValidatedRequirement } from "./validator.js";
+import { semanticSimilarity, type ValidatedRequirement } from "./validator.js";
 
 export interface GeneratedClarificationRecord {
   req_code: string;
@@ -190,12 +190,21 @@ export async function generateValidatedClarifications(params: {
     }
   }
 
+function isDuplicateQuestion(candidate: string, seen: Set<string>): boolean {
+  const n = normText(candidate);
+  if (seen.has(n)) return true;
+  for (const existing of seen) {
+    if (semanticSimilarity(n, existing) >= 0.7) return true;
+  }
+  return false;
+}
+
   // Deterministic evidence-grounded fallback for any remaining unresolved items
   for (const req of unresolved) {
     if (!questionByReqCode.has(req.req_code)) {
       const fallbackQ = buildDeterministicFallbackQuestion(req);
       const qNorm = normText(fallbackQ);
-      if (!seenQuestions.has(qNorm)) {
+      if (!isDuplicateQuestion(qNorm, seenQuestions)) {
         seenQuestions.add(qNorm);
         questionByReqCode.set(req.req_code, {
           question: fallbackQ,
@@ -208,7 +217,11 @@ export async function generateValidatedClarifications(params: {
 
   const prevResolvedByTitle = new Map<string, PreviousClarificationSnapshot>();
   for (const prev of previousClarifications) {
-    if (prev.status === "resolved") {
+    if (
+      prev.status === "resolved" &&
+      typeof prev.client_reply === "string" &&
+      prev.client_reply.trim().length > 0
+    ) {
       prevResolvedByTitle.set(normText(prev.title), prev);
     }
   }

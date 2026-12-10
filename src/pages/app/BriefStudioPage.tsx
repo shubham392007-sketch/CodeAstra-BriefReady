@@ -530,27 +530,33 @@ export const BriefStudioPage: React.FC = () => {
                 )}
               </div>
 
-              {/* Executive Summary */}
-              <section className="rounded-md border-[1.5px] border-ink bg-cream/55 p-4">
-                <label className="block font-display text-xl uppercase text-ink mb-2">
-                  EXECUTIVE SUMMARY
-                </label>
-                {previewMode ? (
-                  <p className="whitespace-pre-wrap font-ui text-sm text-ink leading-relaxed">
-                    {execSummary}
-                  </p>
-                ) : (
-                  <textarea
-                    rows={4}
-                    value={execSummary}
-                    onChange={(e) => {
-                      setExecSummary(e.target.value);
-                      setSaveState("dirty");
-                    }}
-                    className="w-full rounded-md border-[1.5px] border-ink bg-white p-3 font-ui text-sm text-ink"
-                  />
-                )}
-              </section>
+              {/* Executive Summary (shown standalone only if not already present in sections) */}
+              {!sections.some(
+                (s) =>
+                  s.key === "executive_summary" ||
+                  s.heading.trim().toLowerCase() === "executive summary"
+              ) && (
+                <section className="rounded-md border-[1.5px] border-ink bg-cream/55 p-4">
+                  <label className="block font-display text-xl uppercase text-ink mb-2">
+                    EXECUTIVE SUMMARY
+                  </label>
+                  {previewMode ? (
+                    <p className="whitespace-pre-wrap font-ui text-sm text-ink leading-relaxed">
+                      {execSummary}
+                    </p>
+                  ) : (
+                    <textarea
+                      rows={4}
+                      value={execSummary}
+                      onChange={(e) => {
+                        setExecSummary(e.target.value);
+                        setSaveState("dirty");
+                      }}
+                      className="w-full rounded-md border-[1.5px] border-ink bg-white p-3 font-ui text-sm text-ink"
+                    />
+                  )}
+                </section>
+              )}
 
               {/* Sections */}
               {sections.map((sec, idx) => {

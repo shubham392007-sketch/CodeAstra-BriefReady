@@ -8,6 +8,7 @@ import React, {
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
   ArrowLeft,
+  BriefcaseBusiness,
   ChevronDown,
   ChevronRight,
   Download,
@@ -30,6 +31,7 @@ import {
   Settings,
   ShieldCheck,
   Sparkles,
+  UserRound,
   Users,
   X,
 } from "lucide-react";
@@ -218,6 +220,18 @@ const STATIC_NAV_GROUPS: StaticNavGroup[] = [
   {
     heading: "WORKSPACE",
     items: [
+      {
+        id: "marketplace",
+        label: "Marketplace",
+        icon: BriefcaseBusiness,
+        resolveTo: () => "/app/marketplace",
+      },
+      {
+        id: "freelancer-profile",
+        label: "My Freelancer Profile",
+        icon: UserRound,
+        resolveTo: () => "/app/profile",
+      },
       {
         id: "team",
         label: "Collaboration & Members",

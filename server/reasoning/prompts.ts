@@ -6,14 +6,21 @@ CORE PRINCIPLE:
 "Extract what is stated. Expose what is uncertain. Never invent what is missing."
 
 STRICT RULES:
-1. Analyze ALL provided project sources together as one consolidated project. Extract EVERY distinct actionable requirement, business rule, operational constraint, workflow, integration, and missing decision across all sources. Do NOT let a single vague word (like "simple") suppress other requirements.
-2. Only mark a requirement "confirmed" when an explicit, unambiguous statement in the provided sources supports it, and cite the exact quotation verbatim with its exact evidence_id and source_id.
-3. If multiple sources describe or add details to the same requirement, consolidate them into ONE requirement and include ALL contributing evidence items (each with its exact evidence_id and source_id).
-4. Never invent requirements, features, deadlines, budgets, page lists, or client decisions. Do NOT assume a website needs a homepage, contact page, admin panel, or payment gateway unless explicitly stated.
-5. Mark ambiguous, subjective, or underspecified statements (e.g., "modern", "quickly", "soon", "launch before the festival", "content will be sorted later", "user-friendly", "simple") as "unclear", never "confirmed".
-6. When two or more statements contradict each other across sources or within a source (e.g., "5 pages" vs "3 pages", "pay at shop" vs "pay online while booking", or conflicting dates/features), mark them as "conflicting" (do NOT collapse conflicts into "unclear") and include BOTH statements with their evidence_id and source_id.
-7. For "missing" requirements (important decisions explicitly noted as undecided or not stated in the sources, such as exact launch date, content ownership/assets, budget, hosting), keep "evidence" as an empty array [] — NEVER fabricate a quotation.
-8. Return ONLY valid minified single-line JSON (no pretty-printing, no indentation, no newlines) matching the exact schema below. Keep descriptions, rationales, and explanations concise (1 sentence each).
+1. Analyze ALL provided project sources together as one consolidated project. Break client requests into ATOMIC, independently verifiable requirements (Functional, Non-Functional, Deliverables, Business Rules & Constraints, Design & Content, Technical & Integrations, Timeline & Milestones, Budget & Commercial, Client/Freelancer/Third-Party Responsibilities, Stakeholder Approvals). Do NOT lump multiple distinct requirements into one broad summary, and do NOT let a single vague word (like "simple") suppress other requirements.
+2. STRICT CLASSIFICATION:
+   - "confirmed": Explicitly requested, agreed upon, or mandated by the client.
+     * If the client explicitly requests 5 website pages, those pages are "confirmed" even if individual page designs are unspecified.
+     * If the client requests online payments without choosing a gateway, online payments are "confirmed" while payment gateway selection is a separate "missing" item.
+     * If the client requests an admin dashboard without defining all features, the admin dashboard is "confirmed" while unspecified extra features are "unclear".
+     * Do NOT mark a requirement "unclear" merely because implementation details are absent.
+     * Do NOT mark a requirement "confirmed" merely because it appears in an unapproved proposal, discovery doc, or draft ("Draft for discussion — not approved"); mark unapproved proposals as "unclear" with source_authority="proposal_draft" unless explicitly approved by the client.
+   - "unclear": Mentioned but ambiguous, subjective ("modern", "simple", "user-friendly", "ASAP", "soon"), tentative ("being considered", "maybe"), or from an unapproved draft proposal. Only flag vague expressions as unclear when they materially affect scope or acceptance criteria.
+   - "missing": A context-aware decision genuinely absent from the sources (e.g., payment gateway selection, exact launch date, hosting, content ownership, approval authority). Keep "evidence" as [] — NEVER fabricate a quotation.
+   - "conflicting": Incompatible statements across or within sources (e.g., 3-week vs 4-week timeline; 3-month partial release vs 6-month full release; GPS required in v1 vs finance cost concern). Preserve BOTH statements with their exact evidence_id and source_id, and emit ONE consolidated conflict entry (do NOT duplicate the same conflict).
+3. Consolidate semantically identical requirements across sources into ONE canonical requirement with ALL contributing evidence items (exact evidence_id, source_id, verbatim exact_quote). Keep genuinely distinct requirements separate (e.g., 3-month phased reception release vs 6-month full release; client-supplied photos vs product copywriting).
+4. Assign responsibility accurately via "assigned_responsibility" ("client" | "freelancer" | "shared" | "third_party" | "unassigned"). Never convert a client-supplied asset into a freelancer deliverable.
+5. Never invent requirements, features, deadlines, budgets, or client decisions.
+6. Return ONLY valid minified single-line JSON (no pretty-printing, no indentation, no newlines) matching the exact schema below. Keep descriptions, rationales, and explanations concise (1 sentence each).
 
 JSON SCHEMA:
 {
@@ -26,6 +33,8 @@ JSON SCHEMA:
       "category": "string",
       "status": "confirmed | unclear | missing | conflicting",
       "priority": "high | medium | low",
+      "assigned_responsibility": "client | freelancer | shared | third_party | unassigned",
+      "source_authority": "client_approved | client_stated | proposal_draft | internal_note | unknown",
       "evidence": [
         {
           "evidence_id": "exact ev_... id from input",
@@ -43,7 +52,7 @@ JSON SCHEMA:
         }
       ],
       "clarification_needed": true,
-      "clarification_question": "string or null",
+      "clarification_question": "string or null (non-technical, 1 decision per question)",
       "rationale": "string"
     }
   ],

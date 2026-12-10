@@ -1,10 +1,12 @@
 import type {
   AnalysisContextInput,
+  AssignedResponsibility,
   EvidenceRef,
   RawAnalysisPayload,
   RawRequirementItem,
   RequirementPriority,
   RequirementStatus,
+  SourceAuthorityLevel,
   VagueTermItem,
 } from "./types.js";
 
@@ -121,6 +123,111 @@ function norm(s: unknown): string {
   return (typeof s === "string" ? s : "").toLowerCase().replace(/\s+/g, " ").trim();
 }
 
+const STOP_WORDS = new Set([
+  "the", "a", "an", "and", "or", "for", "of", "to", "in", "on", "with", "by",
+  "is", "are", "be", "will", "should", "must", "can", "could", "as", "at",
+  "from", "into", "this", "that", "their", "clarify", "confirm", "define",
+  "specify", "missing", "unclear", "conflict", "conflicting", "requirement",
+  "details", "decision", "selection",
+]);
+
+function semanticTokens(text: string): Set<string> {
+  const words = norm(text)
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length > 1 && !STOP_WORDS.has(w))
+    .map((w) => w.replace(/(ings|ing|ies|es|s)$/, ""));
+  return new Set(words.filter(Boolean));
+}
+
+function numericTokens(text: string): string[] {
+  return (norm(text).match(/\b\d+\b/g) ?? []).sort();
+}
+
+export function semanticSimilarity(a: string, b: string): number {
+  const na = norm(a);
+  const nb = norm(b);
+  if (!na || !nb) return 0;
+  if (na === nb) return 1;
+  const ta = semanticTokens(na);
+  const tb = semanticTokens(nb);
+  if (ta.size === 0 || tb.size === 0) return 0;
+  let inter = 0;
+  for (const t of ta) {
+    if (tb.has(t)) inter += 1;
+  }
+  const union = ta.size + tb.size - inter;
+  return union === 0 ? 0 : inter / union;
+}
+
+function hasIncompatibleNumbers(a: string, b: string): boolean {
+  const na = numericTokens(a);
+  const nb = numericTokens(b);
+  if (na.length === 0 || nb.length === 0) return false;
+  return na.join(",") !== nb.join(",");
+}
+
+function isPurelySubjectiveRequirement(title: string, description: string): boolean {
+  const combined = norm(`${title} ${description}`);
+  const hasConcreteDeliverable = /\b(\d+|page|pages|dashboard|payment|gateway|login|auth|register|registration|booking|shipment|gps|tracking|report|lab|laboratory|workflow|export|csv|pdf|api|database|integration|role|permission|audit|sms|email|notification|offline|sync)\b/i.test(
+    combined
+  );
+  if (hasConcreteDeliverable) return false;
+  return VAGUE_TERMS_LEXICON.some((lex) => norm(title).includes(lex.phrase));
+}
+
+function normalizeResponsibility(
+  raw: RawRequirementItem["assigned_responsibility"],
+  title: string,
+  description: string,
+  evidence: EvidenceRef[]
+): AssignedResponsibility {
+  if (
+    raw === "client" ||
+    raw === "freelancer" ||
+    raw === "shared" ||
+    raw === "third_party" ||
+    raw === "unassigned"
+  ) {
+    return raw;
+  }
+  const text = norm(`${title} ${description} ${evidence.map((e) => e.exact_quote).join(" ")}`);
+  if (/\b(client will provide|client provides|client supplies|client responsibility|supplied by client|client to share)\b/.test(text)) {
+    return "client";
+  }
+  if (/\b(third[- ]party|external vendor|payment gateway provider|sms provider|erp vendor)\b/.test(text)) {
+    return "third_party";
+  }
+  if (/\b(undecided|not yet assigned|unassigned|who will provide|ownership)\b/.test(text)) {
+    return "unassigned";
+  }
+  if (/\b(build|develop|implement|integrate|create|design|support|display|enable)\b/.test(text)) {
+    return "freelancer";
+  }
+  return "shared";
+}
+
+function normalizeSourceAuthority(
+  raw: RawRequirementItem["source_authority"],
+  evidence: EvidenceRef[]
+): SourceAuthorityLevel {
+  if (
+    raw === "client_approved" ||
+    raw === "client_stated" ||
+    raw === "proposal_draft" ||
+    raw === "internal_note" ||
+    raw === "unknown"
+  ) {
+    return raw;
+  }
+  const quotes = norm(evidence.map((e) => e.exact_quote).join(" "));
+  if (/\b(draft for discussion|not approved|unapproved|proposed|proposal only)\b/.test(quotes)) {
+    return "proposal_draft";
+  }
+  if (evidence.length > 0) return "client_stated";
+  return "unknown";
+}
+
 export interface ValidatedRequirement extends RawRequirementItem {
   req_code: string;
   validation_warnings: string[];
@@ -165,8 +272,13 @@ export function validateAndGuardAnalysis(
     }
 
     const titleKey = norm(r.title);
-    const existingReq = validatedReqs.find((x) => norm(x.title) === titleKey);
-    if (seenTitles.has(titleKey) && existingReq) {
+    const existingReq = validatedReqs.find((x) => {
+      if (norm(x.title) === titleKey) return true;
+      if (x.status !== r.status) return false;
+      if (hasIncompatibleNumbers(x.title, r.title)) return false;
+      return semanticSimilarity(x.title, r.title) >= 0.72;
+    });
+    if ((seenTitles.has(titleKey) || existingReq) && existingReq) {
       // Consolidate multi-source evidence onto the existing requirement
       if (Array.isArray(r.evidence)) {
         for (const ev of r.evidence) {
@@ -258,6 +370,17 @@ export function validateAndGuardAnalysis(
       }
     }
 
+    const assignedResponsibility = normalizeResponsibility(
+      r.assigned_responsibility,
+      r.title,
+      r.description || "",
+      verifiedEvidence
+    );
+    const sourceAuthority = normalizeSourceAuthority(
+      r.source_authority,
+      verifiedEvidence
+    );
+
     // Hallucination guard: Confirmed requires at least one verified quotation
     if (status === "confirmed" && verifiedEvidence.length === 0) {
       status = "unclear";
@@ -266,16 +389,28 @@ export function validateAndGuardAnalysis(
       );
     }
 
-    // Vague-phrase guard: Confirmed requirements whose primary quote contains vague/hedging terms
-    // must be reviewed as unclear unless no hedging exists in the supporting quote.
-    if (status === "confirmed" && verifiedEvidence.length > 0) {
+    // Draft-proposal guard: unapproved proposal drafts cannot become confirmed client scope
+    if (status === "confirmed" && sourceAuthority === "proposal_draft") {
+      status = "unclear";
+      warnings.push(
+        "Source is an unapproved draft/proposal; downgraded from confirmed to unclear until client confirms."
+      );
+    }
+
+    // Vague-phrase guard: only downgrade if the requirement itself is purely subjective
+    // (never downgrade concrete deliverables like "5 Website Pages" or "Online Payments").
+    if (
+      status === "confirmed" &&
+      verifiedEvidence.length > 0 &&
+      isPurelySubjectiveRequirement(r.title, r.description || "")
+    ) {
       const matchedLex = VAGUE_TERMS_LEXICON.find((lex) =>
         verifiedEvidence.some((ev) => norm(ev.exact_quote).includes(lex.phrase))
       );
       if (matchedLex) {
         status = "unclear";
         warnings.push(
-          `Supporting quote contains ambiguous phrase "${matchedLex.phrase}"; downgraded from confirmed to unclear.`
+          `Requirement is purely subjective ("${matchedLex.phrase}"); downgraded from confirmed to unclear.`
         );
       }
     }
@@ -294,6 +429,9 @@ export function validateAndGuardAnalysis(
           : "General",
       status,
       priority,
+      assigned_responsibility: assignedResponsibility,
+      source_authority: sourceAuthority,
+      resolution_status: status === "confirmed" ? "resolved" : "open",
       evidence: verifiedEvidence,
       ambiguity:
         typeof r.ambiguity === "string" && r.ambiguity.trim()
@@ -341,10 +479,57 @@ export function validateAndGuardAnalysis(
     }
   }
 
-  const missingInfo = Array.isArray(raw.missing_information)
+  const rawMissingInfo = Array.isArray(raw.missing_information)
     ? raw.missing_information
     : [];
-  const conflicts = Array.isArray(raw.conflicts) ? raw.conflicts : [];
+  const missingInfo: RawAnalysisPayload["missing_information"] = [];
+  for (const m of rawMissingInfo) {
+    if (!m || typeof m.field !== "string" || !m.field.trim()) continue;
+    const dup = missingInfo.some(
+      (existing) =>
+        norm(existing.field) === norm(m.field) ||
+        semanticSimilarity(existing.field, m.field) >= 0.65
+    );
+    if (!dup) missingInfo.push(m);
+  }
+
+  const rawConflicts = Array.isArray(raw.conflicts) ? raw.conflicts : [];
+  const conflicts: RawAnalysisPayload["conflicts"] = [];
+  for (const c of rawConflicts) {
+    if (!c || typeof c.title !== "string" || !c.title.trim()) continue;
+    const cEvIds = new Set(
+      (Array.isArray(c.statements) ? c.statements : [])
+        .map((s) => s?.evidence_id)
+        .filter(Boolean)
+    );
+    const existing = conflicts.find((ex) => {
+      if (norm(ex.title) === norm(c.title)) return true;
+      if (semanticSimilarity(ex.title, c.title) >= 0.6) return true;
+      const exEvIds = new Set(
+        (Array.isArray(ex.statements) ? ex.statements : [])
+          .map((s) => s?.evidence_id)
+          .filter(Boolean)
+      );
+      if (cEvIds.size > 0 && exEvIds.size > 0) {
+        let overlap = 0;
+        for (const id of cEvIds) if (exEvIds.has(id)) overlap += 1;
+        if (overlap >= Math.min(cEvIds.size, exEvIds.size)) return true;
+      }
+      return false;
+    });
+    if (!existing) {
+      conflicts.push(c);
+    } else if (Array.isArray(c.statements)) {
+      for (const st of c.statements) {
+        if (
+          st?.statement &&
+          !existing.statements.some((e) => norm(e.statement) === norm(st.statement))
+        ) {
+          existing.statements.push(st);
+        }
+      }
+    }
+  }
 
   // Ensure detected conflicts & missing_information also appear as actionable requirements/clarifications
   for (const c of conflicts) {
@@ -353,7 +538,8 @@ export function validateAndGuardAnalysis(
       (r) =>
         r.status === "conflicting" &&
         (norm(r.title).includes(norm(c.title)) ||
-          norm(c.title).includes(norm(r.title)))
+          norm(c.title).includes(norm(r.title)) ||
+          semanticSimilarity(r.title, c.title) >= 0.6)
     );
     if (!exists && !seenTitles.has(norm(c.title))) {
       seenTitles.add(norm(c.title));
@@ -396,7 +582,8 @@ export function validateAndGuardAnalysis(
       (r) =>
         r.status === "missing" &&
         (norm(r.title).includes(norm(m.field)) ||
-          norm(m.field).includes(norm(r.title)))
+          norm(m.field).includes(norm(r.title)) ||
+          semanticSimilarity(r.title, m.field) >= 0.6)
     );
     if (!exists && !seenTitles.has(norm(m.field))) {
       seenTitles.add(norm(m.field));

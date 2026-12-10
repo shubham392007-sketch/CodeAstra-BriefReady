@@ -6,6 +6,20 @@ export type RequirementStatus =
 
 export type RequirementPriority = "high" | "medium" | "low";
 
+export type AssignedResponsibility =
+  | "client"
+  | "freelancer"
+  | "shared"
+  | "third_party"
+  | "unassigned";
+
+export type SourceAuthorityLevel =
+  | "client_approved"
+  | "client_stated"
+  | "proposal_draft"
+  | "internal_note"
+  | "unknown";
+
 export interface EvidenceRef {
   evidence_id: string;
   source_id: string;
@@ -33,6 +47,9 @@ export interface RawRequirementItem {
   clarification_needed: boolean;
   clarification_question?: string | null;
   rationale?: string | null;
+  assigned_responsibility?: AssignedResponsibility;
+  source_authority?: SourceAuthorityLevel;
+  resolution_status?: "open" | "resolved";
 }
 
 export interface VagueTermItem {
