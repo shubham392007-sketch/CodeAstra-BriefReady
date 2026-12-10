@@ -5,10 +5,12 @@ import { getDb } from "../db.js";
 import { extractPdfTextFromBuffer } from "./pdfTextExtractor.js";
 import { tiptapJsonToPlainText } from "./htmlRenderer.js";
 import {
+  deleteUnreferencedFileAssets,
   readFileAssetBuffer,
   saveFileAsset,
   validatePdfBuffer,
 } from "./storage.js";
+import { deleteDocumentFromCloud } from "../cloudSync.js";
 import { DEFAULT_PAGE_CONFIG, getThemeConfig } from "./themes.js";
 import type {
   DocumentChangeType,
@@ -742,4 +744,48 @@ export async function compareDocumentVersions(input: {
     rightTheme: rightTheme.name,
     textDiff,
   };
+}
+
+export async function deleteDocumentForOwner(
+  documentId: string,
+  ownerId: string
+): Promise<{ status: "ok" | "not_found" | "forbidden"; deletedAssets: number }> {
+  const db = getDb();
+  const doc = db
+    .prepare("SELECT id, owner_id, original_file_asset_id FROM documents WHERE id = ?")
+    .get(documentId) as { id: string; owner_id: string; original_file_asset_id: string | null } | undefined;
+  if (!doc) return { status: "not_found", deletedAssets: 0 };
+  if (doc.owner_id !== ownerId) return { status: "forbidden", deletedAssets: 0 };
+
+  const candidateAssets: string[] = [];
+  if (doc.original_file_asset_id) candidateAssets.push(doc.original_file_asset_id);
+  const draft = db
+    .prepare("SELECT draft_pdf_asset_id FROM document_drafts WHERE document_id = ?")
+    .get(documentId) as { draft_pdf_asset_id: string | null } | undefined;
+  if (draft?.draft_pdf_asset_id) candidateAssets.push(draft.draft_pdf_asset_id);
+
+  const versions = db
+    .prepare("SELECT pdf_asset_id, referenced_asset_ids_json FROM document_versions WHERE document_id = ?")
+    .all(documentId) as Array<{ pdf_asset_id: string | null; referenced_asset_ids_json: string }>;
+  for (const v of versions) {
+    if (v.pdf_asset_id) candidateAssets.push(v.pdf_asset_id);
+    try {
+      const refs = JSON.parse(v.referenced_asset_ids_json || "[]");
+      if (Array.isArray(refs)) {
+        for (const r of refs) if (typeof r === "string") candidateAssets.push(r);
+      }
+    } catch { /* ignore */ }
+  }
+
+  const exportsRows = db
+    .prepare("SELECT file_asset_id FROM document_exports WHERE document_id = ?")
+    .all(documentId) as Array<{ file_asset_id: string }>;
+  for (const ex of exportsRows) {
+    if (ex.file_asset_id) candidateAssets.push(ex.file_asset_id);
+  }
+
+  db.prepare("DELETE FROM documents WHERE id = ?").run(documentId);
+  const deletedAssets = await deleteUnreferencedFileAssets(candidateAssets);
+  await deleteDocumentFromCloud(documentId, candidateAssets);
+  return { status: "ok", deletedAssets };
 }

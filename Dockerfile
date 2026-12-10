@@ -1,11 +1,3 @@
-FROM node:22-bookworm-slim AS builder
-
-WORKDIR /app
-COPY package.json package-lock.json tsconfig.server.json ./
-RUN npm ci
-COPY server ./server
-RUN npm run build:server
-
 FROM node:22-bookworm-slim
 
 WORKDIR /app
@@ -28,11 +20,13 @@ RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r server/requirements.txt
 
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev
+RUN npm ci --omit=dev && npx playwright install --with-deps chromium
 
-COPY --from=builder /app/dist-server ./dist-server
-COPY server/migrations ./server/migrations
-COPY server/python ./server/python
+COPY server ./server
+COPY src/lib/fontCatalogTypes.ts ./src/lib/fontCatalogTypes.ts
+COPY public/font-catalog ./public/font-catalog
+COPY public/design-library ./public/design-library
+COPY public/dictionaries ./public/dictionaries
 
 ENV NODE_ENV=production
 ENV HOST=0.0.0.0
@@ -40,4 +34,4 @@ ENV PORT=4000
 
 EXPOSE 4000
 
-CMD ["node", "dist-server/index.js"]
+CMD ["npm", "run", "start"]

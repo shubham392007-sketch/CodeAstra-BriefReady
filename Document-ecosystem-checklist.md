@@ -103,4 +103,32 @@ Replaced the sequential paragraph/table DOCX conversion in `server/documents/exp
 - **Screenshot**: [defect4_spellcheck.png](file:///C:/Users/verni/.gemini/antigravity/brain/2975ba81-e968-42a6-9b89-b29babc138c6/defect4_spellcheck.png).
 
 ### Build
-- `npm run build`: Passed (`exit 0`, `20.39s`).
+- `npm run build`: Passed (`exit 0`, `18.59s`).
+
+---
+
+## Stage 10: Supabase Authoritative Persistence, Catalog Migration & Render Deployment Readiness — **Passed**
+
+### Summary of Implementation
+- **Supabase Forward Migration** ([202612100001_document_ecosystem_and_catalogs.sql](file:///c:/Users/verni/CSE%20AIML/BreifReady/supabase/migrations/202612100001_document_ecosystem_and_catalogs.sql)): Applied to Supabase Postgres via `server/scripts/apply-supabase-migrations.ts`, adding `visual_designs`, `design_graphics`, `design_elements`, `google_fonts_catalog`, `google_font_faces`, `catalog_assets`, `file_assets`, `templates`, `template_versions`, `documents`, `document_drafts`, `document_versions`, `document_generation_jobs`, `document_exports`, `visual_design_presets`, `custom_visual_templates`, and `user_editor_preferences` with foreign keys, indexes, and Row Level Security.
+- **Authoritative Storage, CloudSync & Preferences**:
+  - [storage.ts](file:///c:/Users/verni/CSE%20AIML/BreifReady/server/documents/storage.ts) & [supabase.ts](file:///c:/Users/verni/CSE%20AIML/BreifReady/server/supabase.ts): Content-addressed SHA-256 deduplication in `briefready-generated`, automatic local hydration (`readFileAssetBufferAsync`) from Supabase Storage, and safe unreferenced private asset cleanup (`deleteUnreferencedFileAssets`).
+  - [runtimeFontCatalog.ts](file:///c:/Users/verni/CSE%20AIML/BreifReady/server/documents/runtimeFontCatalog.ts): On-demand Google Fonts binary download cached in `briefready-catalog/fonts/<sha256>`.
+  - [cloudSync.ts](file:///c:/Users/verni/CSE%20AIML/BreifReady/server/cloudSync.ts): Bidirectional hydration and sync for all document ecosystem tables, presets, custom templates, and user editor preferences.
+  - [documentService.ts](file:///c:/Users/verni/CSE%20AIML/BreifReady/server/documents/documentService.ts), [documents.ts](file:///c:/Users/verni/CSE%20AIML/BreifReady/server/routes/documents.ts), [documentsApi.ts](file:///c:/Users/verni/CSE%20AIML/BreifReady/src/lib/documentsApi.ts), [DocumentStudioPage.tsx](file:///c:/Users/verni/CSE%20AIML/BreifReady/src/pages/app/DocumentStudioPage.tsx), [PdfEditorPage.tsx](file:///c:/Users/verni/CSE%20AIML/BreifReady/src/pages/app/PdfEditorPage.tsx): Added `DELETE /api/documents/:id` with ownership checks, UI confirmation, and Supabase/SQLite cascade cleanup, plus `/api/editor-preferences` and `/api/storage/usage`.
+- **Render Deployment Readiness**: Updated [render.yaml](file:///c:/Users/verni/CSE%20AIML/BreifReady/render.yaml) and [Dockerfile](file:///c:/Users/verni/CSE%20AIML/BreifReady/Dockerfile) with Playwright Chromium installation, `0.0.0.0:$PORT`, `/api/health`, and catalog assets (`public/font-catalog`, `public/design-library`, `public/dictionaries`, `server/documents/template-packs`).
+
+### Verified Supabase Registry & Free Tier Capacity
+- `visual_designs`: **38** templates
+- `design_graphics`: **40,306** icons (stored in compressed `.json.gz` shards in `briefready-catalog`)
+- `design_elements`: **415** native element presets
+- `google_fonts_catalog`: **2,031** families / **3,743** faces (binaries downloaded & cached on demand)
+- `catalog_assets`: **305** deduplicated SHA-256 storage objects
+- **Supabase Free Tier Usage** ([supabase-storage-report.ts](file:///c:/Users/verni/CSE%20AIML/BreifReady/server/scripts/supabase-storage-report.ts)):
+  - Postgres Database: **55 MB** / 500 MB (`11.07%` used, **88.93% remaining**)
+  - Supabase Storage: **21.91 MB** / 1024 MB (`2.14%` used, **97.86% remaining**)
+
+### Verified Tests & Production Checks
+- `npx tsx --test server/documents.test.ts server/runtimeFonts.test.ts server/designLibrary.test.ts`: **5/5 PASSED, 0 FAILED**.
+- Supabase persistence & isolation (`verify_final_supabase.mjs`): Verified `documents`/`document_drafts`/`document_versions` persisted in Postgres, User B blocked with `403` on User A's document (`GET` and `DELETE`), `/api/editor-preferences` persisted, and UI document deletion removed rows from Postgres (`0` rows remaining).
+- **Deployment Note**: `render` CLI / `RENDER_API_KEY` is not configured in this local shell; all Render configuration (`render.yaml`, `Dockerfile`) and code are pushed to `origin/documents-feature-vernit` for Render blueprint/auto-deploy.

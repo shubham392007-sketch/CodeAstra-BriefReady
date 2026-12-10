@@ -17,6 +17,7 @@ const SUPABASE_SECRET_KEY = (
 
 export const BUCKET_ORIGINALS = "briefready-originals";
 export const BUCKET_GENERATED = "briefready-generated";
+export const BUCKET_CATALOG = "briefready-catalog";
 
 export const BUCKET_LIMITS: Record<
   string,
@@ -40,6 +41,11 @@ export const BUCKET_LIMITS: Record<
       "text/markdown",
       "text/plain",
       "application/json",
+      "application/zip",
+      "image/png",
+      "image/jpeg",
+      "image/webp",
+      "image/svg+xml",
     ]),
   },
 };
