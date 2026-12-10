@@ -577,7 +577,7 @@ export const CanvaLeftSidebar: React.FC<CanvaLeftSidebarProps> = ({
                       }}
                       className={cn(
                         ITEM_BASE,
-                        "group relative flex cursor-pointer items-start gap-2 p-2",
+                        "group relative flex cursor-pointer items-start gap-1.5 overflow-hidden p-2",
                         isCurrent ? ITEM_SELECTED : ITEM_IDLE
                       )}
                     >
@@ -586,7 +586,7 @@ export const CanvaLeftSidebar: React.FC<CanvaLeftSidebarProps> = ({
                         css={themeCss}
                         widthPx={p.widthPx}
                         heightPx={p.heightPx}
-                        width={72}
+                        width={64}
                       />
                       <div className="flex min-w-0 flex-1 flex-col gap-1">
                         <div className="flex items-center gap-1">
@@ -605,13 +605,13 @@ export const CanvaLeftSidebar: React.FC<CanvaLeftSidebarProps> = ({
                           {p.pageName}
                         </span>
                         <div
-                          className="mt-auto flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
+                          className="mt-auto flex flex-wrap items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <button type="button" aria-label="Move page up" title="Move page up" disabled={idx === 0} onClick={() => onMovePage(idx, -1)} className={ICON_BTN}><ArrowUp size={14} /></button>
-                          <button type="button" aria-label="Move page down" title="Move page down" disabled={idx === pages.length - 1} onClick={() => onMovePage(idx, 1)} className={ICON_BTN}><ArrowDown size={14} /></button>
-                          <button type="button" aria-label="Duplicate page" title="Duplicate page" onClick={() => onDuplicatePage(idx)} className={ICON_BTN}><Copy size={14} /></button>
-                          <button type="button" aria-label="Delete page" title="Delete page" disabled={pages.length <= 1} onClick={() => onDeletePage(idx)} className={cn(ICON_BTN, "hover:bg-kesari/25")}><Trash2 size={14} /></button>
+                          <button type="button" aria-label="Move page up" title="Move page up" disabled={idx === 0} onClick={() => onMovePage(idx, -1)} className={ICON_BTN}><ArrowUp size={12} /></button>
+                          <button type="button" aria-label="Move page down" title="Move page down" disabled={idx === pages.length - 1} onClick={() => onMovePage(idx, 1)} className={ICON_BTN}><ArrowDown size={12} /></button>
+                          <button type="button" aria-label="Duplicate page" title="Duplicate page" onClick={() => onDuplicatePage(idx)} className={ICON_BTN}><Copy size={12} /></button>
+                          <button type="button" aria-label="Delete page" title="Delete page" disabled={pages.length <= 1} onClick={() => onDeletePage(idx)} className={cn(ICON_BTN, "hover:bg-kesari/25")}><Trash2 size={12} /></button>
                         </div>
                       </div>
                     </div>

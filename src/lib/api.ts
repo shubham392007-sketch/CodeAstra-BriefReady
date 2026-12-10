@@ -410,15 +410,18 @@ export async function getActiveAnalysisJobApi(
 export async function pollAnalysisJobApi(
   projectId: string,
   jobId: string,
-  onStatus?: (status: string, jobId: string) => void
+  onStatus?: (status: string, jobId: string) => void,
+  signal?: AbortSignal
 ): Promise<AnalysisBundle> {
-  while (true) {
+  while (!signal?.aborted) {
     await new Promise((r) => setTimeout(r, 2000));
+    if (signal?.aborted) break;
     const poll = await apiJson<{
       job: { id: string; status: string; error_message?: string | null };
       result: AnalysisBundle | null;
     }>(
-      `/api/projects/${encodeURIComponent(projectId)}/analysis/jobs/${encodeURIComponent(jobId)}`
+      `/api/projects/${encodeURIComponent(projectId)}/analysis/jobs/${encodeURIComponent(jobId)}`,
+      { signal }
     );
     onStatus?.(poll.job.status, jobId);
     if (poll.job.status === "completed") {
@@ -430,12 +433,14 @@ export async function pollAnalysisJobApi(
       );
     }
   }
+  throw new DOMException("Polling stopped on unmount.", "AbortError");
 }
 
 export async function runProjectAnalysisApi(
   projectId: string,
   confirmReplaceApproved = false,
-  onStatus?: (status: string, jobId: string) => void
+  onStatus?: (status: string, jobId: string) => void,
+  signal?: AbortSignal
 ): Promise<AnalysisBundle> {
   const start = await apiJson<{
     job: { id: string; status: string; error_message?: string | null };
@@ -457,7 +462,7 @@ export async function runProjectAnalysisApi(
       start.job.error_message || `Analysis ${start.job.status}.`
     );
   }
-  return pollAnalysisJobApi(projectId, jobId, onStatus);
+  return pollAnalysisJobApi(projectId, jobId, onStatus, signal);
 }
 
 export async function cancelAnalysisJobApi(

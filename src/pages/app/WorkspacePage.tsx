@@ -165,14 +165,23 @@ export const WorkspacePage: React.FC = () => {
         setSelectedReqId((prev) => prev || latest.requirements[0].id);
       }
       if (activeJob) {
+        pollAbortRef.current?.abort();
+        const controller = new AbortController();
+        pollAbortRef.current = controller;
         setAnalyzing(true);
         setActiveJobId(activeJob.id);
         setAnalysisStage(activeJob.status);
-        void pollAnalysisJobApi(targetId, activeJob.id, (stage, jid) => {
-          setAnalysisStage(stage);
-          setActiveJobId(jid);
-        })
+        void pollAnalysisJobApi(
+          targetId,
+          activeJob.id,
+          (stage, jid) => {
+            setAnalysisStage(stage);
+            setActiveJobId(jid);
+          },
+          controller.signal
+        )
           .then(async (completedBundle) => {
+            if (controller.signal.aborted) return;
             const [freshProj, freshLatest] = await Promise.all([
               getProject(targetId),
               getLatestAnalysis(targetId),
@@ -185,11 +194,13 @@ export const WorkspacePage: React.FC = () => {
             }
           })
           .catch((err) => {
+            if (err instanceof DOMException && err.name === "AbortError") return;
             setAnalysisError(
               err instanceof Error ? err.message : "Requirement analysis failed."
             );
           })
           .finally(() => {
+            if (controller.signal.aborted) return;
             setAnalyzing(false);
             setAnalysisStage(null);
             setActiveJobId(null);
@@ -204,8 +215,13 @@ export const WorkspacePage: React.FC = () => {
     }
   }, [id]);
 
+  const pollAbortRef = useRef<AbortController | null>(null);
+
   useEffect(() => {
     load();
+    return () => {
+      pollAbortRef.current?.abort();
+    };
   }, [load]);
 
   useEffect(() => {
@@ -311,6 +327,9 @@ export const WorkspacePage: React.FC = () => {
 
   const handleRunAnalysis = async () => {
     if (!project) return;
+    pollAbortRef.current?.abort();
+    const controller = new AbortController();
+    pollAbortRef.current = controller;
     setAnalyzing(true);
     setAnalysisStage("queued");
     setActiveJobId(null);
@@ -322,8 +341,10 @@ export const WorkspacePage: React.FC = () => {
         (stage, jobId) => {
           setAnalysisStage(stage);
           setActiveJobId(jobId);
-        }
+        },
+        controller.signal
       );
+      if (controller.signal.aborted) return;
       const [freshProj, freshLatest] = await Promise.all([
         getProject(project.id),
         getLatestAnalysis(project.id),
@@ -335,13 +356,16 @@ export const WorkspacePage: React.FC = () => {
         setSelectedReqId(finalBundle.requirements[0].id);
       }
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
       setAnalysisError(
         err instanceof Error ? err.message : "Requirement analysis failed."
       );
     } finally {
-      setAnalyzing(false);
-      setAnalysisStage(null);
-      setActiveJobId(null);
+      if (!controller.signal.aborted) {
+        setAnalyzing(false);
+        setAnalysisStage(null);
+        setActiveJobId(null);
+      }
     }
   };
 
@@ -1273,7 +1297,7 @@ export const WorkspacePage: React.FC = () => {
                 />
               </div>
 
-              <div className="flex flex-wrap gap-2 pt-1">
+              <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto pt-1">
                 <button
                   type="button"
                   disabled={savingEdit || !isInspectorDirty}
@@ -1287,7 +1311,7 @@ export const WorkspacePage: React.FC = () => {
                       "Saved changes to revision history."
                     )
                   }
-                  className="br-btn br-btn-haldi px-3 py-1.5 text-[11px] disabled:opacity-50"
+                  className="br-btn br-btn-haldi whitespace-nowrap px-2.5 py-1.5 text-[10px] disabled:opacity-50"
                 >
                   {savingEdit ? "Saving..." : "Save Edits"}
                 </button>
@@ -1303,11 +1327,11 @@ export const WorkspacePage: React.FC = () => {
                     )
                   }
                   className={cn(
-                    "br-btn px-3 py-1.5 text-[11px]",
+                    "br-btn whitespace-nowrap px-2.5 py-1.5 text-[10px]",
                     selectedReq.reviewed ? "br-btn-neem" : "br-btn-ghost"
                   )}
                 >
-                  <Check size={12} />
+                  <Check size={11} />
                   <span>{selectedReq.reviewed ? "Reviewed" : "Mark Reviewed"}</span>
                 </button>
                 <button
@@ -1321,7 +1345,7 @@ export const WorkspacePage: React.FC = () => {
                         : "Requirement accepted."
                     )
                   }
-                  className="br-btn br-btn-mor px-3 py-1.5 text-[11px]"
+                  className="br-btn br-btn-mor whitespace-nowrap px-2.5 py-1.5 text-[10px]"
                 >
                   {selectedReq.user_approved ? "Accepted" : "Accept"}
                 </button>
@@ -1335,7 +1359,7 @@ export const WorkspacePage: React.FC = () => {
                         "Restored requirement."
                       )
                     }
-                    className="br-btn br-btn-ghost px-3 py-1.5 text-[11px]"
+                    className="br-btn br-btn-ghost whitespace-nowrap px-2.5 py-1.5 text-[10px]"
                   >
                     Restore
                   </button>
@@ -1344,7 +1368,7 @@ export const WorkspacePage: React.FC = () => {
                     type="button"
                     disabled={savingEdit}
                     onClick={() => setConfirmReject((v) => !v)}
-                    className="br-btn br-btn-ghost px-3 py-1.5 text-[11px]"
+                    className="br-btn br-btn-ghost whitespace-nowrap px-2.5 py-1.5 text-[10px]"
                   >
                     Reject
                   </button>
