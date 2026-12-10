@@ -1380,6 +1380,25 @@ export function triggerProjectCloudSync(projectId: string): void {
   void syncProjectToCloud(projectId);
 }
 
+export async function deleteSourceFromCloud(
+  projectId: string,
+  sourceId: string
+): Promise<void> {
+  if (!isCloudSyncEnabled()) return;
+  try {
+    await ensureCloudSchema();
+    await getPool().query(
+      "DELETE FROM source_documents WHERE id = $1 AND project_id = $2",
+      [sourceId, projectId]
+    );
+  } catch (err) {
+    console.warn(
+      "[BriefReady:CloudSync] deleteSourceFromCloud failed:",
+      err instanceof Error ? err.message : err
+    );
+  }
+}
+
 export async function deleteProjectFromCloud(projectId: string): Promise<void> {
   if (!isCloudSyncEnabled()) return;
   try {

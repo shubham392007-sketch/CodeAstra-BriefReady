@@ -5,6 +5,7 @@ import multer from "multer";
 import { Router, type Request, type Response } from "express";
 import { requireUser } from "../auth.js";
 import {
+  deleteSourceFromCloud,
   hydrateSingleProjectFromCloud,
   isCloudSyncEnabled,
   syncProjectToCloud,
@@ -707,6 +708,7 @@ sourcesRouter.delete("/:sourceId", async (req: Request, res: Response) => {
     fs.unlinkSync(row.storage_path);
   }
 
+  await deleteSourceFromCloud(project.id, row.id);
   triggerProjectCloudSync(project.id);
   res.json({ deleted: true, id: row.id });
 });
