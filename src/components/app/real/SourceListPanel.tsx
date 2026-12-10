@@ -161,51 +161,36 @@ export const SourceListPanel: React.FC<SourceListPanelProps> = ({
                 key={src.id}
                 className="rounded-md border-2 border-ink bg-white p-3.5 shadow-sticker"
               >
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="inline-flex items-center gap-1 rounded border border-ink bg-cream px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-ink">
-                        {renderIcon(src.source_type)}
-                        <span>{src.source_type}</span>
-                      </span>
-                      <span className="rounded border border-ink/30 bg-cream-2 px-1.5 py-0.5 font-mono text-[10px] font-bold text-ink">
-                        {src.processing_mode_used.toUpperCase()}
-                      </span>
-                      <span
-                        className={cn(
-                          "rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase",
-                          statusCls
-                        )}
-                      >
-                        {src.processing_status}
-                      </span>
-                      {(src.warnings?.length ?? 0) > 0 && (
-                        <span className="inline-flex items-center gap-1 rounded border border-ink bg-haldi px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase text-ink">
-                          <AlertTriangle size={10} />
-                          {src.warnings!.length} warning
-                        </span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-ink bg-cream px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-ink">
+                      {renderIcon(src.source_type)}
+                      <span>{src.source_type}</span>
+                    </span>
+                    <span className="shrink-0 whitespace-nowrap rounded border border-ink/30 bg-cream-2 px-1.5 py-0.5 font-mono text-[10px] font-bold text-ink">
+                      {src.processing_mode_used.toUpperCase()}
+                    </span>
+                    <span
+                      className={cn(
+                        "shrink-0 whitespace-nowrap rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase",
+                        statusCls
                       )}
-                    </div>
-                    <h3 className="mt-1.5 font-ui text-sm font-bold text-ink truncate">
-                      {src.source_label}
-                    </h3>
-                    <p className="mt-0.5 font-mono text-[10px] text-ink/65">
-                      {src.id} · {src.mime_type} ·{" "}
-                      {Math.max(1, Math.round(src.file_size / 1024))} KB
-                      {src.sender_name ? ` · From ${src.sender_name}` : ""}
-                    </p>
-                    {src.error_status && (
-                      <p className="mt-1 font-ui text-[11px] font-semibold text-kesari">
-                        {src.error_status}
-                      </p>
+                    >
+                      {src.processing_status}
+                    </span>
+                    {(src.warnings?.length ?? 0) > 0 && (
+                      <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-ink bg-haldi px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase text-ink">
+                        <AlertTriangle size={10} />
+                        {src.warnings!.length} warning
+                      </span>
                     )}
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                     <button
                       type="button"
                       onClick={() => openDetails(src)}
-                      className="br-btn br-btn-ghost px-2.5 py-1.5 text-[10px]"
+                      className="br-btn br-btn-ghost whitespace-nowrap px-2.5 py-1.5 text-[10px]"
                     >
                       <Eye size={12} />
                       <span>Source Viewer</span>
@@ -216,7 +201,7 @@ export const SourceListPanel: React.FC<SourceListPanelProps> = ({
                         type="button"
                         onClick={() => handleRetry(src)}
                         disabled={busyId === src.id}
-                        className="br-btn br-btn-mor px-2.5 py-1.5 text-[10px]"
+                        className="br-btn br-btn-mor whitespace-nowrap px-2.5 py-1.5 text-[10px]"
                       >
                         <RefreshCw size={12} />
                         <span>Retry</span>
@@ -226,11 +211,37 @@ export const SourceListPanel: React.FC<SourceListPanelProps> = ({
                       type="button"
                       onClick={() => setConfirmDelete(src)}
                       aria-label={`Remove ${src.source_label}`}
-                      className="inline-flex h-8 w-8 items-center justify-center rounded border-[1.5px] border-ink bg-cream text-ink hover:bg-[#FFD9C2]"
+                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded border-[1.5px] border-ink bg-cream text-ink hover:bg-[#FFD9C2]"
                     >
                       <Trash2 size={13} />
                     </button>
                   </div>
+                </div>
+
+                <div className="mt-2.5 min-w-0">
+                  <h3 className="font-ui text-sm font-bold text-ink break-words">
+                    {src.source_label}
+                  </h3>
+                  <p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[11px] text-ink/65">
+                    <span className="break-all">{src.id}</span>
+                    <span>·</span>
+                    <span className="break-all">{src.mime_type}</span>
+                    <span>·</span>
+                    <span className="whitespace-nowrap">
+                      {Math.max(1, Math.round(src.file_size / 1024))} KB
+                    </span>
+                    {src.sender_name && (
+                      <>
+                        <span>·</span>
+                        <span>From {src.sender_name}</span>
+                      </>
+                    )}
+                  </p>
+                  {src.error_status && (
+                    <p className="mt-1.5 font-ui text-[11px] font-semibold text-kesari break-words">
+                      {src.error_status}
+                    </p>
+                  )}
                 </div>
               </article>
             );

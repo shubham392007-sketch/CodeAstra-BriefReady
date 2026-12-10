@@ -44,12 +44,27 @@ def run_ollama_ocr(image_bytes: bytes, ollama_url: str, model: str = "glm-ocr:la
                 "prompt": "Text Recognition:",
                 "images": [b64],
                 "stream": False,
-                "options": {"num_predict": 256},
+                "options": {
+                    "num_predict": 1536,
+                    "temperature": 0,
+                    "repeat_penalty": 1.15,
+                },
             },
             timeout=90,
         )
-        text = (res.get("response") or "").strip()
-        return {"ok": True, "text": text}
+        raw = (res.get("response") or "").strip()
+        # Deduplicate repeated fenced blocks if glm-ocr loops on small UI screenshots
+        parts = [
+            re.sub(r"^[a-zA-Z0-9_-]+\n", "", p.strip())
+            for p in re.split(r"```+", raw)
+            if p.strip()
+        ]
+        seen_parts: List[str] = []
+        for part in parts:
+            if part and part not in seen_parts:
+                seen_parts.append(part)
+        cleaned = "\n".join(seen_parts).strip() if seen_parts else raw
+        return {"ok": True, "text": cleaned}
     except Exception as exc:
         return {"ok": False, "text": "", "error": str(exc)}
 

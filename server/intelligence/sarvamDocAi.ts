@@ -220,17 +220,40 @@ function normalizeSarvamResults(
   const blocks: NormalizedBlock[] = [];
   let seq = 1;
 
-  const pages = Array.isArray(payload.pages)
-    ? payload.pages
-    : Array.isArray(payload.blocks)
-      ? [{ page_number: 1, blocks: payload.blocks }]
-      : [];
+  let pages: Array<Record<string, unknown>> = [];
+  if (Array.isArray(payload.documents)) {
+    for (const doc of payload.documents) {
+      const docObj = doc as Record<string, unknown>;
+      if (Array.isArray(docObj.pages)) {
+        pages.push(...(docObj.pages as Array<Record<string, unknown>>));
+      }
+    }
+  }
+  if (pages.length === 0 && Array.isArray(payload.pages)) {
+    pages = payload.pages as Array<Record<string, unknown>>;
+  }
+  if (pages.length === 0 && Array.isArray(payload.blocks)) {
+    pages = [{ page_num: 1, blocks: payload.blocks }];
+  }
 
   for (let pIdx = 0; pIdx < pages.length; pIdx++) {
-    const pageObj = pages[pIdx] as Record<string, unknown>;
+    const pageObj = pages[pIdx];
     const pageNum =
-      typeof pageObj.page_number === "number" ? pageObj.page_number : pIdx + 1;
-    const pageBlocks = Array.isArray(pageObj.blocks) ? pageObj.blocks : [];
+      typeof pageObj.page_num === "number"
+        ? pageObj.page_num
+        : typeof pageObj.page_number === "number"
+          ? pageObj.page_number
+          : pIdx + 1;
+    const rawPageBlocks = Array.isArray(pageObj.blocks) ? pageObj.blocks : [];
+    const pageBlocks = [...rawPageBlocks].sort((a, b) => {
+      const ao = typeof (a as Record<string, unknown>).reading_order === "number"
+        ? ((a as Record<string, unknown>).reading_order as number)
+        : Number.MAX_SAFE_INTEGER;
+      const bo = typeof (b as Record<string, unknown>).reading_order === "number"
+        ? ((b as Record<string, unknown>).reading_order as number)
+        : Number.MAX_SAFE_INTEGER;
+      return ao - bo;
+    });
 
     let paraNum = 1;
     for (const rawBlock of pageBlocks) {
@@ -243,14 +266,30 @@ function normalizeSarvamResults(
             : "";
       if (!text) continue;
 
-      const tag = String(b.type || b.layout_tag || "paragraph").toLowerCase();
-      const contentType: NormalizedBlock["content_type"] = tag.includes("head")
-        ? "heading"
-        : tag.includes("table")
-          ? "table"
-          : tag.includes("list")
-            ? "list_item"
-            : "paragraph";
+      const tag = String(b.layout_tag || b.type || "paragraph").toLowerCase();
+      const contentType: NormalizedBlock["content_type"] =
+        tag.includes("head") || tag.includes("title")
+          ? "heading"
+          : tag.includes("table")
+            ? "table"
+            : tag.includes("list")
+              ? "list_item"
+              : "paragraph";
+
+      let bbox: number[] | null = null;
+      if (Array.isArray(b.bbox)) {
+        bbox = b.bbox as number[];
+      } else if (b.coordinates && typeof b.coordinates === "object") {
+        const c = b.coordinates as Record<string, unknown>;
+        if (
+          typeof c.x1 === "number" &&
+          typeof c.y1 === "number" &&
+          typeof c.x2 === "number" &&
+          typeof c.y2 === "number"
+        ) {
+          bbox = [c.x1, c.y1, c.x2, c.y2];
+        }
+      }
 
       blocks.push({
         content: text,
@@ -259,7 +298,7 @@ function normalizeSarvamResults(
         paragraph_number: paraNum++,
         line_start: null,
         line_end: null,
-        bounding_box: Array.isArray(b.bbox) ? (b.bbox as number[]) : null,
+        bounding_box: bbox,
         extraction_method: "sarvam_doc_ai_parse",
         extraction_confidence:
           typeof b.confidence === "number" ? b.confidence : null,
