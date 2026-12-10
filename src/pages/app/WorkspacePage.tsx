@@ -1297,7 +1297,7 @@ export const WorkspacePage: React.FC = () => {
                 />
               </div>
 
-              <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto pt-1">
+              <div className="grid grid-cols-2 gap-2 pt-1">
                 <button
                   type="button"
                   disabled={savingEdit || !isInspectorDirty}
@@ -1311,7 +1311,7 @@ export const WorkspacePage: React.FC = () => {
                       "Saved changes to revision history."
                     )
                   }
-                  className="br-btn br-btn-haldi whitespace-nowrap px-2.5 py-1.5 text-[10px] disabled:opacity-50"
+                  className="br-btn br-btn-haldi w-full justify-center whitespace-nowrap px-2.5 py-1.5 text-[11px] disabled:opacity-50"
                 >
                   {savingEdit ? "Saving..." : "Save Edits"}
                 </button>
@@ -1327,11 +1327,11 @@ export const WorkspacePage: React.FC = () => {
                     )
                   }
                   className={cn(
-                    "br-btn whitespace-nowrap px-2.5 py-1.5 text-[10px]",
+                    "br-btn w-full justify-center whitespace-nowrap px-2.5 py-1.5 text-[11px]",
                     selectedReq.reviewed ? "br-btn-neem" : "br-btn-ghost"
                   )}
                 >
-                  <Check size={11} />
+                  <Check size={12} />
                   <span>{selectedReq.reviewed ? "Reviewed" : "Mark Reviewed"}</span>
                 </button>
                 <button
@@ -1345,7 +1345,7 @@ export const WorkspacePage: React.FC = () => {
                         : "Requirement accepted."
                     )
                   }
-                  className="br-btn br-btn-mor whitespace-nowrap px-2.5 py-1.5 text-[10px]"
+                  className="br-btn br-btn-mor w-full justify-center whitespace-nowrap px-2.5 py-1.5 text-[11px]"
                 >
                   {selectedReq.user_approved ? "Accepted" : "Accept"}
                 </button>
@@ -1359,7 +1359,7 @@ export const WorkspacePage: React.FC = () => {
                         "Restored requirement."
                       )
                     }
-                    className="br-btn br-btn-ghost whitespace-nowrap px-2.5 py-1.5 text-[10px]"
+                    className="br-btn br-btn-ghost w-full justify-center whitespace-nowrap px-2.5 py-1.5 text-[11px]"
                   >
                     Restore
                   </button>
@@ -1368,7 +1368,7 @@ export const WorkspacePage: React.FC = () => {
                     type="button"
                     disabled={savingEdit}
                     onClick={() => setConfirmReject((v) => !v)}
-                    className="br-btn br-btn-ghost whitespace-nowrap px-2.5 py-1.5 text-[10px]"
+                    className="br-btn br-btn-ghost w-full justify-center whitespace-nowrap px-2.5 py-1.5 text-[11px]"
                   >
                     Reject
                   </button>
