@@ -186,13 +186,15 @@ sourcesRouter.get("/", async (req: Request, res: Response) => {
     )
     .all(project.id) as unknown as SourceRow[];
 
-  const hasPendingRemoteSource = rows.some(
-    (r) =>
-      r.processing_mode_used === "offline" &&
-      ["Queued", "Extracting", "Normalizing", "Indexing"].includes(
-        r.processing_status
-      )
-  );
+  const hasPendingRemoteSource =
+    shouldUseRemoteLocalWorker("offline") &&
+    rows.some(
+      (r) =>
+        r.processing_mode_used === "offline" &&
+        ["Queued", "Extracting", "Normalizing", "Indexing"].includes(
+          r.processing_status
+        )
+    );
   if (isCloudSyncEnabled() && hasPendingRemoteSource) {
     await hydrateSingleProjectFromCloud(project.id, req.user!.id).catch(
       () => undefined

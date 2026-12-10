@@ -12,6 +12,7 @@ import {
   triggerProjectCloudSync,
 } from "../cloudSync.js";
 import { getDb } from "../db.js";
+import { shouldUseRemoteLocalWorker } from "../intelligence/pipeline.js";
 import {
   cancelAnalysisJob,
   computeProjectProgressCounts,
@@ -111,7 +112,11 @@ analysisRouter.get("/jobs/active", async (req: Request, res: Response) => {
   let job = getActiveAnalysisJob(access.project.id) as
     | { execution_target?: string }
     | null;
-  if (isCloudSyncEnabled() && (!job || job.execution_target === "local_worker")) {
+  if (
+    isCloudSyncEnabled() &&
+    (job?.execution_target === "local_worker" ||
+      (!job && shouldUseRemoteLocalWorker("offline")))
+  ) {
     await hydrateSingleProjectFromCloud(access.project.id, req.user!.id).catch(
       () => undefined
     );
