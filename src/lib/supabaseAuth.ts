@@ -45,12 +45,54 @@ export async function getCurrentUser(
   return data.user ?? null;
 }
 
+export function isInvalidSessionError(err: unknown): boolean {
+  if (!err) return false;
+  const message =
+    err instanceof Error
+      ? err.message
+      : typeof err === "object" && "message" in err && typeof (err as { message?: unknown }).message === "string"
+        ? (err as { message: string }).message
+        : String(err);
+  const code =
+    typeof err === "object" && "code" in err && typeof (err as { code?: unknown }).code === "string"
+      ? (err as { code: string }).code
+      : "";
+  const lower = `${code} ${message}`.toLowerCase();
+  return (
+    lower.includes("refresh_token_not_found") ||
+    lower.includes("invalid refresh token") ||
+    lower.includes("refresh token not found") ||
+    lower.includes("invalid_grant") ||
+    lower.includes("session_not_found") ||
+    lower.includes("session from session_id claim") ||
+    lower.includes("bad_jwt") ||
+    lower.includes("invalid jwt") ||
+    lower.includes("jwt expired")
+  );
+}
+
+export async function clearLocalSupabaseSession(
+  client?: SupabaseClient | null
+): Promise<void> {
+  const sb = client === undefined ? supabase : client;
+  if (!sb) return;
+  try {
+    await sb.auth.signOut({ scope: "local" });
+  } catch {
+    // Ignore local sign-out cleanup failures
+  }
+}
+
 export async function refreshCurrentSession(
   client?: SupabaseClient | null
 ): Promise<Session | null> {
   const sb = requireSupabaseClient(client);
   const { data, error } = await sb.auth.refreshSession();
   if (error) {
+    if (isInvalidSessionError(error)) {
+      await clearLocalSupabaseSession(sb);
+      return null;
+    }
     throw new Error(error.message || "Failed to refresh Supabase session.");
   }
   return data.session ?? null;
@@ -266,6 +308,12 @@ export function subscribeToAuthState(
     .then(({ data, error }) => {
       if (disposed || initialSettled) return;
       if (error) {
+        if (isInvalidSessionError(error)) {
+          void clearLocalSupabaseSession(sb);
+          lastTokenKey = null;
+          handlers.onInitialSession?.(null);
+          return;
+        }
         handlers.onError?.(new Error(error.message));
         return;
       }

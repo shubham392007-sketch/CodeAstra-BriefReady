@@ -8,7 +8,12 @@ export const MARKETPLACE_UPLOAD_DIR = path.resolve(
   path.dirname(STORAGE_DIR),
   "marketplace"
 );
-fs.mkdirSync(MARKETPLACE_UPLOAD_DIR, { recursive: true });
+
+function ensureMarketplaceUploadDir(): void {
+  if (!fs.existsSync(MARKETPLACE_UPLOAD_DIR)) {
+    fs.mkdirSync(MARKETPLACE_UPLOAD_DIR, { recursive: true });
+  }
+}
 
 export const ALLOWED_MARKETPLACE_EXTENSIONS = new Set([
   ".pdf",
@@ -30,8 +35,14 @@ export const ALLOWED_MARKETPLACE_MIMES = new Set([
 export function createMarketplaceUpload() {
   return multer({
     storage: multer.diskStorage({
-      destination: (_req, _file, callback) =>
-        callback(null, MARKETPLACE_UPLOAD_DIR),
+      destination: (_req, _file, callback) => {
+        try {
+          ensureMarketplaceUploadDir();
+          callback(null, MARKETPLACE_UPLOAD_DIR);
+        } catch (err) {
+          callback(err instanceof Error ? err : new Error(String(err)), MARKETPLACE_UPLOAD_DIR);
+        }
+      },
       filename: (_req, file, callback) =>
         callback(
           null,

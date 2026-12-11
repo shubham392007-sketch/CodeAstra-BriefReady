@@ -1,6 +1,8 @@
 import type { AuthChangeEvent, Session, SupabaseClient, User } from "@supabase/supabase-js";
 import {
+  clearLocalSupabaseSession,
   getCurrentUser,
+  isInvalidSessionError,
   refreshCurrentSession,
   signOutSession,
   subscribeToAuthState,
@@ -361,6 +363,11 @@ export function createAuthSessionController(options: {
           void hydrateForSession(nextSession, { forceProfile: false });
         },
         onError: (err) => {
+          if (isInvalidSessionError(err)) {
+            void clearLocalSupabaseSession(client);
+            clearToUnauthenticated();
+            return;
+          }
           emit({
             loading: false,
             isProfileLoading: false,
@@ -396,6 +403,11 @@ export function createAuthSessionController(options: {
       await hydrateForSession(nextSession, { forceProfile: false });
       return nextSession;
     } catch (err) {
+      if (isInvalidSessionError(err)) {
+        await clearLocalSupabaseSession(client);
+        if (!disposed) clearToUnauthenticated();
+        return null;
+      }
       if (!disposed) {
         emit({
           authStatus: "service_error",

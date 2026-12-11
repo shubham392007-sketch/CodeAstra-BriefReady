@@ -9,7 +9,7 @@ import { chromium, type Browser } from "playwright";
 import { JSDOM } from "jsdom";
 import { PDFDocument } from "pdf-lib";
 import { enqueuePreviewRender } from "./previewRenderQueue.js";
-import { getDb } from "../db.js";
+import { getDb, STORAGE_DIR } from "../db.js";
 import { ProjectDocumentDataService } from "../services/projectDocumentDataService.js";
 import { renderFigPackWithProjectData } from "./figTemplateMapper.js";
 import { createEditorialComposition } from "./editorialComposition.js";
@@ -38,12 +38,9 @@ export const VISUAL_PREVIEW_FIXTURE_VERSION = "1.0.0";
 export const VISUAL_RENDERER_VERSION = "2.3.0";
 
 const PREVIEW_CACHE_DIR = path.resolve(
-  process.cwd(),
-  "server",
-  "storage",
+  path.dirname(STORAGE_DIR),
   "visual-previews"
 );
-fs.mkdirSync(PREVIEW_CACHE_DIR, { recursive: true });
 
 export interface VisualPreviewFixture {
   bannerLabel: string;
@@ -1125,6 +1122,7 @@ export async function renderVisualDesignPreviewPdf(
     const { html } = renderVisualDesignHtml(design, overrides);
     const pdfBuffer = await renderVisualDesignPdfBuffer(html, resolvedCustomization);
     const pageCount = (await PDFDocument.load(pdfBuffer)).getPageCount();
+    fs.mkdirSync(PREVIEW_CACHE_DIR, { recursive: true });
     fs.writeFileSync(pdfPath, pdfBuffer);
     fs.writeFileSync(metaPath, JSON.stringify({ pageCount }), "utf8");
     return {
@@ -1584,6 +1582,7 @@ export async function renderProjectVisualDesignPreviewPdf(
     const { html } = await renderProjectVisualDesignHtml(design, adapted, overrides);
     const pdfBuffer = await renderVisualDesignPdfBuffer(html, resolvedCustomization);
     const pageCount = (await PDFDocument.load(pdfBuffer)).getPageCount();
+    fs.mkdirSync(PREVIEW_CACHE_DIR, { recursive: true });
     fs.writeFileSync(pdfPath, pdfBuffer);
     fs.writeFileSync(metaPath, JSON.stringify({ pageCount }), "utf8");
     return {

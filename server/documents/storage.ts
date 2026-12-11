@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { getDb } from "../db.js";
+import { getDb, STORAGE_DIR } from "../db.js";
 import {
   BUCKET_GENERATED,
   deletePrivateStorageObjects,
@@ -10,7 +10,7 @@ import {
   uploadPrivateStorageObject,
 } from "../supabase.js";
 
-const ASSETS_ROOT = path.resolve(process.cwd(), "server", "storage", "assets");
+const ASSETS_ROOT = path.resolve(path.dirname(STORAGE_DIR), "assets");
 
 export interface StoredFileAsset {
   id: string;

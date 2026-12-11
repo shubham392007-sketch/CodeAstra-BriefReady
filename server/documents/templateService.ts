@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { chromium } from "playwright";
-import { getDb } from "../db.js";
+import { getDb, STORAGE_DIR } from "../db.js";
 import { renderHtmlToPdfBuffer } from "./exportService.js";
 import { renderDocumentToHtml } from "./htmlRenderer.js";
 import {
@@ -23,7 +23,7 @@ import type {
 } from "./types.js";
 import { RENDERER_VERSION, SCHEMA_VERSION } from "./types.js";
 
-const PREVIEWS_CACHE_DIR = path.resolve(process.cwd(), "server", "storage", "previews");
+const PREVIEWS_CACHE_DIR = path.resolve(path.dirname(STORAGE_DIR), "previews");
 
 const CORE_TEMPLATE_IDS = new Set([
   "std_01_general_project_proposal",
