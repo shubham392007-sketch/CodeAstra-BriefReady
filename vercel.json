@@ -3,12 +3,6 @@
   "framework": "vite",
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
-  "functions": {
-    "api/index.ts": {
-      "includeFiles": "server/{migrations,certs}/**",
-      "maxDuration": 60
-    }
-  },
   "rewrites": [
     {
       "source": "/favicon.ico",
@@ -16,7 +10,7 @@
     },
     {
       "source": "/api/(.*)",
-      "destination": "/api/index"
+      "destination": "https://codeastra-briefready-b8aq.onrender.com/api/$1"
     },
     {
       "source": "/((?!api(?:/|$)|assets/|.*\\.(?:js|mjs|css|map|png|jpg|jpeg|gif|svg|webp|ico|woff2?|ttf|eot|json|txt|xml|pdf)$).*)",
