@@ -1,10 +1,17 @@
 import "dotenv/config";
-import fs from "node:fs";
-import path from "node:path";
-import pg from "pg";
-import { getDb } from "./db.js";
+import { getDb, isPostgresAuthoritative, withTransaction } from "./db.js";
+import { logStructured } from "./logger.js";
+import {
+  buildPgSslConfig,
+  closeSharedPgPool,
+  connectPgWithFallback,
+  queryPg,
+  resolveSupabaseCaCert,
+  type PgQueryExecutor,
+} from "./pgPool.js";
 
-let pool: pg.Pool | null = null;
+export { buildPgSslConfig, resolveSupabaseCaCert };
+
 let schemaReadyPromise: Promise<void> | null = null;
 let marketplaceHydratedAt = 0;
 let marketplaceHydration: Promise<void> | null = null;
@@ -14,194 +21,31 @@ const inflightProjectSyncs = new Map<string, Promise<void>>();
 
 const HYDRATE_TTL_MS = 60_000;
 
-export function hasLocalProjectsForUser(userId: string): boolean {
+export async function hasLocalProjectsForUser(userId: string): Promise<boolean> {
+  if (isPostgresAuthoritative()) return true;
   const db = getDb();
-  const row = db
+  const row = await db
     .prepare("SELECT 1 as ok FROM projects WHERE owner_id = ? LIMIT 1")
-    .get(userId) as { ok: number } | undefined;
+    .get<{ ok: number }>(userId);
   return Boolean(row);
 }
 
 export function isCloudSyncEnabled(): boolean {
+  if (isPostgresAuthoritative()) return false;
   if (!process.env.DATABASE_URL) return false;
   if (process.env.BRIEFREADY_DISABLE_CLOUD_SYNC === "true") return false;
   return true;
 }
 
-const PEM_CERT_BLOCK_RE =
-  /-----BEGIN CERTIFICATE-----\s*([\s\S]+?)\s*-----END CERTIFICATE-----/g;
-
-/**
- * Resolves and validates `SUPABASE_DB_CA_CERT` from either:
- * 1. Inline PEM certificate content (supports escaped `\n` sequences), or
- * 2. A filesystem path to a `.crt`/`.pem` certificate bundle (e.g. Render Secret File).
- *
- * Throws on missing files or malformed PEM content; never silently disables TLS.
- */
-export function resolveSupabaseCaCert(rawInput: string): string {
-  const trimmed = rawInput.trim();
-  if (!trimmed) {
-    throw new Error("SUPABASE_DB_CA_CERT is empty.");
-  }
-
-  let pemContent: string;
-  if (trimmed.includes("-----BEGIN")) {
-    pemContent = trimmed.replace(/\\n/g, "\n").replace(/\r\n/g, "\n");
-  } else {
-    const resolvedPath = path.resolve(trimmed);
-    if (!fs.existsSync(resolvedPath)) {
-      throw new Error(
-        `SUPABASE_DB_CA_CERT path does not exist (${path.basename(resolvedPath) || "invalid path"}) and value is not inline PEM content.`
-      );
-    }
-    const stat = fs.statSync(resolvedPath);
-    if (!stat.isFile()) {
-      throw new Error("SUPABASE_DB_CA_CERT path does not point to a file.");
-    }
-    pemContent = fs.readFileSync(resolvedPath, "utf8").replace(/\r\n/g, "\n");
-  }
-
-  const blocks = [...pemContent.matchAll(PEM_CERT_BLOCK_RE)];
-  if (blocks.length === 0) {
-    throw new Error(
-      "Malformed SUPABASE_DB_CA_CERT: expected PEM content with BEGIN/END CERTIFICATE markers."
-    );
-  }
-
-  for (const match of blocks) {
-    const body = (match[1] || "").replace(/\s+/g, "");
-    if (!body || !/^[A-Za-z0-9+/=]+$/.test(body)) {
-      throw new Error(
-        "Malformed SUPABASE_DB_CA_CERT: certificate block contains invalid or empty base64 data."
-      );
-    }
-  }
-
-  return pemContent;
-}
-
-/**
- * Builds PostgreSQL TLS configuration.
- * - Production (`NODE_ENV=production` or `RENDER=true`) NEVER disables certificate verification.
- * - When `SUPABASE_DB_CA_CERT` is provided, it validates PEM/file content and sets `rejectUnauthorized: true`.
- */
-export function buildPgSslConfig(
-  env: NodeJS.ProcessEnv = process.env
-): { rejectUnauthorized: boolean; ca?: string } {
-  const rawCa = (env.SUPABASE_DB_CA_CERT || "").trim();
-  if (rawCa) {
-    return {
-      rejectUnauthorized: true,
-      ca: resolveSupabaseCaCert(rawCa),
-    };
-  }
-  const isProd = env.NODE_ENV === "production" || env.RENDER === "true";
-  if (isProd || env.BRIEFREADY_DB_SSL_STRICT === "true") {
-    return { rejectUnauthorized: true };
-  }
-  return { rejectUnauthorized: false };
-}
-
-function buildPoolerConfig(): pg.PoolConfig | null {
-  const rawUrl = process.env.DATABASE_URL;
-  if (!rawUrl) return null;
-  try {
-    const parsed = new URL(rawUrl);
-    if (!parsed.hostname.startsWith("db.") || !parsed.hostname.endsWith(".supabase.co")) {
-      return null;
-    }
-    const ref = parsed.hostname.replace(/^db\./, "").replace(/\.supabase\.co$/, "");
-    return {
-      host:
-        process.env.SUPABASE_DB_POOLER_HOST ||
-        "aws-1-ap-northeast-2.pooler.supabase.com",
-      port: Number(process.env.SUPABASE_DB_POOLER_PORT || 5432),
-      database: parsed.pathname.replace(/^\//, "") || "postgres",
-      user: `postgres.${ref}`,
-      password: decodeURIComponent(parsed.password),
-      ssl: buildPgSslConfig(),
-      max: 5,
-      idleTimeoutMillis: 30_000,
-      connectionTimeoutMillis: 8_000,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function attachPoolErrorHandler(p: pg.Pool): pg.Pool {
-  p.on("error", (err) => {
-    console.warn(
-      "[BriefReady:CloudSync] Postgres pool error:",
-      err instanceof Error ? err.message : err
-    );
-  });
-  return p;
-}
-
-async function attachClientErrorHandler(client: pg.PoolClient): Promise<pg.PoolClient> {
-  if ((client as unknown as { __briefreadyErrAttached?: boolean }).__briefreadyErrAttached) {
-    return client;
-  }
-  (client as unknown as { __briefreadyErrAttached?: boolean }).__briefreadyErrAttached = true;
-  client.on("error", (err) => {
-    console.warn(
-      "[BriefReady:CloudSync] Postgres client error:",
-      err instanceof Error ? err.message : err
-    );
-  });
-  return client;
-}
-
-async function connectWithFallback(): Promise<pg.PoolClient> {
-  try {
-    return await attachClientErrorHandler(await getPool().connect());
-  } catch (err) {
-    const code = (err as { code?: string })?.code;
-    const poolerCfg = buildPoolerConfig();
-    if (
-      poolerCfg &&
-      (code === "ENOTFOUND" ||
-        code === "EAI_AGAIN" ||
-        code === "ENETUNREACH" ||
-        code === "ETIMEDOUT")
-    ) {
-      await pool?.end().catch(() => undefined);
-      pool = attachPoolErrorHandler(new pg.Pool(poolerCfg));
-      return await attachClientErrorHandler(await pool.connect());
-    }
-    throw err;
-  }
-}
-
-function getPool(): pg.Pool {
-  if (!pool) {
-    pool = attachPoolErrorHandler(
-      new pg.Pool({
-        connectionString: process.env.DATABASE_URL,
-        ssl: buildPgSslConfig(),
-        max: 5,
-        idleTimeoutMillis: 30_000,
-        connectionTimeoutMillis: 5_000,
-      })
-    );
-  }
-  return pool;
-}
-
 export async function closeCloudSyncPool(): Promise<void> {
-  if (pool) {
-    const active = pool;
-    pool = null;
-    await active.end().catch(() => undefined);
-  }
+  await closeSharedPgPool();
 }
 
 export async function ensureCloudSchema(): Promise<void> {
-  if (!isCloudSyncEnabled()) return;
+  if (isPostgresAuthoritative() || !isCloudSyncEnabled()) return;
   if (!schemaReadyPromise) {
     schemaReadyPromise = (async () => {
-      const client = await connectWithFallback();
+      const client = await connectPgWithFallback();
       try {
         await client.query(`
           CREATE TABLE IF NOT EXISTS workspaces (
@@ -611,6 +455,10 @@ export async function ensureCloudSchema(): Promise<void> {
           ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS instagram_url TEXT NOT NULL DEFAULT '';
           ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS allow_client_view_profile INTEGER NOT NULL DEFAULT 0;
           ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS account_role TEXT NOT NULL DEFAULT 'freelancer';
+          ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS hourly_rate INTEGER;
+          ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS categories_json TEXT NOT NULL DEFAULT '[]';
+          ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS languages_json TEXT NOT NULL DEFAULT '[]';
+          ALTER TABLE marketplace_profiles ADD COLUMN IF NOT EXISTS published_at TEXT;
 
           CREATE TABLE IF NOT EXISTS marketplace_listings (
             id TEXT PRIMARY KEY,
@@ -776,7 +624,7 @@ export async function ensureCloudSchema(): Promise<void> {
 }
 
 async function upsertPgRows(
-  client: pg.PoolClient,
+  client: PgQueryExecutor,
   table: string,
   columns: string[],
   rows: Array<Record<string, unknown>>,
@@ -803,12 +651,12 @@ async function upsertPgRows(
   }
 }
 
-export function upsertSqliteRows(
+export async function upsertSqliteRows(
   table: string,
   columns: string[],
   rows: Array<Record<string, unknown>>,
   conflictKey = "id"
-): void {
+): Promise<void> {
   if (rows.length === 0) return;
   const db = getDb();
   const placeholders = columns.map(() => "?").join(", ");
@@ -823,7 +671,7 @@ export function upsertSqliteRows(
     `INSERT INTO ${table} (${columns.join(", ")}) VALUES (${placeholders}) ${conflictClause}`
   );
   for (const row of rows) {
-    stmt.run(
+    await stmt.run(
       ...columns.map((c) => {
         const v = row[c];
         return v === undefined ? null : (v as string | number | null);
@@ -1172,20 +1020,20 @@ export async function syncProjectToCloud(projectId: string): Promise<void> {
     try {
       await ensureCloudSchema();
       const db = getDb();
-      const project = db
+      const project = await db
         .prepare("SELECT * FROM projects WHERE id = ?")
-        .get(projectId) as Record<string, unknown> | undefined;
+        .get<Record<string, unknown>>(projectId);
       if (!project || !project.owner_id) return;
 
-      const client = await getPool().connect();
+      const client = await connectPgWithFallback();
       try {
         await client.query("BEGIN");
 
         for (const spec of TABLE_SPECS) {
           const whereCol = spec.table === "projects" ? "id" : "project_id";
-          const rows = db
+          const rows = await db
             .prepare(`SELECT * FROM ${spec.table} WHERE ${whereCol} = ?`)
-            .all(projectId) as Array<Record<string, unknown>>;
+            .all<Record<string, unknown>>(projectId);
 
           if (spec.table !== "projects") {
             const ids = rows.map((r) => String(r.id));
@@ -1213,10 +1061,11 @@ export async function syncProjectToCloud(projectId: string): Promise<void> {
         client.release();
       }
     } catch (err) {
-      console.warn(
-        "[BriefReady:CloudSync] syncProjectToCloud failed:",
-        err instanceof Error ? err.message : err
-      );
+      logStructured("warn", "CloudSync", {
+        event: "sync_project_failed",
+        projectId,
+        error: err instanceof Error ? err.message : String(err),
+      });
     } finally {
       inflightProjectSyncs.delete(projectId);
     }
@@ -1235,36 +1084,75 @@ export async function deleteProjectFromCloud(projectId: string): Promise<void> {
   if (!isCloudSyncEnabled()) return;
   try {
     await ensureCloudSchema();
-    await getPool().query("DELETE FROM projects WHERE id = $1", [projectId]);
+    await queryPg("DELETE FROM projects WHERE id = $1", [projectId]);
   } catch (err) {
-    console.warn(
-      "[BriefReady:CloudSync] deleteProjectFromCloud failed:",
-      err instanceof Error ? err.message : err
-    );
+    logStructured("warn", "CloudSync", {
+      event: "delete_project_failed",
+      projectId,
+      error: err instanceof Error ? err.message : String(err),
+    });
   }
 }
 
 export async function deleteUserFromCloud(userId: string): Promise<void> {
   hydratedUsers.delete(userId);
+  if (isPostgresAuthoritative()) {
+    const client = await connectPgWithFallback();
+    try {
+      await client.query("BEGIN");
+      await client.query("DELETE FROM workspace_project_access WHERE user_id::text = $1 OR granted_by::text = $1", [userId]);
+      await client.query("DELETE FROM workspace_activity WHERE actor_id::text = $1", [userId]);
+      await client.query("DELETE FROM workspace_invitations WHERE invited_by::text = $1", [userId]);
+      await client.query("DELETE FROM workspace_members WHERE user_id::text = $1", [userId]);
+      await client.query("DELETE FROM workspaces WHERE owner_id::text = $1", [userId]);
+      await client.query("DELETE FROM projects WHERE owner_id::text = $1", [userId]);
+      await client.query("DELETE FROM notifications WHERE user_id::text = $1", [userId]);
+      await client.query("DELETE FROM message_reactions WHERE user_id::text = $1", [userId]);
+      await client.query(
+        "DELETE FROM conversation_participants WHERE user_id::text = $1",
+        [userId]
+      );
+      await client.query(
+        "DELETE FROM conversations WHERE client_id::text = $1 OR freelancer_id::text = $1",
+        [userId]
+      );
+      await client.query("DELETE FROM client_project_activity WHERE actor_id::text = $1", [userId]);
+      await client.query("DELETE FROM client_projects WHERE client_id::text = $1", [userId]);
+      await client.query("UPDATE client_projects SET freelancer_id = NULL WHERE freelancer_id::text = $1", [userId]);
+      await client.query("DELETE FROM opportunity_invitations WHERE client_id::text = $1 OR freelancer_id::text = $1", [userId]);
+      await client.query("DELETE FROM client_shortlisted_freelancers WHERE client_id::text = $1 OR freelancer_id::text = $1", [userId]);
+      await client.query("DELETE FROM client_profiles WHERE user_id::text = $1", [userId]);
+      await client.query("DELETE FROM marketplace_messages WHERE sender_id::text = $1", [userId]);
+      await client.query("DELETE FROM marketplace_applications WHERE applicant_id::text = $1", [userId]);
+      await client.query("DELETE FROM marketplace_listings WHERE owner_id::text = $1", [userId]);
+      await client.query("DELETE FROM marketplace_profiles WHERE user_id::text = $1", [userId]);
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+    return;
+  }
   if (!isCloudSyncEnabled()) return;
   await ensureCloudSchema();
-  const p = getPool();
-  await p.query("DELETE FROM workspace_project_access WHERE user_id::text = $1 OR granted_by::text = $1", [userId]);
-  await p.query("DELETE FROM workspace_activity WHERE actor_id::text = $1", [userId]);
-  await p.query("DELETE FROM workspace_invitations WHERE invited_by::text = $1", [userId]);
-  await p.query("DELETE FROM workspace_members WHERE user_id::text = $1", [userId]);
-  await p.query("DELETE FROM workspaces WHERE owner_id::text = $1", [userId]);
-  await p.query("DELETE FROM projects WHERE owner_id::text = $1", [userId]);
-  await p.query("DELETE FROM client_project_activity WHERE actor_id::text = $1", [userId]);
-  await p.query("DELETE FROM client_projects WHERE client_id::text = $1", [userId]);
-  await p.query("UPDATE client_projects SET freelancer_id = NULL WHERE freelancer_id::text = $1", [userId]);
-  await p.query("DELETE FROM opportunity_invitations WHERE client_id::text = $1 OR freelancer_id::text = $1", [userId]);
-  await p.query("DELETE FROM client_shortlisted_freelancers WHERE client_id::text = $1 OR freelancer_id::text = $1", [userId]);
-  await p.query("DELETE FROM client_profiles WHERE user_id::text = $1", [userId]);
-  await p.query("DELETE FROM marketplace_messages WHERE sender_id::text = $1", [userId]);
-  await p.query("DELETE FROM marketplace_applications WHERE applicant_id::text = $1", [userId]);
-  await p.query("DELETE FROM marketplace_listings WHERE owner_id::text = $1", [userId]);
-  await p.query("DELETE FROM marketplace_profiles WHERE user_id::text = $1", [userId]);
+  await queryPg("DELETE FROM workspace_project_access WHERE user_id::text = $1 OR granted_by::text = $1", [userId]);
+  await queryPg("DELETE FROM workspace_activity WHERE actor_id::text = $1", [userId]);
+  await queryPg("DELETE FROM workspace_invitations WHERE invited_by::text = $1", [userId]);
+  await queryPg("DELETE FROM workspace_members WHERE user_id::text = $1", [userId]);
+  await queryPg("DELETE FROM workspaces WHERE owner_id::text = $1", [userId]);
+  await queryPg("DELETE FROM projects WHERE owner_id::text = $1", [userId]);
+  await queryPg("DELETE FROM client_project_activity WHERE actor_id::text = $1", [userId]);
+  await queryPg("DELETE FROM client_projects WHERE client_id::text = $1", [userId]);
+  await queryPg("UPDATE client_projects SET freelancer_id = NULL WHERE freelancer_id::text = $1", [userId]);
+  await queryPg("DELETE FROM opportunity_invitations WHERE client_id::text = $1 OR freelancer_id::text = $1", [userId]);
+  await queryPg("DELETE FROM client_shortlisted_freelancers WHERE client_id::text = $1 OR freelancer_id::text = $1", [userId]);
+  await queryPg("DELETE FROM client_profiles WHERE user_id::text = $1", [userId]);
+  await queryPg("DELETE FROM marketplace_messages WHERE sender_id::text = $1", [userId]);
+  await queryPg("DELETE FROM marketplace_applications WHERE applicant_id::text = $1", [userId]);
+  await queryPg("DELETE FROM marketplace_listings WHERE owner_id::text = $1", [userId]);
+  await queryPg("DELETE FROM marketplace_profiles WHERE user_id::text = $1", [userId]);
 }
 
 export async function deleteMarketplaceRowFromCloud(
@@ -1274,9 +1162,14 @@ export async function deleteMarketplaceRowFromCloud(
   if (!isCloudSyncEnabled()) return;
   try {
     await ensureCloudSchema();
-    await getPool().query(`DELETE FROM ${table} WHERE id = $1`, [id]);
+    await queryPg(`DELETE FROM ${table} WHERE id = $1`, [id]);
   } catch (err) {
-    console.warn("[BriefReady:CloudSync] Delete marketplace row failed:", err instanceof Error ? err.message : err);
+    logStructured("warn", "CloudSync", {
+      event: "delete_marketplace_row_failed",
+      table,
+      id,
+      error: err instanceof Error ? err.message : String(err),
+    });
   }
 }
 
@@ -1287,12 +1180,15 @@ export async function deleteShortlistFromCloud(
   if (!isCloudSyncEnabled()) return;
   try {
     await ensureCloudSchema();
-    await getPool().query(
+    await queryPg(
       "DELETE FROM client_shortlisted_freelancers WHERE client_id::text = $1 AND freelancer_id::text = $2",
       [clientId, freelancerId]
     );
   } catch (err) {
-    console.warn("[BriefReady:CloudSync] Delete shortlist failed:", err instanceof Error ? err.message : err);
+    logStructured("warn", "CloudSync", {
+      event: "delete_shortlist_failed",
+      error: err instanceof Error ? err.message : String(err),
+    });
   }
 }
 
@@ -1313,18 +1209,18 @@ export async function hydrateUserFromCloud(
     try {
       await ensureCloudSchema();
       const db = getDb();
-      const client = await getPool().connect();
+      const client = await connectPgWithFallback();
       try {
         // 1. Push any local-only projects for this user that don't exist in Postgres yet
-        const localProjects = db
+        const localProjects = await db
           .prepare("SELECT id FROM projects WHERE owner_id = ?")
-          .all(userId) as Array<{ id: string }>;
+          .all<{ id: string }>(userId);
         if (localProjects.length > 0) {
-          const pgProjRes = await client.query<{ id: string }>(
+          const pgProjRes = await client.query(
             "SELECT id FROM projects WHERE owner_id::text = $1",
             [userId]
           );
-          const pgSet = new Set(pgProjRes.rows.map((r) => r.id));
+          const pgSet = new Set(pgProjRes.rows.map((r) => String(r.id)));
           for (const lp of localProjects) {
             if (!pgSet.has(lp.id)) {
               await syncProjectToCloud(lp.id);
@@ -1333,7 +1229,7 @@ export async function hydrateUserFromCloud(
         }
 
         // 2. Pull all projects + child rows owned by OR shared with this user from Postgres
-        const projRes = await client.query<Record<string, unknown>>(
+        const projRes = await client.query(
           `SELECT DISTINCT p.*
            FROM projects p
            LEFT JOIN workspaces w
@@ -1360,12 +1256,11 @@ export async function hydrateUserFromCloud(
         }
 
         const projectIds = pgProjects.map((p) => String(p.id));
-        const p = getPool();
         const tableResults = await Promise.all(
           TABLE_SPECS.map((spec) =>
             spec.table === "projects"
               ? Promise.resolve({ rows: pgProjects })
-              : p.query<Record<string, unknown>>(
+              : queryPg(
                   `SELECT * FROM ${spec.table} WHERE project_id = ANY($1::text[])`,
                   [projectIds]
                 )
@@ -1377,31 +1272,26 @@ export async function hydrateUserFromCloud(
           tableData.set(spec.table, tableResults[idx].rows);
         });
 
-        // Upsert into local SQLite inside a transaction
-        db.exec("BEGIN");
-        try {
+        await withTransaction(async () => {
           for (const spec of TABLE_SPECS) {
-            upsertSqliteRows(
+            await upsertSqliteRows(
               spec.table,
               spec.columns,
               tableData.get(spec.table) ?? []
             );
           }
-          db.exec("COMMIT");
-        } catch (err) {
-          db.exec("ROLLBACK");
-          throw err;
-        }
+        });
 
         hydratedUsers.set(userId, Date.now());
       } finally {
         client.release();
       }
     } catch (err) {
-      console.warn(
-        "[BriefReady:CloudSync] hydrateUserFromCloud failed:",
-        err instanceof Error ? err.message : err
-      );
+      logStructured("warn", "CloudSync", {
+        event: "hydrate_user_failed",
+        userId,
+        error: err instanceof Error ? err.message : String(err),
+      });
     } finally {
       inflightHydrations.delete(userId);
     }
@@ -1415,11 +1305,11 @@ const MARKETPLACE_SPECS: Array<{ table: string; columns: string[]; conflictKey?:
   {
     table: "marketplace_profiles",
     conflictKey: "user_id",
-    columns: ["user_id", "display_name", "headline", "role", "experience", "availability", "location", "bio", "skills_json", "github_url", "linkedin_url", "instagram_url", "portfolio_links_json", "show_briefready_projects", "allow_client_view_profile", "account_role", "updated_at"],
+    columns: ["user_id", "display_name", "headline", "role", "experience", "availability", "location", "bio", "skills_json", "github_url", "linkedin_url", "instagram_url", "portfolio_links_json", "show_briefready_projects", "allow_client_view_profile", "account_role", "hourly_rate", "categories_json", "languages_json", "published_at", "updated_at"],
   },
   {
     table: "marketplace_listings",
-    columns: ["id", "owner_id", "title", "summary", "description", "skills_json", "project_type", "budget", "timeline", "location", "status", "lifecycle_status", "category", "budget_type", "budget_min", "budget_max", "currency", "deadline", "experience_level", "work_mode", "created_at", "updated_at"],
+    columns: ["id", "owner_id", "title", "summary", "description", "skills_json", "project_type", "budget", "timeline", "location", "status", "lifecycle_status", "category", "budget_type", "budget_min", "budget_max", "currency", "deadline", "experience_level", "work_mode", "revision", "idempotency_key", "scope", "deliverables_json", "screening_questions_json", "created_at", "updated_at"],
   },
   {
     table: "marketplace_attachments",
@@ -1466,10 +1356,10 @@ export async function syncMarketplaceToCloud(): Promise<void> {
     for (const spec of MARKETPLACE_SPECS) {
       rowsByTable.set(
         spec.table,
-        db.prepare(`SELECT * FROM ${spec.table}`).all() as Array<Record<string, unknown>>
+        await db.prepare(`SELECT * FROM ${spec.table}`).all<Record<string, unknown>>()
       );
     }
-    const client = await connectWithFallback();
+    const client = await connectPgWithFallback();
     try {
       await client.query("BEGIN");
       for (const spec of MARKETPLACE_SPECS) {
@@ -1483,7 +1373,10 @@ export async function syncMarketplaceToCloud(): Promise<void> {
       client.release();
     }
   } catch (err) {
-    console.warn("[BriefReady:CloudSync] Marketplace sync failed:", err instanceof Error ? err.message : err);
+    logStructured("warn", "CloudSync", {
+      event: "marketplace_sync_failed",
+      error: err instanceof Error ? err.message : String(err),
+    });
   }
 }
 
@@ -1496,33 +1389,27 @@ export async function hydrateMarketplaceFromCloud(force = false): Promise<void> 
   marketplaceHydration = (async () => {
     try {
       await ensureCloudSchema();
-      const client = await connectWithFallback();
+      const client = await connectPgWithFallback();
       const tableResults: Array<{ rows: Array<Record<string, unknown>> }> = [];
       try {
         for (const spec of MARKETPLACE_SPECS) {
           tableResults.push(
-            await client.query<Record<string, unknown>>(`SELECT * FROM ${spec.table}`)
+            await client.query(`SELECT * FROM ${spec.table}`)
           );
         }
       } finally {
         client.release();
       }
-      const db = getDb();
-      db.exec("BEGIN");
-      try {
+      await withTransaction(async () => {
         for (const [index, spec] of MARKETPLACE_SPECS.entries()) {
-          upsertSqliteRows(
+          await upsertSqliteRows(
             spec.table,
             spec.columns,
             tableResults[index].rows,
             spec.conflictKey ?? "id"
           );
         }
-        db.exec("COMMIT");
-      } catch (err) {
-        db.exec("ROLLBACK");
-        throw err;
-      }
+      });
       marketplaceHydratedAt = Date.now();
     } catch (err) {
       console.warn("[BriefReady:CloudSync] Marketplace hydration failed:", err instanceof Error ? err.message : err);
@@ -1626,18 +1513,18 @@ export async function syncWorkspaceToCloud(workspaceId: string): Promise<void> {
   try {
     await ensureCloudSchema();
     const db = getDb();
-    const ws = db
+    const ws = await db
       .prepare("SELECT * FROM workspaces WHERE id = ?")
-      .get(workspaceId) as Record<string, unknown> | undefined;
+      .get<Record<string, unknown>>(workspaceId);
     if (!ws) return;
 
-    const client = await connectWithFallback();
+    const client = await connectPgWithFallback();
     try {
       await client.query("BEGIN");
       for (const spec of WORKSPACE_SPECS) {
-        const rows = db
+        const rows = await db
           .prepare(`SELECT * FROM ${spec.table} WHERE ${spec.whereCol} = ?`)
-          .all(workspaceId) as Array<Record<string, unknown>>;
+          .all<Record<string, unknown>>(workspaceId);
 
         if (spec.table === "workspace_project_access") {
           const ids = rows.map((r) => String(r.id));
@@ -1663,10 +1550,11 @@ export async function syncWorkspaceToCloud(workspaceId: string): Promise<void> {
       client.release();
     }
   } catch (err) {
-    console.warn(
-      "[BriefReady:CloudSync] syncWorkspaceToCloud failed:",
-      err instanceof Error ? err.message : err
-    );
+    logStructured("warn", "CloudSync", {
+      event: "sync_workspace_failed",
+      workspaceId,
+      error: err instanceof Error ? err.message : String(err),
+    });
   }
 }
 
@@ -1674,9 +1562,9 @@ export async function hydrateWorkspacesForUser(userId: string): Promise<void> {
   if (!isCloudSyncEnabled()) return;
   try {
     await ensureCloudSchema();
-    const client = await connectWithFallback();
+    const client = await connectPgWithFallback();
     try {
-      const wsRes = await client.query<{ id: string }>(
+      const wsRes = await client.query(
         `SELECT DISTINCT w.id
          FROM workspaces w
          LEFT JOIN workspace_members wm ON wm.workspace_id = w.id
@@ -1684,38 +1572,33 @@ export async function hydrateWorkspacesForUser(userId: string): Promise<void> {
             OR (wm.user_id::text = $1 AND wm.status = 'active')`,
         [userId]
       );
-      const wsIds = wsRes.rows.map((r) => r.id);
+      const wsIds = wsRes.rows.map((r) => String(r.id));
       if (wsIds.length === 0) return;
 
       const results: Array<{ rows: Array<Record<string, unknown>> }> = [];
       for (const spec of WORKSPACE_SPECS) {
         results.push(
-          await client.query<Record<string, unknown>>(
+          await client.query(
             `SELECT * FROM ${spec.table} WHERE ${spec.whereCol} = ANY($1::text[])`,
             [wsIds]
           )
         );
       }
 
-      const db = getDb();
-      db.exec("BEGIN");
-      try {
+      await withTransaction(async () => {
         for (const [idx, spec] of WORKSPACE_SPECS.entries()) {
-          upsertSqliteRows(spec.table, spec.columns, results[idx].rows);
+          await upsertSqliteRows(spec.table, spec.columns, results[idx].rows);
         }
-        db.exec("COMMIT");
-      } catch (err) {
-        db.exec("ROLLBACK");
-        throw err;
-      }
+      });
     } finally {
       client.release();
     }
   } catch (err) {
-    console.warn(
-      "[BriefReady:CloudSync] hydrateWorkspacesForUser failed:",
-      err instanceof Error ? err.message : err
-    );
+    logStructured("warn", "CloudSync", {
+      event: "hydrate_workspaces_failed",
+      userId,
+      error: err instanceof Error ? err.message : String(err),
+    });
   }
 }
 
@@ -1725,35 +1608,29 @@ export async function hydrateInvitationByTokenHashFromCloud(
   if (!isCloudSyncEnabled()) return;
   try {
     await ensureCloudSchema();
-    const client = await connectWithFallback();
+    const client = await connectPgWithFallback();
     try {
-      const invRes = await client.query<Record<string, unknown>>(
+      const invRes = await client.query(
         "SELECT * FROM workspace_invitations WHERE token_hash = $1 LIMIT 1",
         [tokenHash]
       );
       const inv = invRes.rows[0];
       if (!inv) return;
-      const wsRes = await client.query<Record<string, unknown>>(
+      const wsRes = await client.query(
         "SELECT * FROM workspaces WHERE id = $1 LIMIT 1",
         [inv.workspace_id]
       );
-      const db = getDb();
-      db.exec("BEGIN");
-      try {
-        upsertSqliteRows("workspaces", WORKSPACE_SPECS[0].columns, wsRes.rows);
-        upsertSqliteRows("workspace_invitations", WORKSPACE_SPECS[2].columns, [inv]);
-        db.exec("COMMIT");
-      } catch (err) {
-        db.exec("ROLLBACK");
-        throw err;
-      }
+      await withTransaction(async () => {
+        await upsertSqliteRows("workspaces", WORKSPACE_SPECS[0].columns, wsRes.rows);
+        await upsertSqliteRows("workspace_invitations", WORKSPACE_SPECS[2].columns, [inv]);
+      });
     } finally {
       client.release();
     }
   } catch (err) {
-    console.warn(
-      "[BriefReady:CloudSync] hydrateInvitationByTokenHashFromCloud failed:",
-      err instanceof Error ? err.message : err
-    );
+    logStructured("warn", "CloudSync", {
+      event: "hydrate_invitation_failed",
+      error: err instanceof Error ? err.message : String(err),
+    });
   }
 }

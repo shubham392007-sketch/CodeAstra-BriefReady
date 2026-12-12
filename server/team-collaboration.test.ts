@@ -251,9 +251,9 @@ test(
 
     const token1 = extractInviteTokenFromHtml(firstMail.html);
     const db = getDb();
-    const invRow = db
+    const invRow = (await db
       .prepare("SELECT token_hash FROM workspace_invitations WHERE id = ?")
-      .get(rejectedInvId) as { token_hash: string };
+      .get(rejectedInvId)) as { token_hash: string };
     assert.notEqual(invRow.token_hash, token1);
     assert.equal(
       invRow.token_hash,
@@ -261,9 +261,9 @@ test(
     );
 
     // Ensure raw token is NOT stored in workspace_activity
-    const actRows = db
+    const actRows = (await db
       .prepare("SELECT metadata_json FROM workspace_activity WHERE workspace_id = ?")
-      .all(wsId) as Array<{ metadata_json: string }>;
+      .all(wsId)) as Array<{ metadata_json: string }>;
     for (const a of actRows) {
       assert.equal(a.metadata_json.includes(token1), false);
     }
@@ -467,7 +467,7 @@ test(
     assert.equal(expInvRes.status, 201);
     const expInvId = (expInvRes.json.invitation as { id: string }).id;
     const expToken = sentTokens[sentTokens.length - 1];
-    getDb()
+    await getDb()
       .prepare("UPDATE workspace_invitations SET expires_at = ? WHERE id = ?")
       .run("2020-01-01T00:00:00.000Z", expInvId);
 

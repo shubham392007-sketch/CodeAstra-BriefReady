@@ -15,7 +15,8 @@ const KNOWN_PLACEHOLDER_KEYS = new Set([
 export function isProductionRuntime(): boolean {
   return (
     process.env.NODE_ENV === "production" ||
-    process.env.RENDER === "true"
+    process.env.RENDER === "true" ||
+    process.env.BRIEFREADY_CLOUD_DEPLOYMENT === "true"
   );
 }
 

@@ -9,6 +9,7 @@ import {
   type NavItemConfig,
 } from "@/components/app/navigationConfig";
 import type { RealProject } from "@/data/appTypes";
+import { useNotifications } from "@/hooks/useNotifications";
 import { cn } from "@/lib/utils";
 
 interface AppSidebarItemProps {
@@ -17,6 +18,7 @@ interface AppSidebarItemProps {
   collapsed: boolean;
   isMobile: boolean;
   effectiveProjectId: string | null;
+  unreadBadge?: number;
   onNavigate?: () => void;
 }
 
@@ -26,6 +28,7 @@ export const AppSidebarItem: React.FC<AppSidebarItemProps> = ({
   collapsed,
   isMobile,
   effectiveProjectId,
+  unreadBadge = 0,
   onNavigate,
 }) => {
   const Icon = item.icon;
@@ -68,7 +71,12 @@ export const AppSidebarItem: React.FC<AppSidebarItemProps> = ({
     >
       <Icon size={16} className="shrink-0" aria-hidden="true" />
       {(!collapsed || isMobile) && (
-        <span className="truncate">{item.label}</span>
+        <span className="flex-1 truncate">{item.label}</span>
+      )}
+      {(!collapsed || isMobile) && unreadBadge > 0 && (
+        <span className="ml-auto inline-flex h-5 min-w-5 items-center justify-center rounded-full border border-ink bg-haldi px-1.5 text-[10px] font-extrabold text-ink">
+          {unreadBadge > 99 ? "99+" : unreadBadge}
+        </span>
       )}
     </Link>
   );
@@ -80,6 +88,7 @@ interface AppSidebarSectionProps {
   collapsed: boolean;
   isMobile: boolean;
   effectiveProjectId: string | null;
+  unreadMessagesCount?: number;
   onNavigate?: () => void;
 }
 
@@ -89,6 +98,7 @@ export const AppSidebarSection: React.FC<AppSidebarSectionProps> = ({
   collapsed,
   isMobile,
   effectiveProjectId,
+  unreadMessagesCount = 0,
   onNavigate,
 }) => (
   <div className="space-y-1">
@@ -105,6 +115,7 @@ export const AppSidebarSection: React.FC<AppSidebarSectionProps> = ({
         collapsed={collapsed}
         isMobile={isMobile}
         effectiveProjectId={effectiveProjectId}
+        unreadBadge={item.id === "messages" ? unreadMessagesCount : 0}
         onNavigate={onNavigate}
       />
     ))}
@@ -130,6 +141,11 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
   onToggleCollapse,
   onCloseMobile,
 }) => {
+  const { notifications } = useNotifications();
+  const unreadMessagesCount = notifications.filter(
+    (n) => !n.readAt && n.type === "new_message"
+  ).length;
+
   return (
     <div className="flex h-full flex-col overflow-hidden p-3.5">
       {/* Pinned Sidebar Header */}
@@ -185,6 +201,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
               collapsed={collapsed}
               isMobile={isMobile}
               effectiveProjectId={effectiveProjectId}
+              unreadMessagesCount={unreadMessagesCount}
               onNavigate={onCloseMobile}
             />
           ))}

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   ArrowLeft,
   Download,
@@ -16,6 +16,7 @@ import {
   addClientProjectActivity,
   downloadMarketplaceAttachment,
   getClientProjectDetail,
+  resolveConversationApi,
   updateClientProject,
   type ClientApplicationItem,
   type ClientOpportunity,
@@ -35,6 +36,7 @@ const PROJECT_STATUSES: Array<{ value: ClientProjectStatus; label: string }> = [
 
 export const ClientProjectDetailPage: React.FC = () => {
   const { id = "" } = useParams();
+  const navigate = useNavigate();
   const [project, setProject] = useState<ClientProject | null>(null);
   const [freelancerProfile, setFreelancerProfile] =
     useState<MarketplaceProfile | null>(null);
@@ -410,22 +412,34 @@ export const ClientProjectDetailPage: React.FC = () => {
                       )}
                     </div>
                   </div>
-                  {application && (
-                    <div className="flex flex-wrap gap-2">
-                      <Link
-                        to={`/client/conversations/${application.id}`}
-                        className="br-btn br-btn-haldi flex-1 justify-center px-3 py-2 text-xs"
-                      >
-                        <MessageCircle size={13} /> Open Chat
-                      </Link>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const res = await resolveConversationApi(
+                            application
+                              ? { contextType: "application", applicationId: application.id }
+                              : { contextType: "client_project", clientProjectId: project.id }
+                          );
+                          navigate(`/client/conversations/${encodeURIComponent(res.conversationId)}`);
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : "Could not open chat.");
+                        }
+                      }}
+                      className="br-btn br-btn-haldi flex-1 justify-center px-3 py-2 text-xs"
+                    >
+                      <MessageCircle size={13} /> Open Chat
+                    </button>
+                    {application && (
                       <Link
                         to={`/client/applications/${application.id}`}
                         className="br-btn bg-white px-3 py-2 text-xs"
                       >
                         Application
                       </Link>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
               ) : (
                 <p className="mt-2 font-ui text-xs text-ink/70">

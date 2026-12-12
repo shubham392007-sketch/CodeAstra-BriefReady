@@ -165,6 +165,9 @@ const MarketplaceProfilePage = lazy(() =>
 const MarketplaceChatPage = lazy(() =>
   import("@/pages/app/MarketplaceChatPage").then((m) => ({ default: m.MarketplaceChatPage }))
 );
+const MessagesPage = lazy(() =>
+  import("@/pages/app/MessagesPage").then((m) => ({ default: m.MessagesPage }))
+);
 
 // Client Workspace Screens
 const ClientDashboardPage = lazy(() =>
@@ -283,6 +286,8 @@ export const App: React.FC = () => {
             />
             <Route path="/app/team" element={<RequireAuth allowedRoles={["freelancer"]}><TeamMembersPage /></RequireAuth>} />
             <Route path="/app/profile" element={<RequireAuth allowedRoles={["freelancer"]}><MarketplaceProfilePage /></RequireAuth>} />
+            <Route path="/app/messages" element={<RequireAuth allowedRoles={["freelancer"]}><MessagesPage /></RequireAuth>} />
+            <Route path="/app/messages/:conversationId" element={<RequireAuth allowedRoles={["freelancer"]}><MessagesPage /></RequireAuth>} />
             <Route path="/app/marketplace" element={<RequireAuth allowedRoles={["freelancer"]}><MarketplacePage /></RequireAuth>} />
             <Route path="/app/marketplace/profile" element={<RequireAuth allowedRoles={["freelancer"]}><Navigate to="/app/profile" replace /></RequireAuth>} />
             <Route path="/app/marketplace/chat/:id" element={<RequireAuth allowedRoles={["freelancer"]}><MarketplaceChatPage /></RequireAuth>} />

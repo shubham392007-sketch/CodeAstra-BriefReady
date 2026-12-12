@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   BookmarkCheck,
   MessageCircle,
@@ -12,6 +12,7 @@ import { ClientStatusBadge } from "@/components/client/ClientStatusBadge";
 import {
   listClientShortlisted,
   removeShortlistedFreelancerApi,
+  resolveConversationApi,
   type MarketplaceProfile,
 } from "@/lib/api";
 
@@ -28,6 +29,7 @@ interface ShortlistedEntry {
 }
 
 export const ClientShortlistedPage: React.FC = () => {
+  const navigate = useNavigate();
   const [items, setItems] = useState<ShortlistedEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -182,12 +184,35 @@ export const ClientShortlistedPage: React.FC = () => {
                       <MessageCircle size={13} /> Message
                     </Link>
                   ) : (
-                    <Link
-                      to={`/client/freelancers/${item.freelancerId}?invite=1`}
-                      className="br-btn br-btn-haldi px-3 py-1.5 text-xs"
-                    >
-                      Invite
-                    </Link>
+                    <>
+                      <button
+                        type="button"
+                        disabled={busyId === item.freelancerId}
+                        onClick={async () => {
+                          setBusyId(item.freelancerId);
+                          try {
+                            const res = await resolveConversationApi({
+                              contextType: "direct_inquiry",
+                              freelancerId: item.freelancerId,
+                            });
+                            navigate(`/client/conversations/${encodeURIComponent(res.conversationId)}`);
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : "Could not open conversation.");
+                          } finally {
+                            setBusyId(null);
+                          }
+                        }}
+                        className="br-btn br-btn-haldi px-3 py-1.5 text-xs"
+                      >
+                        <MessageCircle size={13} /> Message
+                      </button>
+                      <Link
+                        to={`/client/freelancers/${item.freelancerId}?invite=1`}
+                        className="br-btn bg-white px-3 py-1.5 text-xs"
+                      >
+                        Invite
+                      </Link>
+                    </>
                   )}
                 </div>
 

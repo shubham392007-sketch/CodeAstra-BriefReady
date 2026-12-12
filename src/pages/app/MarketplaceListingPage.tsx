@@ -91,7 +91,12 @@ export const MarketplaceListingPage: React.FC = () => {
         <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_360px]">
           <div className="space-y-5">
             <section className="rounded-xl border-2 border-ink bg-cream-2 p-5 shadow-sticker sm:p-7">
-              <div className="flex flex-wrap items-center gap-2"><span className="rounded-full border-[1.5px] border-ink bg-mor px-3 py-1 font-mono text-[10px] font-bold uppercase">{listing.projectType}</span><StatusPill status={listing.status} /></div>
+              <div className="flex flex-wrap items-center gap-2"><span className="rounded-full border-[1.5px] border-ink bg-mor px-3 py-1 font-mono text-[10px] font-bold uppercase">{listing.category || listing.projectType}</span><StatusPill status={listing.status} />{listing.isDemo && <span className="rounded-full border-[1.5px] border-ink bg-haldi px-3 py-1 font-mono text-[10px] font-bold uppercase">Demo Opportunity</span>}</div>
+              {listing.isDemo && (
+                <div className="mt-3 rounded-lg border-[1.5px] border-ink bg-haldi/30 px-3.5 py-2.5 font-ui text-xs text-ink">
+                  This is an illustrative marketplace example. It is not a live opportunity or a registered freelancer.
+                </div>
+              )}
               <h2 className="mt-4 max-w-3xl font-display text-3xl uppercase leading-tight sm:text-4xl">{listing.title}</h2>
               <p className="mt-3 max-w-3xl font-ui text-base leading-relaxed text-ink/75">{listing.summary}</p>
               <div className="mt-5 flex flex-wrap gap-x-5 gap-y-2 border-y border-ink/15 py-3 font-mono text-[10px] font-bold uppercase tracking-wide text-ink/70">
@@ -114,6 +119,13 @@ export const MarketplaceListingPage: React.FC = () => {
                 {application.status === "changes_requested" ? <form onSubmit={async (event) => { event.preventDefault(); setSaving(true); try { const next = await updateMarketplaceApplication(application.id, { proposal, proposedChanges: changes }); setApplication(next); } catch (err) { setError(err instanceof Error ? err.message : "Could not update your proposal."); } finally { setSaving(false); } }} className="mt-4 space-y-3"><Field label="Updated proposal"><textarea required rows={4} value={proposal} onChange={(e) => setProposal(e.target.value)} /></Field><Field label="Proposed adjustments"><textarea rows={3} value={changes} onChange={(e) => setChanges(e.target.value)} /></Field><button disabled={saving} className="br-btn br-btn-haldi px-4 py-2.5">{saving ? "Sending…" : "Resubmit proposal"}</button></form> : <><p className="mt-4 whitespace-pre-wrap rounded-lg border border-ink/20 bg-white p-4 font-ui text-sm leading-relaxed">{application.proposal}</p>{application.proposedChanges && <p className="mt-3 whitespace-pre-wrap rounded-lg border border-ink/20 bg-white p-4 font-ui text-sm"><strong>Suggested adjustments: </strong>{application.proposedChanges}</p>}</>}
                 <Link to={`/app/marketplace/chat/${application.id}`} className="br-btn br-btn-haldi mt-4 px-4 py-2.5"><MessageCircle size={15} />Open private chat</Link>
               </section>
+            ) : listing.isDemo ? (
+              <div className="rounded-xl border-2 border-ink bg-cream-2 p-5 shadow-sticker font-ui text-sm text-ink">
+                <p className="font-bold">Read-only Demo Opportunity</p>
+                <p className="mt-1 text-xs text-ink/75">
+                  This is a demo opportunity. You can explore its details, but applications are available only for live opportunities.
+                </p>
+              </div>
             ) : listing.status === "open" ? (
               <form onSubmit={handleApply} className="rounded-xl border-2 border-ink bg-cream-2 p-5 shadow-sticker sm:p-6">
                 <p className="font-mono text-[10px] font-bold uppercase tracking-widest text-ink/55">Your next step</p><h2 className="mt-1 font-display text-2xl uppercase">Pitch your approach</h2><p className="mt-1 font-ui text-xs text-ink/65">Submitting your proposal opens a private chat with the client.</p>

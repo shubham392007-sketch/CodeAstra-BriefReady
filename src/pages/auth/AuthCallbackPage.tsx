@@ -8,6 +8,7 @@ import {
 } from "@/components/auth/AuthStatusStates";
 import { completeOAuthRoleApi } from "@/lib/api";
 import { exchangePkceCodeForSession } from "@/lib/supabaseAuth";
+import { perfMark, perfMeasure } from "@/lib/perfInstrumentation";
 import {
   INTENDED_SIGNUP_ROLE_STORAGE_KEY,
   POST_AUTH_NEXT_STORAGE_KEY,
@@ -60,6 +61,7 @@ export const AuthCallbackPage: React.FC = () => {
   useEffect(() => {
     if (startedRef.current) return;
     startedRef.current = true;
+    perfMark("auth:oauth_callback");
 
     const parsed = parseAuthCallbackUrl(location.search, location.hash);
     if (parsed.type === "recovery") {
@@ -103,6 +105,8 @@ export const AuthCallbackPage: React.FC = () => {
     void (async () => {
       try {
         await exchangePkceCodeForSession(parsed.code!);
+        perfMark("auth:pkce_exchange");
+        perfMeasure("pkce_exchange", "auth:oauth_callback", "auth:pkce_exchange");
         cleanUrlParams();
       } catch (err) {
         const msg = err instanceof Error ? err.message.toLowerCase() : "";

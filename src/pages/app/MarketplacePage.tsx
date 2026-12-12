@@ -15,7 +15,7 @@ import type { MarketplaceApplication, MarketplaceListing } from "@/lib/api";
 import {
   createMarketplaceListing,
   getMyMarketplaceActivity,
-  listMarketplaceListings,
+  listMarketplaceListingsWithMeta,
 } from "@/lib/api";
 
 type Tab = "discover" | "posts" | "applications";
@@ -31,6 +31,9 @@ export const MarketplacePage: React.FC = () => {
   const [query, setQuery] = useState("");
   const [type, setType] = useState("");
   const [listings, setListings] = useState<MarketplaceListing[]>([]);
+  const [liveCount, setLiveCount] = useState(0);
+  const [demoCount, setDemoCount] = useState(0);
+  const [includeExamples, setIncludeExamples] = useState(false);
   const [myListings, setMyListings] = useState<MarketplaceListing[]>([]);
   const [myApplications, setMyApplications] = useState<Array<MarketplaceApplication & { listing: MarketplaceListing }>>([]);
   const [loading, setLoading] = useState(true);
@@ -44,23 +47,28 @@ export const MarketplacePage: React.FC = () => {
     setError("");
     if (!isAuthenticated) {
       setListings([]);
+      setLiveCount(0);
+      setDemoCount(0);
       setLoading(false);
       return;
     }
     try {
       const [found, mine] = await Promise.all([
-        listMarketplaceListings(query, type),
+        listMarketplaceListingsWithMeta(query, type, includeExamples),
         getMyMarketplaceActivity(),
       ]);
-      setListings(found);
+      setListings(found.listings);
+      setLiveCount(found.liveCount);
+      setDemoCount(found.demoCount);
       setMyListings(mine.listings);
       setMyApplications(mine.applications);
     } catch (err) {
+      setListings([]);
       setError(err instanceof Error ? err.message : "Could not load Marketplace.");
     } finally {
       setLoading(false);
     }
-  }, [authLoading, isAuthenticated, query, type]);
+  }, [authLoading, includeExamples, isAuthenticated, query, type]);
 
   useEffect(() => { void load(); }, [load, refreshKey]);
 
@@ -118,6 +126,22 @@ export const MarketplacePage: React.FC = () => {
 
           {error && <div role="alert" className="mb-4 rounded-lg border-2 border-ink bg-tint-conflicting p-4 font-ui text-sm font-semibold">{error}<button type="button" onClick={() => setRefreshKey((v) => v + 1)} className="ml-3 underline">Try again</button></div>}
 
+          {tab === "discover" && !loading && !error && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border-[1.5px] border-ink/25 bg-cream px-4 py-2.5 text-xs">
+              <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] font-bold uppercase text-ink/75">
+                <span>Live opportunities: {liveCount}</span>
+                {demoCount > 0 && <span>· Example opportunities: {demoCount}</span>}
+              </div>
+              {liveCount === 0 && (
+                <div className="flex flex-wrap items-center gap-2 font-ui text-xs text-ink/75">
+                  <span>No live opportunities yet — showing sample briefs to explore.</span>
+                  <Link to="/app/profile" className="font-bold underline">Complete freelancer profile</Link>
+                  <Link to="/app/dashboard" className="font-bold underline">Dashboard</Link>
+                </div>
+              )}
+            </div>
+          )}
+
           {tab === "applications" ? (
             activeApplications.length ? <div className="grid gap-4 md:grid-cols-2">{activeApplications.map((item) => <ApplicationCard key={item.id} application={item} />)}</div> : <EmptyState title="No applications yet" message="When you apply to a project, your proposal and private conversation will show up here." />
           ) : loading ? (
@@ -127,7 +151,33 @@ export const MarketplacePage: React.FC = () => {
               {visibleListings.map((listing) => <ListingCard key={listing.id} listing={listing} own={tab === "posts"} />)}
             </div>
           ) : (
-            <EmptyState title={tab === "posts" ? "No projects posted yet" : "No matching projects"} message={tab === "posts" ? "Post a project brief and invite the community to pitch in." : "Try another search, or check back as new projects are posted."} action={tab === "posts" ? <button type="button" onClick={() => setCreateOpen(true)} className="br-btn br-btn-haldi mt-4 px-4 py-2.5">Post a project</button> : undefined} />
+            <EmptyState
+              title={
+                tab === "posts"
+                  ? "No projects posted yet"
+                  : liveCount === 0 && !query && !type
+                    ? "No live opportunities yet."
+                    : "No matching projects"
+              }
+              message={
+                tab === "posts"
+                  ? "Post a project brief and invite the community to pitch in."
+                  : liveCount === 0 && !query && !type
+                    ? "Explore sample opportunities to see how BriefReady's marketplace works. New client opportunities will appear here as they are published."
+                    : "Try another search or filter, or check back as new projects are posted."
+              }
+              action={
+                tab === "posts" ? (
+                  <button type="button" onClick={() => setCreateOpen(true)} className="br-btn br-btn-haldi mt-4 px-4 py-2.5">Post a project</button>
+                ) : (
+                  <div className="mt-4 flex flex-wrap justify-center gap-2">
+                    <button type="button" onClick={() => setIncludeExamples(true)} className="br-btn br-btn-haldi px-4 py-2 text-xs">Explore sample opportunities</button>
+                    <Link to="/app/profile" className="br-btn bg-white px-4 py-2 text-xs">Complete freelancer profile</Link>
+                    <Link to="/app/dashboard" className="br-btn bg-white px-4 py-2 text-xs">Return to dashboard</Link>
+                  </div>
+                )
+              }
+            />
           )}
         </>
       )}
@@ -138,8 +188,15 @@ export const MarketplacePage: React.FC = () => {
 
 const ListingCard: React.FC<{ listing: MarketplaceListing; own?: boolean }> = ({ listing, own }) => (
   <Link to={`/app/marketplace/${listing.id}`} className="group flex min-h-[270px] flex-col rounded-xl border-2 border-ink bg-cream-2 p-5 shadow-sticker transition-all hover:-translate-y-0.5 hover:shadow-card">
-    <div className="flex items-start justify-between gap-3">
-      <span className="rounded-full border-[1.5px] border-ink bg-mor px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-wide">{listing.projectType}</span>
+    <div className="flex items-start justify-between gap-2">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="rounded-full border-[1.5px] border-ink bg-mor px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-wide">{listing.category || listing.projectType}</span>
+        {listing.isDemo && (
+          <span className="rounded-full border-[1.5px] border-ink bg-haldi px-2.5 py-1 font-mono text-[9px] font-bold uppercase tracking-wide">
+            Demo Opportunity
+          </span>
+        )}
+      </div>
       <span className={`rounded-full border-[1.5px] border-ink px-2 py-1 font-mono text-[9px] font-bold uppercase ${listing.status === "open" ? "bg-tint-confirmed" : "bg-taupe"}`}>{listing.status}</span>
     </div>
     <h2 className="mt-4 font-display text-2xl uppercase leading-tight group-hover:underline decoration-2 underline-offset-4">{listing.title}</h2>

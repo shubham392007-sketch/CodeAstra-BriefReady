@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   Bookmark,
   BookmarkCheck,
@@ -17,6 +17,7 @@ import { ClientShell } from "@/components/client/ClientShell";
 import {
   listClientFreelancers,
   removeShortlistedFreelancerApi,
+  resolveConversationApi,
   shortlistFreelancerApi,
   type DiscoverableFreelancer,
 } from "@/lib/api";
@@ -32,6 +33,7 @@ function isSafeHttpUrl(raw: string): boolean {
 }
 
 export const ClientFreelancerMarketplacePage: React.FC = () => {
+  const navigate = useNavigate();
   const [q, setQ] = useState("");
   const [skill, setSkill] = useState("");
   const [specialization, setSpecialization] = useState("");
@@ -44,6 +46,9 @@ export const ClientFreelancerMarketplacePage: React.FC = () => {
 
   const [freelancers, setFreelancers] = useState<DiscoverableFreelancer[]>([]);
   const [total, setTotal] = useState(0);
+  const [liveCount, setLiveCount] = useState(0);
+  const [demoCount, setDemoCount] = useState(0);
+  const [includeExamples, setIncludeExamples] = useState(false);
   const [totalPages, setTotalPages] = useState(1);
   const [filterOptions, setFilterOptions] = useState<{
     specializations: string[];
@@ -72,15 +77,19 @@ export const ClientFreelancerMarketplacePage: React.FC = () => {
         availability,
         location,
         hasSharedProjects,
+        includeExamples,
         sort,
         page,
         limit: 12,
       });
       setFreelancers(res.freelancers);
       setTotal(res.total);
+      setLiveCount(res.liveCount ?? 0);
+      setDemoCount(res.demoCount ?? 0);
       setTotalPages(res.totalPages);
       setFilterOptions(res.filterOptions);
     } catch (err) {
+      setFreelancers([]);
       setError(
         err instanceof Error
           ? err.message
@@ -93,6 +102,7 @@ export const ClientFreelancerMarketplacePage: React.FC = () => {
     availability,
     experience,
     hasSharedProjects,
+    includeExamples,
     location,
     page,
     q,
@@ -309,9 +319,28 @@ export const ClientFreelancerMarketplacePage: React.FC = () => {
       {error && (
         <div
           role="alert"
-          className="mb-4 rounded-lg border-2 border-ink bg-[#FFD9C2] p-3 font-ui text-xs font-bold"
+          className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border-2 border-ink bg-[#FFD9C2] p-3 font-ui text-xs font-bold"
         >
-          {error}
+          <span>{error}</span>
+          <button type="button" onClick={() => void load()} className="underline">
+            Retry
+          </button>
+        </div>
+      )}
+
+      {!loading && !error && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border-[1.5px] border-ink/25 bg-cream px-4 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] font-bold uppercase text-ink/75">
+            <span>Available freelancers: {liveCount}</span>
+            {demoCount > 0 && <span>· Example freelancer profiles: {demoCount}</span>}
+          </div>
+          {liveCount === 0 && (
+            <div className="flex flex-wrap items-center gap-2 font-ui text-xs text-ink/75">
+              <span>No live freelancer profiles yet — showing sample profiles.</span>
+              <Link to="/client/opportunities/new" className="font-bold underline">Create an opportunity</Link>
+              <Link to="/client/opportunities" className="font-bold underline">Manage opportunities</Link>
+            </div>
+          )}
         </div>
       )}
 
@@ -328,12 +357,23 @@ export const ClientFreelancerMarketplacePage: React.FC = () => {
         <div className="rounded-xl border-2 border-dashed border-ink/45 bg-cream-2 p-10 text-center">
           <Users size={32} className="mx-auto text-ink/55" />
           <h2 className="mt-3 font-display text-2xl uppercase">
-            No matching public freelancer profiles
+            {liveCount === 0 && !q && !skill && !specialization && !experience && !availability && !location
+              ? "No live freelancer profiles yet."
+              : "No matching public freelancer profiles"}
           </h2>
           <p className="mx-auto mt-1 max-w-md font-ui text-xs text-ink/70">
-            Only freelancers who enable profile sharing appear here. Try broadening your filters or publish an opportunity to invite applications.
+            {liveCount === 0 && !q && !skill && !specialization && !experience && !availability && !location
+              ? "Explore example freelancer profiles while the BriefReady community grows, or publish an opportunity to attract applicants."
+              : "Try broadening your filters or publish an opportunity to invite applications."}
           </p>
-          <div className="mt-4 flex justify-center gap-2">
+          <div className="mt-4 flex flex-wrap justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIncludeExamples(true)}
+              className="br-btn br-btn-haldi px-4 py-2 text-xs"
+            >
+              Explore sample profiles
+            </button>
             <button
               type="button"
               onClick={resetFilters}
@@ -343,9 +383,15 @@ export const ClientFreelancerMarketplacePage: React.FC = () => {
             </button>
             <Link
               to="/client/opportunities/new"
-              className="br-btn br-btn-haldi px-4 py-2 text-xs"
+              className="br-btn bg-white px-4 py-2 text-xs"
             >
               Create Opportunity
+            </Link>
+            <Link
+              to="/client/opportunities"
+              className="br-btn bg-white px-4 py-2 text-xs"
+            >
+              Manage Opportunities
             </Link>
           </div>
         </div>
@@ -378,30 +424,37 @@ export const ClientFreelancerMarketplacePage: React.FC = () => {
                             {freelancer.role}
                           </p>
                         )}
+                        {freelancer.isDemo && (
+                          <span className="mt-1 inline-block rounded-full border border-ink bg-haldi px-2 py-0.5 font-mono text-[9px] font-bold uppercase text-ink">
+                            Demo Freelancer
+                          </span>
+                        )}
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      disabled={busyId === freelancer.userId}
-                      onClick={() => void toggleShortlist(freelancer)}
-                      aria-label={
-                        freelancer.isShortlisted
-                          ? `Remove ${freelancer.displayName} from shortlist`
-                          : `Shortlist ${freelancer.displayName}`
-                      }
-                      className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border-2 border-ink transition-colors ${
-                        freelancer.isShortlisted
-                          ? "bg-haldi text-ink"
-                          : "bg-white text-ink/70 hover:bg-haldi/40"
-                      }`}
-                    >
-                      {freelancer.isShortlisted ? (
-                        <BookmarkCheck size={16} />
-                      ) : (
-                        <Bookmark size={16} />
-                      )}
-                    </button>
+                    {!freelancer.isDemo && (
+                      <button
+                        type="button"
+                        disabled={busyId === freelancer.userId}
+                        onClick={() => void toggleShortlist(freelancer)}
+                        aria-label={
+                          freelancer.isShortlisted
+                            ? `Remove ${freelancer.displayName} from shortlist`
+                            : `Shortlist ${freelancer.displayName}`
+                        }
+                        className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border-2 border-ink transition-colors ${
+                          freelancer.isShortlisted
+                            ? "bg-haldi text-ink"
+                            : "bg-white text-ink/70 hover:bg-haldi/40"
+                        }`}
+                      >
+                        {freelancer.isShortlisted ? (
+                          <BookmarkCheck size={16} />
+                        ) : (
+                          <Bookmark size={16} />
+                        )}
+                      </button>
+                    )}
                   </div>
 
                   {freelancer.headline && (
@@ -492,9 +545,9 @@ export const ClientFreelancerMarketplacePage: React.FC = () => {
                       to={`/client/freelancers/${freelancer.userId}`}
                       className="br-btn br-btn-mor flex-1 justify-center px-3 py-2 text-xs"
                     >
-                      View Profile
+                      {freelancer.isDemo ? "View Example Profile" : "View Profile"}
                     </Link>
-                    {freelancer.existingApplicationId ? (
+                    {!freelancer.isDemo && (freelancer.existingApplicationId ? (
                       <Link
                         to={`/client/conversations/${freelancer.existingApplicationId}`}
                         className="br-btn br-btn-haldi px-3 py-2 text-xs"
@@ -502,13 +555,32 @@ export const ClientFreelancerMarketplacePage: React.FC = () => {
                         <MessageCircle size={13} /> Message
                       </Link>
                     ) : (
-                      <Link
-                        to={`/client/freelancers/${freelancer.userId}?invite=1`}
-                        className="br-btn br-btn-haldi px-3 py-2 text-xs"
-                      >
-                        Invite
-                      </Link>
-                    )}
+                      <>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const res = await resolveConversationApi({
+                                contextType: "direct_inquiry",
+                                freelancerId: freelancer.userId,
+                              });
+                              navigate(`/client/conversations/${encodeURIComponent(res.conversationId)}`);
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : "Could not open conversation.");
+                            }
+                          }}
+                          className="br-btn br-btn-haldi px-3 py-2 text-xs"
+                        >
+                          <MessageCircle size={13} /> Message
+                        </button>
+                        <Link
+                          to={`/client/freelancers/${freelancer.userId}?invite=1`}
+                          className="br-btn bg-white px-3 py-2 text-xs"
+                        >
+                          Invite
+                        </Link>
+                      </>
+                    ))}
                   </div>
                 </article>
               );

@@ -10,7 +10,7 @@ import {
   hydrateWorkspacesForUser,
   syncWorkspaceToCloud,
 } from "../cloudSync.js";
-import { getDb } from "../db.js";
+import { getDb, withTransaction } from "../db.js";
 import {
   clampProjectPermission,
   hashInvitationToken,
@@ -60,15 +60,15 @@ invitationsRouter.post("/inspect", async (req: Request, res: Response) => {
   const tokenHash = hashInvitationToken(rawToken);
   const db = getDb();
 
-  let inv = db
+  let inv = await db
     .prepare("SELECT * FROM workspace_invitations WHERE token_hash = ?")
-    .get(tokenHash) as WorkspaceInvitationRow | undefined;
+    .get<WorkspaceInvitationRow>(tokenHash);
 
   if (!inv) {
     await hydrateInvitationByTokenHashFromCloud(tokenHash).catch(() => undefined);
-    inv = db
+    inv = await db
       .prepare("SELECT * FROM workspace_invitations WHERE token_hash = ?")
-      .get(tokenHash) as WorkspaceInvitationRow | undefined;
+      .get<WorkspaceInvitationRow>(tokenHash);
   }
 
   if (!inv) {
@@ -82,15 +82,17 @@ invitationsRouter.post("/inspect", async (req: Request, res: Response) => {
 
   const now = new Date().toISOString();
   if (inv.status === "pending" && inv.expires_at <= now) {
-    db.prepare(
-      "UPDATE workspace_invitations SET status = 'expired', updated_at = ? WHERE id = ?"
-    ).run(now, inv.id);
+    await db
+      .prepare(
+        "UPDATE workspace_invitations SET status = 'expired', updated_at = ? WHERE id = ?"
+      )
+      .run(now, inv.id);
     inv.status = "expired";
   }
 
-  const ws = db
+  const ws = await db
     .prepare("SELECT id, name FROM workspaces WHERE id = ?")
-    .get(inv.workspace_id) as { id: string; name: string } | undefined;
+    .get<{ id: string; name: string }>(inv.workspace_id);
 
   const authedUser = await resolveUserFromRequestAsync(req).catch(() => null);
   const emailMatches = authedUser
@@ -135,15 +137,15 @@ invitationsRouter.post(
     const tokenHash = hashInvitationToken(rawToken);
     const db = getDb();
 
-    let inv = db
+    let inv = await db
       .prepare("SELECT * FROM workspace_invitations WHERE token_hash = ?")
-      .get(tokenHash) as WorkspaceInvitationRow | undefined;
+      .get<WorkspaceInvitationRow>(tokenHash);
 
     if (!inv) {
       await hydrateInvitationByTokenHashFromCloud(tokenHash).catch(() => undefined);
-      inv = db
+      inv = await db
         .prepare("SELECT * FROM workspace_invitations WHERE token_hash = ?")
-        .get(tokenHash) as WorkspaceInvitationRow | undefined;
+        .get<WorkspaceInvitationRow>(tokenHash);
     }
 
     if (!inv) {
@@ -168,9 +170,11 @@ invitationsRouter.post(
     const now = new Date().toISOString();
     if (inv.status === "expired" || inv.expires_at <= now) {
       if (inv.status === "pending") {
-        db.prepare(
-          "UPDATE workspace_invitations SET status = 'expired', updated_at = ? WHERE id = ?"
-        ).run(now, inv.id);
+        await db
+          .prepare(
+            "UPDATE workspace_invitations SET status = 'expired', updated_at = ? WHERE id = ?"
+          )
+          .run(now, inv.id);
         await syncWorkspaceToCloud(inv.workspace_id).catch(() => undefined);
       }
       res.status(410).json({ error: "This invitation has expired." });
@@ -188,9 +192,9 @@ invitationsRouter.post(
       return;
     }
 
-    const ws = db
+    const ws = await db
       .prepare("SELECT * FROM workspaces WHERE id = ?")
-      .get(inv.workspace_id) as WorkspaceRow | undefined;
+      .get<WorkspaceRow>(inv.workspace_id);
     if (!ws) {
       res.status(404).json({ error: "Target workspace no longer exists." });
       return;
@@ -203,11 +207,11 @@ invitationsRouter.post(
       return;
     }
 
-    const existingMember = db
+    const existingMember = await db
       .prepare(
         "SELECT * FROM workspace_members WHERE workspace_id = ? AND user_id = ?"
       )
-      .get(ws.id, req.user!.id) as WorkspaceMemberRow | undefined;
+      .get<WorkspaceMemberRow>(ws.id, req.user!.id);
 
     if (existingMember && existingMember.status === "active") {
       res.status(409).json({
@@ -224,12 +228,12 @@ invitationsRouter.post(
       rawAssignments = [];
     }
 
-    const validProjects = db
+    const validProjects = await db
       .prepare(
         `SELECT id FROM projects
          WHERE workspace_id = ? OR (workspace_id IS NULL AND owner_id = ?)`
       )
-      .all(ws.id, ws.owner_id) as Array<{ id: string }>;
+      .all<{ id: string }>(ws.id, ws.owner_id);
     const validProjectIds = new Set(validProjects.map((p) => p.id));
 
     const validAssignments = rawAssignments
@@ -239,82 +243,91 @@ invitationsRouter.post(
         permission: clampProjectPermission(inv!.role, a.permission),
       }));
 
-    db.exec("BEGIN");
-    try {
+    await withTransaction(async (tx) => {
       let memberId: string;
       if (existingMember) {
         memberId = existingMember.id;
-        db.prepare(
-          `UPDATE workspace_members
-           SET email = ?, display_name = ?, avatar_url = ?, role = ?,
-               status = 'active', project_scope = ?, invited_by = ?,
-               joined_at = ?, updated_at = ?
-           WHERE id = ?`
-        ).run(
-          userEmail,
-          req.user!.displayName,
-          req.user!.avatarUrl,
-          inv.role,
-          inv.project_scope,
-          inv.invited_by,
-          now,
-          now,
-          memberId
-        );
+        await tx
+          .prepare(
+            `UPDATE workspace_members
+             SET email = ?, display_name = ?, avatar_url = ?, role = ?,
+                 status = 'active', project_scope = ?, invited_by = ?,
+                 joined_at = ?, updated_at = ?
+             WHERE id = ?`
+          )
+          .run(
+            userEmail,
+            req.user!.displayName,
+            req.user!.avatarUrl,
+            inv!.role,
+            inv!.project_scope,
+            inv!.invited_by,
+            now,
+            now,
+            memberId
+          );
       } else {
         memberId = `mem_${crypto.randomUUID().slice(0, 12)}`;
-        db.prepare(
-          `INSERT INTO workspace_members (
-            id, workspace_id, user_id, email, display_name, avatar_url,
-            role, status, project_scope, invited_by, joined_at, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)`
-        ).run(
-          memberId,
-          ws.id,
-          req.user!.id,
-          userEmail,
-          req.user!.displayName,
-          req.user!.avatarUrl,
-          inv.role,
-          inv.project_scope,
-          inv.invited_by,
-          now,
-          now,
-          now
-        );
-      }
-
-      db.prepare(
-        "DELETE FROM workspace_project_access WHERE workspace_id = ? AND user_id = ?"
-      ).run(ws.id, req.user!.id);
-
-      if (inv.project_scope === "selected") {
-        for (const item of validAssignments) {
-          db.prepare(
-            `INSERT INTO workspace_project_access (
-              id, workspace_id, project_id, member_id, user_id, permission, granted_by, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          ).run(
-            `wpa_${crypto.randomUUID().slice(0, 12)}`,
-            ws.id,
-            item.project_id,
+        await tx
+          .prepare(
+            `INSERT INTO workspace_members (
+              id, workspace_id, user_id, email, display_name, avatar_url,
+              role, status, project_scope, invited_by, joined_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)`
+          )
+          .run(
             memberId,
+            ws.id,
             req.user!.id,
-            item.permission,
-            inv.invited_by,
+            userEmail,
+            req.user!.displayName,
+            req.user!.avatarUrl,
+            inv!.role,
+            inv!.project_scope,
+            inv!.invited_by,
+            now,
             now,
             now
           );
+      }
+
+      await tx
+        .prepare(
+          "DELETE FROM workspace_project_access WHERE workspace_id = ? AND user_id = ?"
+        )
+        .run(ws.id, req.user!.id);
+
+      if (inv!.project_scope === "selected") {
+        for (const item of validAssignments) {
+          await tx
+            .prepare(
+              `INSERT INTO workspace_project_access (
+                id, workspace_id, project_id, member_id, user_id, permission, granted_by, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            )
+            .run(
+              `wpa_${crypto.randomUUID().slice(0, 12)}`,
+              ws.id,
+              item.project_id,
+              memberId,
+              req.user!.id,
+              item.permission,
+              inv!.invited_by,
+              now,
+              now
+            );
         }
       }
 
-      db.prepare(
-        `UPDATE workspace_invitations
-         SET status = 'accepted', accepted_at = ?, accepted_by = ?, updated_at = ?
-         WHERE id = ?`
-      ).run(now, req.user!.id, now, inv.id);
+      await tx
+        .prepare(
+          `UPDATE workspace_invitations
+           SET status = 'accepted', accepted_at = ?, accepted_by = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(now, req.user!.id, now, inv!.id);
 
-      recordWorkspaceActivity({
+      await recordWorkspaceActivity({
         workspaceId: ws.id,
         actorId: req.user!.id,
         actorName: req.user!.displayName,
@@ -323,17 +336,12 @@ invitationsRouter.post(
         targetUserId: req.user!.id,
         targetEmail: userEmail,
         metadata: {
-          invitation_id: inv.id,
-          role: inv.role,
-          project_scope: inv.project_scope,
+          invitation_id: inv!.id,
+          role: inv!.role,
+          project_scope: inv!.project_scope,
         },
       });
-
-      db.exec("COMMIT");
-    } catch (err) {
-      db.exec("ROLLBACK");
-      throw err;
-    }
+    });
 
     await syncWorkspaceToCloud(ws.id).catch(() => undefined);
     await hydrateWorkspacesForUser(req.user!.id).catch(() => undefined);

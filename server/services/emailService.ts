@@ -406,3 +406,148 @@ export async function sendTeamInvitationEmail(
     };
   }
 }
+
+export interface ChatNotificationEmailParams {
+  notificationId: string;
+  conversationId: string;
+  recipientEmail: string;
+  recipientName: string;
+  senderName: string;
+  conversationTitle: string;
+  relativePath: string;
+}
+
+export async function sendChatNotificationEmail(
+  params: ChatNotificationEmailParams
+): Promise<EmailDeliveryResult> {
+  const cfg = validateEmailServiceConfig();
+  if (!cfg.ok && !testSendOverride) {
+    const code = cfg.missing.length > 0 ? "EMAIL_NOT_CONFIGURED" : "INVALID_CONFIG";
+    return {
+      ok: false,
+      messageId: null,
+      errorCode: code,
+      userMessage: "Transactional email is not configured on the server.",
+    };
+  }
+
+  const effectiveBaseUrl = cfg.appBaseUrl || "http://localhost:5173";
+  if (
+    process.env.NODE_ENV === "production" &&
+    /localhost|127\.0\.0\.1/i.test(effectiveBaseUrl)
+  ) {
+    return {
+      ok: false,
+      messageId: null,
+      errorCode: "INVALID_CONFIG",
+      userMessage: "APP_BASE_URL must not point to localhost in production.",
+    };
+  }
+
+  const cleanBase = effectiveBaseUrl.replace(/\/+$/, "");
+  const cleanPath = params.relativePath.startsWith("/")
+    ? params.relativePath
+    : `/${params.relativePath}`;
+  const targetUrl = `${cleanBase}${cleanPath}`;
+  const effectiveFrom = cfg.fromEmail || "BriefReady <noreply@example.com>";
+
+  const safeRecipient = escapeHtml(params.recipientName || "there");
+  const safeSender = escapeHtml(params.senderName || "A BriefReady member");
+  const safeTitle = escapeHtml(params.conversationTitle || "Project Conversation");
+  const safeUrl = escapeHtml(targetUrl);
+
+  const subject = `New message from ${params.senderName || "BriefReady"} — ${params.conversationTitle || "Project Conversation"}`;
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>New BriefReady Message</title>
+</head>
+<body style="margin:0;padding:24px 12px;background-color:#FAF5EE;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#141414;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;margin:0 auto;background:#FFFFFF;border:2px solid #141414;border-radius:12px;box-shadow:4px 4px 0 #141414;">
+    <tr>
+      <td style="padding:22px 26px;border-bottom:2px solid #141414;background:#F5C542;border-radius:10px 10px 0 0;">
+        <div style="font-family:monospace;font-size:11px;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:#141414;">BRIEFREADY MESSAGES</div>
+        <h1 style="margin:6px 0 0;font-size:22px;line-height:1.2;font-weight:800;color:#141414;text-transform:uppercase;">You have an unread message</h1>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:24px 26px;">
+        <p style="margin:0 0 14px;font-size:15px;line-height:1.6;color:#141414;">
+          Hi ${safeRecipient}, <strong>${safeSender}</strong> sent you a new message in <strong>${safeTitle}</strong>.
+        </p>
+        <p style="margin:0 0 20px;font-size:13px;line-height:1.5;color:#444;">
+          For your privacy, message contents are only visible inside your authenticated BriefReady workspace.
+        </p>
+        <div style="margin:22px 0;text-align:center;">
+          <a href="${safeUrl}" style="display:inline-block;padding:12px 24px;background:#F5C542;border:2px solid #141414;border-radius:8px;box-shadow:3px 3px 0 #141414;font-size:13px;font-weight:800;text-transform:uppercase;letter-spacing:0.04em;color:#141414;text-decoration:none;">
+            Open Conversation
+          </a>
+        </div>
+        <p style="margin:0;font-size:11px;color:#666;">
+          You can mute this conversation anytime in BriefReady to pause email alerts.
+        </p>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  const text = [
+    "BRIEFREADY MESSAGES",
+    "",
+    `Hi ${params.recipientName || "there"},`,
+    `${params.senderName || "A BriefReady member"} sent you a new message in "${params.conversationTitle || "Project Conversation"}".`,
+    "",
+    `Open conversation: ${targetUrl}`,
+  ].join("\n");
+
+  const sender: ResendSendFn =
+    testSendOverride ??
+    (async (payload) => {
+      const apiKey = (process.env.RESEND_API_KEY || "").trim();
+      const resend = new Resend(apiKey);
+      const result = await resend.emails.send(payload);
+      return result as {
+        data: { id?: string } | null;
+        error: { message?: string; name?: string; statusCode?: number } | null;
+      };
+    });
+
+  try {
+    const { data, error } = await sender({
+      from: effectiveFrom,
+      to: [params.recipientEmail],
+      subject,
+      html,
+      text,
+    });
+    if (error) {
+      const classified = classifyResendError(error);
+      return {
+        ok: false,
+        messageId: null,
+        errorCode: classified.errorCode,
+        userMessage: classified.userMessage,
+      };
+    }
+    const messageId = data?.id ?? null;
+    if (!messageId) {
+      return {
+        ok: false,
+        messageId: null,
+        errorCode: "PROVIDER_REJECTED",
+        userMessage: "Email provider did not confirm delivery.",
+      };
+    }
+    return { ok: true, messageId, errorCode: null, userMessage: null };
+  } catch {
+    return {
+      ok: false,
+      messageId: null,
+      errorCode: "NETWORK_ERROR",
+      userMessage: "Network error while contacting email provider.",
+    };
+  }
+}

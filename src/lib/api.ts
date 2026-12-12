@@ -46,6 +46,7 @@ export interface MarketplaceListing {
   description: string;
   skills: string[];
   projectType: string;
+  category?: string;
   budget: string;
   timeline: string;
   location: string | null;
@@ -55,6 +56,14 @@ export interface MarketplaceListing {
   applicationCount: number;
   attachments: Array<{ id: string; name: string; mimeType: string; size: number }>;
   hasApplied?: boolean;
+  isDemo?: boolean;
+  demoCatalogId?: string;
+  demoCategory?: string;
+  demoVersion?: string;
+  revision?: number;
+  scope?: string;
+  deliverables?: string[];
+  screeningQuestions?: string[];
 }
 
 export interface MarketplaceApplication {
@@ -86,6 +95,15 @@ export interface MarketplaceProfile {
   allowClientViewProfile: boolean;
   showBriefReadyProjects: boolean;
   briefReadyProjects: Array<{ id: string; name: string; category: string | null; description: string | null }>;
+  hourlyRate?: number | null;
+  categories?: string[];
+  languages?: string[];
+  publishedAt?: string | null;
+  isDemo?: boolean;
+  demoCatalogId?: string;
+  demoCategory?: string;
+  demoVersion?: string;
+  portfolioDescriptions?: Array<{ title: string; summary: string }>;
 }
 
 export interface MarketplaceMessage {
@@ -183,6 +201,7 @@ export async function createProject(payload: {
   processing_mode: ProcessingMode;
   sarvam_api_key?: string;
   ollama_base_url?: string;
+  ollama_api_key?: string;
 }): Promise<RealProject> {
   const data = await apiJson<{ project: RealProject }>("/api/projects", {
     method: "POST",
@@ -204,6 +223,7 @@ export async function updateProjectConfig(
     sarvam_api_key?: string;
     clear_api_key?: boolean;
     ollama_base_url?: string;
+    ollama_api_key?: string;
     model_identifier?: string;
   }
 ): Promise<ProjectProcessingConfig> {
@@ -383,6 +403,26 @@ export async function searchProjectEvidenceApi(
     {
       method: "POST",
       body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function reindexProjectRag(
+  projectId: string,
+  force = false
+): Promise<{
+  backend: "pgvector" | "chromadb" | "disabled";
+  indexed: number;
+  skipped: number;
+  failed: number;
+  sources_processed: number;
+  message?: string;
+}> {
+  return apiJson(
+    `/api/projects/${encodeURIComponent(projectId)}/rag/reindex`,
+    {
+      method: "POST",
+      body: JSON.stringify({ force }),
     }
   );
 }
@@ -895,13 +935,28 @@ export async function completeOAuthRoleApi(
   });
 }
 
-export async function listMarketplaceListings(query = "", type = ""): Promise<MarketplaceListing[]> {
+export async function listMarketplaceListingsWithMeta(
+  query = "",
+  type = "",
+  includeExamples = false
+): Promise<{
+  listings: MarketplaceListing[];
+  liveCount: number;
+  demoCount: number;
+  demoMode: string;
+  demoThreshold: number;
+}> {
   const params = new URLSearchParams();
   if (query.trim()) params.set("q", query.trim());
   if (type) params.set("type", type);
+  if (includeExamples) params.set("includeExamples", "true");
   const queryString = params.toString();
   const suffix = queryString ? `?${queryString}` : "";
-  const data = await apiJson<{ listings: MarketplaceListing[] }>(`/api/marketplace/listings${suffix}`);
+  return apiJson(`/api/marketplace/listings${suffix}`);
+}
+
+export async function listMarketplaceListings(query = "", type = ""): Promise<MarketplaceListing[]> {
+  const data = await listMarketplaceListingsWithMeta(query, type);
   return data.listings;
 }
 
@@ -927,6 +982,7 @@ export async function createMarketplaceListing(payload: {
   description: string;
   skills: string[];
   projectType: string;
+  category?: string;
   budget: string;
   timeline: string;
   location: string;
@@ -960,6 +1016,7 @@ export async function updateMarketplaceListing(id: string, payload: {
   description: string;
   skills: string[];
   projectType: string;
+  category?: string;
   budget: string;
   timeline: string;
   location: string;
@@ -1251,6 +1308,10 @@ export async function createClientOpportunity(payload: {
   workMode?: "remote" | "onsite" | "hybrid";
   location?: string;
   lifecycleStatus?: "draft" | "open";
+  idempotencyKey?: string;
+  scope?: string;
+  deliverables?: string[];
+  screeningQuestions?: string[];
   attachments?: File[];
 }): Promise<ClientOpportunity> {
   const form = new FormData();
@@ -1274,6 +1335,12 @@ export async function createClientOpportunity(payload: {
   if (payload.experienceLevel) form.set("experience_level", payload.experienceLevel);
   if (payload.workMode) form.set("work_mode", payload.workMode);
   if (payload.location !== undefined) form.set("location", payload.location);
+  if (payload.idempotencyKey) form.set("idempotency_key", payload.idempotencyKey);
+  if (payload.scope !== undefined) form.set("scope", payload.scope);
+  if (payload.deliverables) form.set("deliverables", JSON.stringify(payload.deliverables));
+  if (payload.screeningQuestions) {
+    form.set("screening_questions", JSON.stringify(payload.screeningQuestions));
+  }
   form.set("lifecycle_status", payload.lifecycleStatus ?? "open");
   (payload.attachments ?? []).forEach((file) => form.append("attachments", file));
   const data = await apiJson<{ opportunity: ClientOpportunity }>("/api/client/opportunities", {
@@ -1319,6 +1386,10 @@ export async function updateClientOpportunity(
     workMode: string;
     location: string | null;
     lifecycleStatus: OpportunityLifecycleStatus;
+    expectedRevision: number;
+    scope: string;
+    deliverables: string[];
+    screeningQuestions: string[];
   }>
 ): Promise<ClientOpportunity> {
   const data = await apiJson<{ opportunity: ClientOpportunity }>(
@@ -1364,17 +1435,24 @@ export async function deleteClientOpportunity(id: string): Promise<void> {
 export async function listClientFreelancers(params?: {
   q?: string;
   skill?: string;
+  category?: string;
   specialization?: string;
   experience?: string;
   availability?: string;
   location?: string;
+  hourlyRateMax?: number | null;
   hasSharedProjects?: boolean;
+  includeExamples?: boolean;
   sort?: string;
   page?: number;
   limit?: number;
 }): Promise<{
   freelancers: DiscoverableFreelancer[];
   total: number;
+  liveCount?: number;
+  demoCount?: number;
+  demoMode?: string;
+  demoThreshold?: number;
   page: number;
   limit: number;
   totalPages: number;
@@ -1388,11 +1466,16 @@ export async function listClientFreelancers(params?: {
   const qs = new URLSearchParams();
   if (params?.q?.trim()) qs.set("q", params.q.trim());
   if (params?.skill?.trim()) qs.set("skill", params.skill.trim());
+  if (params?.category?.trim()) qs.set("category", params.category.trim());
   if (params?.specialization?.trim()) qs.set("specialization", params.specialization.trim());
   if (params?.experience?.trim()) qs.set("experience", params.experience.trim());
   if (params?.availability?.trim()) qs.set("availability", params.availability.trim());
   if (params?.location?.trim()) qs.set("location", params.location.trim());
+  if (params?.hourlyRateMax && params.hourlyRateMax > 0) {
+    qs.set("hourlyRateMax", String(params.hourlyRateMax));
+  }
   if (params?.hasSharedProjects) qs.set("hasSharedProjects", "true");
+  if (params?.includeExamples) qs.set("includeExamples", "true");
   if (params?.sort) qs.set("sort", params.sort);
   if (params?.page) qs.set("page", String(params.page));
   if (params?.limit) qs.set("limit", String(params.limit));
@@ -1668,12 +1751,436 @@ export async function saveClientProfileApi(
 }
 
 export async function listAssignedClientProjects(): Promise<
-  Array<ClientProject & { clientName: string }>
+  Array<ClientProject & { clientName: string; linkedWorkspaceProjectId?: string | null }>
 > {
   const data = await apiJson<{
-    projects: Array<ClientProject & { clientName: string }>;
+    projects: Array<ClientProject & { clientName: string; linkedWorkspaceProjectId?: string | null }>;
   }>("/api/marketplace/assigned-projects");
   return data.projects;
+}
+
+export async function linkAssignedClientProjectApi(
+  clientProjectId: string,
+  workspaceProjectId: string | null
+): Promise<{ clientProjectId: string; linkedWorkspaceProjectId: string | null }> {
+  return apiJson(
+    `/api/marketplace/assigned-projects/${encodeURIComponent(clientProjectId)}/link-project`,
+    {
+      method: "POST",
+      body: JSON.stringify({ workspaceProjectId }),
+    }
+  );
+}
+
+// ============================================================================
+// UNIFIED REAL-TIME MESSAGING, NOTIFICATIONS & INTELLIGENCE BRIDGE API
+// ============================================================================
+
+export type ConversationContextType =
+  | "application"
+  | "direct_inquiry"
+  | "invitation"
+  | "client_project";
+
+export type ChatMessageType =
+  | "text"
+  | "system"
+  | "attachment"
+  | "voice"
+  | "clarification_request"
+  | "clarification_reply"
+  | "brief_share";
+
+export interface ChatAttachment {
+  id: string;
+  messageId: string;
+  conversationId: string;
+  originalName: string;
+  mimeType: string;
+  fileSize: number;
+  attachmentKind: "image" | "document" | "voice" | "archive";
+  durationMs: number | null;
+  createdAt: string;
+}
+
+export interface ChatReaction {
+  emoji: string;
+  count: number;
+  reactedByMe: boolean;
+  userIds: string[];
+}
+
+export interface ChatReplyPreview {
+  id: string;
+  seq: number;
+  senderId: string;
+  senderName: string;
+  messageType: ChatMessageType;
+  body: string;
+  isDeleted: boolean;
+}
+
+export interface ChatMessage {
+  id: string;
+  conversationId: string;
+  senderId: string;
+  senderName: string;
+  clientMessageId: string | null;
+  seq: number;
+  conversationRevision: number;
+  messageType: ChatMessageType;
+  body: string;
+  isDeleted: boolean;
+  isPinned: boolean;
+  pinnedAt: string | null;
+  editedAt: string | null;
+  deletedAt: string | null;
+  replyToMessageId: string | null;
+  replyTo: ChatReplyPreview | null;
+  metadata: Record<string, unknown>;
+  attachments: ChatAttachment[];
+  reactions: ChatReaction[];
+  createdAt: string;
+  updatedAt: string;
+  localStatus?: "sending" | "failed";
+}
+
+export interface ConversationSummary {
+  id: string;
+  contextType: ConversationContextType;
+  listingId: string | null;
+  applicationId: string | null;
+  invitationId: string | null;
+  clientProjectId: string | null;
+  linkedWorkspaceProjectId: string | null;
+  title: string;
+  otherParticipant: {
+    userId: string;
+    displayName: string;
+    avatarUrl: string | null;
+    role: "client" | "freelancer";
+  };
+  lastMessageId: string | null;
+  lastMessagePreview: string | null;
+  lastMessageAt: string | null;
+  lastSenderId: string | null;
+  unreadCount: number;
+  isMuted: boolean;
+  mutedUntil: string | null;
+  archivedAt: string | null;
+  emailNotificationsEnabled: boolean;
+  lastDeliveredSeq: number;
+  lastReadSeq: number;
+  otherLastDeliveredSeq: number;
+  otherLastReadSeq: number;
+  revision: number;
+  applicationStatus: string | null;
+  clientProjectStatus: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChatNotification {
+  id: string;
+  userId: string;
+  type: "new_message" | "application_status" | "invitation" | "clarification" | "brief_share";
+  title: string;
+  preview: string;
+  conversationId: string | null;
+  messageId: string | null;
+  linkPath: string;
+  readAt: string | null;
+  createdAt: string;
+}
+
+export async function resolveConversationApi(payload: {
+  contextType: ConversationContextType;
+  applicationId?: string;
+  invitationId?: string;
+  clientProjectId?: string;
+  freelancerId?: string;
+}): Promise<{ conversationId: string; created: boolean }> {
+  return apiJson("/api/conversations/resolve", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function listConversationsApi(params?: {
+  filter?: "all" | "unread" | "archived";
+  q?: string;
+  contextType?: string;
+  limit?: number;
+}): Promise<ConversationSummary[]> {
+  const qs = new URLSearchParams();
+  if (params?.filter) qs.set("filter", params.filter);
+  if (params?.q) qs.set("q", params.q);
+  if (params?.contextType) qs.set("contextType", params.contextType);
+  if (params?.limit) qs.set("limit", String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  const data = await apiJson<{ conversations: ConversationSummary[] }>(
+    `/api/conversations${suffix}`
+  );
+  return data.conversations;
+}
+
+export async function getConversationDetailApi(conversationId: string): Promise<{
+  conversation: ConversationSummary;
+  listing: { id: string; title: string; budget: string; timeline: string; status: string } | null;
+  application: { id: string; status: string; proposal: string; created_at: string } | null;
+  clientProject: {
+    id: string;
+    title: string;
+    status: string;
+    budget: string;
+    timeline: string;
+    linked_workspace_project_id: string | null;
+  } | null;
+}> {
+  return apiJson(`/api/conversations/${encodeURIComponent(conversationId)}`);
+}
+
+export async function getConversationMessagesApi(
+  conversationId: string,
+  params?: {
+    beforeSeq?: number;
+    afterSeq?: number;
+    sinceRevision?: number;
+    q?: string;
+    pinned?: boolean;
+    limit?: number;
+  }
+): Promise<{
+  messages: ChatMessage[];
+  hasMoreOlder: boolean;
+  conversationRevision: number;
+  otherLastDeliveredSeq: number;
+  otherLastReadSeq: number;
+}> {
+  const qs = new URLSearchParams();
+  if (params?.beforeSeq) qs.set("beforeSeq", String(params.beforeSeq));
+  if (params?.afterSeq) qs.set("afterSeq", String(params.afterSeq));
+  if (params?.sinceRevision) qs.set("sinceRevision", String(params.sinceRevision));
+  if (params?.q) qs.set("q", params.q);
+  if (params?.pinned) qs.set("pinned", "true");
+  if (params?.limit) qs.set("limit", String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return apiJson(`/api/conversations/${encodeURIComponent(conversationId)}/messages${suffix}`);
+}
+
+export async function sendChatMessageApi(
+  conversationId: string,
+  payload: {
+    body?: string;
+    clientMessageId: string;
+    replyToMessageId?: string | null;
+    messageType?: ChatMessageType;
+    clarificationId?: string;
+    files?: File[];
+    durationsMs?: Array<number | null>;
+  }
+): Promise<{ message: ChatMessage; deduplicated: boolean }> {
+  const files = payload.files ?? [];
+  if (files.length > 0) {
+    const fd = new FormData();
+    fd.append("body", payload.body ?? "");
+    fd.append("clientMessageId", payload.clientMessageId);
+    if (payload.replyToMessageId) fd.append("replyToMessageId", payload.replyToMessageId);
+    if (payload.messageType) fd.append("messageType", payload.messageType);
+    if (payload.clarificationId) fd.append("clarificationId", payload.clarificationId);
+    if (payload.durationsMs) fd.append("durationsJson", JSON.stringify(payload.durationsMs));
+    for (const f of files) {
+      fd.append("files", f);
+    }
+    const res = await authenticatedFetch(
+      `/api/conversations/${encodeURIComponent(conversationId)}/messages`,
+      { method: "POST", body: fd }
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw mapHttpError(res.status, data as { error?: unknown });
+    return data as { message: ChatMessage; deduplicated: boolean };
+  }
+  return apiJson(`/api/conversations/${encodeURIComponent(conversationId)}/messages`, {
+    method: "POST",
+    body: JSON.stringify({
+      body: payload.body ?? "",
+      clientMessageId: payload.clientMessageId,
+      replyToMessageId: payload.replyToMessageId ?? null,
+      messageType: payload.messageType ?? "text",
+      clarificationId: payload.clarificationId,
+    }),
+  });
+}
+
+export async function editChatMessageApi(
+  conversationId: string,
+  messageId: string,
+  body: string
+): Promise<ChatMessage> {
+  const data = await apiJson<{ message: ChatMessage }>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}`,
+    { method: "PATCH", body: JSON.stringify({ body }) }
+  );
+  return data.message;
+}
+
+export async function deleteChatMessageApi(
+  conversationId: string,
+  messageId: string
+): Promise<ChatMessage> {
+  const data = await apiJson<{ message: ChatMessage }>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}`,
+    { method: "DELETE" }
+  );
+  return data.message;
+}
+
+export async function pinChatMessageApi(
+  conversationId: string,
+  messageId: string,
+  pinned: boolean
+): Promise<ChatMessage> {
+  const data = await apiJson<{ message: ChatMessage }>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/pin`,
+    { method: "POST", body: JSON.stringify({ pinned }) }
+  );
+  return data.message;
+}
+
+export async function toggleChatReactionApi(
+  conversationId: string,
+  messageId: string,
+  emoji: string
+): Promise<ChatMessage> {
+  const data = await apiJson<{ message: ChatMessage }>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/reactions`,
+    { method: "POST", body: JSON.stringify({ emoji }) }
+  );
+  return data.message;
+}
+
+export async function markChatDeliveredApi(
+  conversationId: string,
+  upToSeq: number
+): Promise<{ lastDeliveredSeq: number }> {
+  return apiJson(`/api/conversations/${encodeURIComponent(conversationId)}/delivered`, {
+    method: "POST",
+    body: JSON.stringify({ upToSeq }),
+  });
+}
+
+export async function markChatReadApi(
+  conversationId: string,
+  upToSeq?: number
+): Promise<{ lastReadSeq: number; unreadCount: number }> {
+  return apiJson(`/api/conversations/${encodeURIComponent(conversationId)}/read`, {
+    method: "POST",
+    body: JSON.stringify(upToSeq !== undefined ? { upToSeq } : {}),
+  });
+}
+
+export async function updateConversationPreferencesApi(
+  conversationId: string,
+  payload: { archived?: boolean; isMuted?: boolean; emailNotificationsEnabled?: boolean }
+): Promise<{ archivedAt: string | null; isMuted: boolean; emailNotificationsEnabled: boolean }> {
+  return apiJson(`/api/conversations/${encodeURIComponent(conversationId)}/preferences`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function getChatAttachmentSignedUrlApi(
+  conversationId: string,
+  attachmentId: string
+): Promise<{ signedUrl: string; expiresIn: number; attachment: ChatAttachment }> {
+  return apiJson(
+    `/api/conversations/${encodeURIComponent(conversationId)}/attachments/${encodeURIComponent(attachmentId)}/signed-url`
+  );
+}
+
+export async function listNotificationsApi(limit = 25): Promise<{
+  notifications: ChatNotification[];
+  unreadCount: number;
+}> {
+  return apiJson(`/api/notifications?limit=${limit}`);
+}
+
+export async function markNotificationReadApi(notificationId: string): Promise<void> {
+  await apiJson(`/api/notifications/${encodeURIComponent(notificationId)}/read`, {
+    method: "POST",
+  });
+}
+
+export async function markAllNotificationsReadApi(): Promise<void> {
+  await apiJson("/api/notifications/read-all", { method: "POST" });
+}
+
+export async function importChatToSourcesApi(
+  projectId: string,
+  payload: {
+    conversationId: string;
+    messageIds?: string[];
+    attachmentIds?: string[];
+    allowDuplicate?: boolean;
+  }
+): Promise<{ sources: Array<{ id: string; source_label: string; source_type: string }> }> {
+  return apiJson(`/api/projects/${encodeURIComponent(projectId)}/chat-bridge/import-sources`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function sendClarificationViaChatApi(
+  projectId: string,
+  payload: { conversationId: string; clarificationId: string }
+): Promise<{ message: ChatMessage; clarificationId: string }> {
+  return apiJson(`/api/projects/${encodeURIComponent(projectId)}/chat-bridge/send-clarification`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function linkClarificationReplyFromChatApi(
+  projectId: string,
+  payload: { conversationId: string; clarificationId: string; messageId: string }
+): Promise<{ ok: boolean; clarificationId: string; messageId: string }> {
+  return apiJson(
+    `/api/projects/${encodeURIComponent(projectId)}/chat-bridge/link-clarification-reply`,
+    { method: "POST", body: JSON.stringify(payload) }
+  );
+}
+
+export async function shareBriefViaChatApi(
+  projectId: string,
+  payload: { conversationId: string; exportId: string }
+): Promise<{ message: ChatMessage }> {
+  return apiJson(`/api/projects/${encodeURIComponent(projectId)}/chat-bridge/share-brief`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function analyzeChatMessagesApi(
+  projectId: string,
+  payload: {
+    conversationId: string;
+    messageIds: string[];
+    action: "summarize" | "extract_requirements";
+  }
+): Promise<{
+  action: "summarize" | "extract_requirements";
+  processingMode: "online" | "offline";
+  provider: "sarvam" | "ollama";
+  model: string;
+  summary: string;
+  candidateRequirements: Array<Record<string, unknown>>;
+  missingInfo: Array<Record<string, unknown>>;
+  conflicts: Array<Record<string, unknown>>;
+}> {
+  return apiJson(`/api/projects/${encodeURIComponent(projectId)}/chat-bridge/analyze`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }
 
 // ============================================================================

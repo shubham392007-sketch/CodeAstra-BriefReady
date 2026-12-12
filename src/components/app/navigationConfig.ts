@@ -11,6 +11,7 @@ import {
   History,
   LayoutDashboard,
   LayoutTemplate,
+  MessageSquare,
   MessageSquareQuote,
   Settings,
   Sparkles,
@@ -32,6 +33,7 @@ export type AppSectionId =
   | "exports"
   | "versions"
   | "team"
+  | "messages"
   | "marketplace"
   | "freelancer-profile"
   | "settings";
@@ -154,6 +156,12 @@ export const APP_NAVIGATION_CONFIG: NavGroupConfig[] = [
   {
     heading: "WORKSPACE",
     items: [
+      {
+        id: "messages",
+        label: "Messages",
+        icon: MessageSquare,
+        buildPath: () => "/app/messages",
+      },
       {
         id: "marketplace",
         label: "Marketplace",

@@ -15,6 +15,9 @@ import {
 import { ClientShell } from "@/components/client/ClientShell";
 import { ClientStatusBadge } from "@/components/client/ClientStatusBadge";
 import { ConfirmActionModal } from "@/components/client/ConfirmActionModal";
+import { useAuth } from "@/context/AuthContext";
+import { perfMark, perfMeasure } from "@/lib/perfInstrumentation";
+import { fetchWithDedupe, getCachedValue, invalidateUserCache } from "@/lib/swrCache";
 import {
   getClientDashboard,
   reviewClientApplication,
@@ -32,8 +35,15 @@ function formatShortDate(value: string | null | undefined): string {
 }
 
 export const ClientDashboardPage: React.FC = () => {
-  const [data, setData] = useState<ClientDashboardData | null>(null);
-  const [loading, setLoading] = useState(true);
+  const { user } = useAuth();
+  const initialCached = getCachedValue<ClientDashboardData>(
+    user?.id,
+    "client_dashboard"
+  );
+  const [data, setData] = useState<ClientDashboardData | null>(
+    initialCached ?? null
+  );
+  const [loading, setLoading] = useState(!initialCached);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmState, setConfirmState] = useState<{
@@ -44,12 +54,29 @@ export const ClientDashboardPage: React.FC = () => {
     feedback: string;
   } | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (force = false) => {
+    if (force) {
+      invalidateUserCache(user?.id);
+    }
+    const cached = !force
+      ? getCachedValue<ClientDashboardData>(user?.id, "client_dashboard")
+      : undefined;
+    if (cached) {
+      setData(cached);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     setError(null);
     try {
-      const res = await getClientDashboard();
+      const res = await fetchWithDedupe(
+        user?.id,
+        "client_dashboard",
+        getClientDashboard
+      );
       setData(res);
+      perfMark("dashboard:api_done");
+      perfMeasure("client_dashboard_load", "auth:profile_ready", "dashboard:api_done");
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Failed to load client dashboard."
@@ -57,9 +84,10 @@ export const ClientDashboardPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [user?.id]);
 
   useEffect(() => {
+    perfMark("workspace:mount");
     void load();
   }, [load]);
 
@@ -68,7 +96,7 @@ export const ClientDashboardPage: React.FC = () => {
     setError(null);
     try {
       await reviewClientApplication(app.id, { isShortlisted: !app.isShortlisted });
-      await load();
+      await load(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update shortlist.");
     } finally {
@@ -103,7 +131,7 @@ export const ClientDashboardPage: React.FC = () => {
         });
       }
       setConfirmState(null);
-      await load();
+      await load(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Action failed.");
     } finally {

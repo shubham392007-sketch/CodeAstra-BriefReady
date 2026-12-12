@@ -210,9 +210,9 @@ test("Marketplace listings, profiles, applications, private chat, and owner cont
 
 after(async () => {
   await new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
-  const attachmentRows = getDb()
+  const attachmentRows = (await getDb()
     .prepare("SELECT stored_name, storage_bucket, storage_object_path FROM marketplace_attachments")
-    .all() as Array<{ stored_name: string; storage_bucket: string | null; storage_object_path: string | null }>;
+    .all()) as Array<{ stored_name: string; storage_bucket: string | null; storage_object_path: string | null }>;
   for (const attachment of attachmentRows) {
     fs.rmSync(path.resolve(path.dirname(STORAGE_DIR), "marketplace", attachment.stored_name), { force: true });
     if (attachment.storage_bucket && attachment.storage_object_path) {

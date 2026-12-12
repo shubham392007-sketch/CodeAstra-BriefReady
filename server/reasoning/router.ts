@@ -4,9 +4,9 @@ import {
   DEFAULT_OFFLINE_MODEL,
   DEFAULT_OLLAMA_BASE_URL,
   DEFAULT_ONLINE_MODEL,
+  getCentralOllamaApiKey,
   getCentralSarvamApiKey,
-  isCloudDeployment,
-  isLoopbackUrl,
+  validateOllamaEndpointUrl,
 } from "../providers.js";
 import { OllamaReasoningAdapter } from "./ollamaAdapter.js";
 import { SarvamReasoningAdapter } from "./sarvamAdapter.js";
@@ -19,31 +19,31 @@ export interface ResolvedProjectProvider {
   modelIdentifier: string;
   sarvamApiKey?: string;
   ollamaBaseUrl?: string;
+  ollamaApiKey?: string;
 }
 
 /**
  * Central AI Provider Router:
  * Resolves Sarvam (Online) or Ollama (Offline) strictly from project.processing_mode
- * using centralized backend environment configuration. Never silently falls back.
+ * using centralized backend environment configuration or project-scoped encrypted credentials.
+ * Never silently falls back between Online and Offline modes.
  */
-export function resolveProjectProvider(
+export async function resolveProjectProvider(
   projectId: string
-): ResolvedProjectProvider {
+): Promise<ResolvedProjectProvider> {
   const db = getDb();
-  const cfg = db
+  const cfg = await db
     .prepare("SELECT * FROM project_processing_config WHERE project_id = ?")
-    .get(projectId) as
-    | {
-        processing_mode: "online" | "offline";
-        provider: string;
-        model_identifier: string | null;
-        ollama_base_url: string | null;
-        has_api_key: number;
-        encrypted_api_key: string | null;
-        key_iv: string | null;
-        key_auth_tag: string | null;
-      }
-    | undefined;
+    .get<{
+      processing_mode: "online" | "offline";
+      provider: string;
+      model_identifier: string | null;
+      ollama_base_url: string | null;
+      has_api_key: number;
+      encrypted_api_key: string | null;
+      key_iv: string | null;
+      key_auth_tag: string | null;
+    }>(projectId);
 
   const mode = cfg?.processing_mode ?? "offline";
 
@@ -78,11 +78,29 @@ export function resolveProjectProvider(
     };
   }
 
-  const resolvedOllamaUrl = cfg?.ollama_base_url || DEFAULT_OLLAMA_BASE_URL;
-  if (isCloudDeployment() && isLoopbackUrl(resolvedOllamaUrl)) {
+  const rawOllamaUrl = cfg?.ollama_base_url || DEFAULT_OLLAMA_BASE_URL;
+  const validation = validateOllamaEndpointUrl(rawOllamaUrl);
+  if (!validation.valid || !validation.normalizedUrl) {
     throw new Error(
-      `Offline Mode is unavailable in this cloud deployment because local Ollama (${resolvedOllamaUrl}) is not reachable from the server. Switch this project to Online Mode (Sarvam AI) or configure a reachable Ollama endpoint.`
+      validation.reason ||
+        `Offline Mode is unavailable because "${rawOllamaUrl}" is not a valid reachable Ollama endpoint. Switch to Online Mode (Sarvam AI) or configure a valid HTTPS Ollama endpoint.`
     );
+  }
+
+  let ollamaApiKey = "";
+  if (
+    cfg?.has_api_key &&
+    cfg.encrypted_api_key &&
+    cfg.key_iv &&
+    cfg.key_auth_tag
+  ) {
+    ollamaApiKey = decryptSecret(
+      cfg.encrypted_api_key,
+      cfg.key_iv,
+      cfg.key_auth_tag
+    );
+  } else {
+    ollamaApiKey = getCentralOllamaApiKey();
   }
 
   return {
@@ -90,14 +108,15 @@ export function resolveProjectProvider(
     processingMode: "offline",
     provider: "ollama",
     modelIdentifier: DEFAULT_OFFLINE_MODEL,
-    ollamaBaseUrl: resolvedOllamaUrl,
+    ollamaBaseUrl: validation.normalizedUrl,
+    ollamaApiKey: ollamaApiKey || undefined,
   };
 }
 
-export function resolveReasoningAdapter(
+export async function resolveReasoningAdapter(
   projectId: string
-): AIReasoningProvider {
-  const resolved = resolveProjectProvider(projectId);
+): Promise<AIReasoningProvider> {
+  const resolved = await resolveProjectProvider(projectId);
   if (resolved.processingMode === "online") {
     return new SarvamReasoningAdapter(
       resolved.sarvamApiKey!,
@@ -106,6 +125,7 @@ export function resolveReasoningAdapter(
   }
   return new OllamaReasoningAdapter(
     resolved.ollamaBaseUrl!,
-    resolved.modelIdentifier
+    resolved.modelIdentifier,
+    resolved.ollamaApiKey
   );
 }

@@ -50,7 +50,7 @@ const {
   recoverInterruptedAnalysisJobs,
 } = await import("./reasoning/engine.js");
 const { resolveProjectProvider } = await import("./reasoning/router.js");
-const { testOllamaConnection } = await import("./providers.js");
+const { setCloudDeploymentOverrideForTest, testOllamaConnection } = await import("./providers.js");
 
 const USER_A = {
   id: "11111111-1111-4111-8111-111111111111",
@@ -419,9 +419,9 @@ test("Stage 2: Online mode processes without local Ollama, retrieves from Supaba
 
     // Verify local upload temp file was deleted after processing, while Supabase copy remains
     const db = getDb();
-    const srcRow = db
+    const srcRow = (await db
       .prepare("SELECT storage_path, storage_bucket, storage_object_path FROM source_documents WHERE id = ?")
-      .get(src.id) as { storage_path: string; storage_bucket: string; storage_object_path: string };
+      .get(src.id)) as { storage_path: string; storage_bucket: string; storage_object_path: string };
     assert.equal(fs.existsSync(srcRow.storage_path), false, "Temp upload must be cleaned up after processing");
     assert.ok(bucketStore(BUCKET_ORIGINALS).has(srcRow.storage_object_path), "Authoritative Supabase copy must remain");
 
@@ -500,9 +500,9 @@ test("Stage 2: Online mode processes without local Ollama, retrieves from Supaba
     assert.equal(exportRecord.storage_bucket, BUCKET_GENERATED);
     assert.ok(exportRecord.storage_object_path);
 
-    const expRow = db
+    const expRow = (await db
       .prepare("SELECT file_path FROM brief_exports WHERE id = ?")
-      .get(exportRecord.id) as { file_path: string };
+      .get(exportRecord.id)) as { file_path: string };
     assert.equal(fs.existsSync(expRow.file_path), false, "Local export temp file must be cleaned up after Supabase upload");
 
     // Export download & signed URL work after local file deletion
@@ -695,7 +695,7 @@ test("Stage 2: Offline mode works locally with Ollama, detects unavailable loopb
     assert.ok(ollamaHitCount > 0, "Offline mode must use Ollama");
 
     // 2. Cloud deployment detects localhost Ollama as Unavailable and never falls back to Sarvam
-    process.env.RENDER = "true";
+    setCloudDeploymentOverrideForTest(true);
     const cloudCheck = await testOllamaConnection("http://127.0.0.1:11434", "qwen3:8b");
     assert.equal(cloudCheck.status, "Unavailable");
     assert.match(cloudCheck.detail, /cloud/i);
@@ -718,7 +718,7 @@ test("Stage 2: Offline mode works locally with Ollama, detects unavailable loopb
     assert.equal(cloudOffProj.processing_config.configuration_status, "Unavailable");
 
     const sarvamBefore = sarvamHitCount;
-    assert.throws(() => resolveProjectProvider(cloudOffProj.id), /Offline Mode is unavailable/);
+    await assert.rejects(() => resolveProjectProvider(cloudOffProj.id), /Offline Mode.*(unavailable|local\/private)/i);
     assert.equal(sarvamHitCount, sarvamBefore, "Offline mode must never silently fall back to Sarvam");
 
     // 3. Online mode with missing SARVAM_API_KEY never falls back to Ollama
@@ -736,9 +736,10 @@ test("Stage 2: Offline mode works locally with Ollama, detects unavailable loopb
     });
     const { project: onProj } = (await onlineNoKey.json()) as { project: { id: string } };
     const ollamaBefore = ollamaHitCount;
-    assert.throws(() => resolveProjectProvider(onProj.id), /SARVAM_API_KEY/);
+    await assert.rejects(() => resolveProjectProvider(onProj.id), /SARVAM_API_KEY/);
     assert.equal(ollamaHitCount, ollamaBefore, "Online mode must never silently fall back to Ollama");
   } finally {
+    setCloudDeploymentOverrideForTest(null);
     if (prevRender === undefined) delete process.env.RENDER;
     else process.env.RENDER = prevRender;
     if (prevOllama === undefined) delete process.env.OLLAMA_BASE_URL;
@@ -803,44 +804,44 @@ test("Stage 2: Interrupted job recovery, duplicate prevention, cancellation, and
 
   // Simulate an interrupted source processing job ('Extracting') -> recovery resets & re-processes once
   const interruptedSrcJobId = "job_src_interrupted_1";
-  db.prepare(
+  await db.prepare(
     `INSERT INTO processing_jobs (id, project_id, source_id, processing_mode, provider, model_identifier, status, error_message, created_at, updated_at)
      VALUES (?, ?, ?, 'online', 'sarvam', 'sarvam-105b', 'Extracting', NULL, ?, ?)`
   ).run(interruptedSrcJobId, project.id, source.id, now, now);
-  db.prepare(
+  await db.prepare(
     "UPDATE source_documents SET processing_status = 'Extracting', extraction_status = 'Extracting' WHERE id = ?"
   ).run(source.id);
 
-  assert.equal(recoverInterruptedSourceJobs(), 1);
+  assert.equal(await recoverInterruptedSourceJobs(), 1);
   assert.equal(enqueueSourcePipeline(source.id, interruptedSrcJobId), false, "Duplicate source job enqueue must be prevented");
   await waitForSourcesSettled(project.id, "tok-user-a", 1);
-  const recoveredSrcJob = db
+  const recoveredSrcJob = (await db
     .prepare("SELECT status FROM processing_jobs WHERE id = ?")
-    .get(interruptedSrcJobId) as { status: string };
+    .get(interruptedSrcJobId)) as { status: string };
   assert.equal(recoveredSrcJob.status, "Completed");
 
   // Simulate an interrupted analysis job ('analyzing') AND an older duplicate -> older fails, newer recovers and completes once
   const oldJobId = "job_anl_old_dup";
   const interruptedAnlJobId = "job_anl_interrupted_1";
-  db.prepare(
+  await db.prepare(
     `INSERT INTO analysis_jobs (id, project_id, analysis_id, provider, model_identifier, status, confirm_replace_approved, created_at, updated_at)
      VALUES (?, ?, NULL, 'sarvam', 'sarvam-105b', 'queued', 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`
   ).run(oldJobId, project.id);
-  db.prepare(
+  await db.prepare(
     `INSERT INTO analysis_jobs (id, project_id, analysis_id, provider, model_identifier, status, confirm_replace_approved, created_at, updated_at)
      VALUES (?, ?, NULL, 'sarvam', 'sarvam-105b', 'analyzing', 0, '2026-01-01T00:01:00.000Z', '2026-01-01T00:01:00.000Z')`
   ).run(interruptedAnlJobId, project.id);
 
-  const recoveredCount = recoverInterruptedAnalysisJobs();
+  const recoveredCount = await recoverInterruptedAnalysisJobs();
   assert.equal(recoveredCount, 1, "Only latest active analysis job should recover");
-  assert.equal(recoverInterruptedAnalysisJobs(), 0, "Second recovery call must not duplicate active job");
+  assert.equal(await recoverInterruptedAnalysisJobs(), 0, "Second recovery call must not duplicate active job");
 
-  const oldState = getAnalysisJob(project.id, oldJobId) as { status: string };
+  const oldState = (await getAnalysisJob(project.id, oldJobId)) as { status: string };
   assert.equal(oldState.status, "failed");
 
   let finalAnlJob: { status: string; diagnostics?: { recovered_from_status?: string } } | null = null;
   for (let i = 0; i < 60; i++) {
-    finalAnlJob = getAnalysisJob(project.id, interruptedAnlJobId) as typeof finalAnlJob;
+    finalAnlJob = (await getAnalysisJob(project.id, interruptedAnlJobId)) as typeof finalAnlJob;
     if (finalAnlJob && ["completed", "failed", "cancelled"].includes(finalAnlJob.status)) {
       break;
     }
@@ -849,10 +850,10 @@ test("Stage 2: Interrupted job recovery, duplicate prevention, cancellation, and
   assert.equal(finalAnlJob?.status, "completed");
 
   // Verify upsertSqliteRows updates parent project in-place without triggering ON DELETE CASCADE on child jobs
-  const existingProjRow = db
+  const existingProjRow = (await db
     .prepare("SELECT * FROM projects WHERE id = ?")
-    .get(project.id) as Record<string, unknown>;
-  upsertSqliteRows(
+    .get(project.id)) as Record<string, unknown>;
+  await upsertSqliteRows(
     "projects",
     [
       "id",
@@ -868,20 +869,20 @@ test("Stage 2: Interrupted job recovery, duplicate prevention, cancellation, and
     ],
     [{ ...existingProjRow, name: "Stage 2 Job Recovery (Hydrated)" }]
   );
-  const jobAfterUpsert = getAnalysisJob(project.id, interruptedAnlJobId) as {
+  const jobAfterUpsert = (await getAnalysisJob(project.id, interruptedAnlJobId)) as {
     status: string;
   } | null;
   assert.equal(jobAfterUpsert?.status, "completed", "Project upsert must never cascade-delete child jobs");
 
   // Cancellation semantics: a cancelled queued job stays cancelled and is never recovered
   const cancelledId = "job_anl_cancel_test";
-  db.prepare(
+  await db.prepare(
     `INSERT INTO analysis_jobs (id, project_id, analysis_id, provider, model_identifier, status, confirm_replace_approved, created_at, updated_at)
      VALUES (?, ?, NULL, 'sarvam', 'sarvam-105b', 'queued', 0, ?, ?)`
   ).run(cancelledId, project.id, now, now);
-  const cancelledJob = cancelAnalysisJob(project.id, cancelledId) as { status: string };
+  const cancelledJob = (await cancelAnalysisJob(project.id, cancelledId)) as { status: string };
   assert.equal(cancelledJob.status, "cancelled");
-  assert.equal(recoverInterruptedAnalysisJobs(), 0);
+  assert.equal(await recoverInterruptedAnalysisJobs(), 0);
 });
 
 test("Stage 2: Encryption key enforcement in production", () => {

@@ -12,17 +12,19 @@ import {
   triggerProjectCloudSync,
 } from "../cloudSync.js";
 import { decryptSecret, encryptSecret } from "../crypto.js";
-import { getDb } from "../db.js";
+import { getDb, isPostgresAuthoritative, withTransaction } from "../db.js";
 import { computeProjectProgressCounts } from "../reasoning/engine.js";
 import {
   DEFAULT_OFFLINE_MODEL,
   DEFAULT_OLLAMA_BASE_URL,
   DEFAULT_ONLINE_MODEL,
+  getCentralOllamaApiKey,
   getCentralSarvamApiKey,
   isCloudDeployment,
   isLoopbackUrl,
   testOllamaConnection,
   testSarvamConnection,
+  validateOllamaEndpointUrl,
 } from "../providers.js";
 import {
   assertProjectAccess,
@@ -74,64 +76,76 @@ export function sanitizeConfig(cfg: ConfigRow) {
   };
 }
 
-export function assertProjectOwnership(
+export async function assertProjectOwnership(
   projectId: string,
   userId: string,
   res: Response
-): ProjectRow | null {
-  const access = assertProjectAccess(projectId, userId, res, "read");
+): Promise<ProjectRow | null> {
+  const access = await assertProjectAccess(projectId, userId, res, "read");
   return access ? access.project : null;
 }
 
 projectsRouter.get("/", async (req: Request, res: Response) => {
-  await hydrateWorkspacesForUser(req.user!.id).catch(() => undefined);
-  if (!hasLocalProjectsForUser(req.user!.id)) {
-    await hydrateUserFromCloud(req.user!.id);
+  if (!isPostgresAuthoritative()) {
+    await hydrateWorkspacesForUser(req.user!.id).catch(() => undefined);
+    if (!(await hasLocalProjectsForUser(req.user!.id))) {
+      await hydrateUserFromCloud(req.user!.id);
+    } else {
+      void hydrateUserFromCloud(req.user!.id);
+    }
+    const ownedWs = await ensureOwnerWorkspace(req.user!);
+    void syncWorkspaceToCloud(ownedWs.id).catch(() => undefined);
   } else {
-    void hydrateUserFromCloud(req.user!.id);
+    await ensureOwnerWorkspace(req.user!);
   }
-  const ownedWs = ensureOwnerWorkspace(req.user!);
-  void syncWorkspaceToCloud(ownedWs.id).catch(() => undefined);
 
   const db = getDb();
-  const accessible = listAccessibleProjectsForUser(req.user!.id);
+  const accessible = await listAccessibleProjectsForUser(req.user!.id);
 
-  const configStmt = db.prepare(
-    "SELECT * FROM project_processing_config WHERE project_id = ?"
+  const items = await Promise.all(
+    accessible.map(async ({ project: p, access }) => {
+      const [cfg, countRow, progressCounts] = await Promise.all([
+        db
+          .prepare("SELECT * FROM project_processing_config WHERE project_id = ?")
+          .get<ConfigRow>(p.id),
+        db
+          .prepare(
+            "SELECT COUNT(*) as total FROM source_documents WHERE project_id = ?"
+          )
+          .get<{ total: number }>(p.id),
+        computeProjectProgressCounts(p.id),
+      ]);
+      return {
+        ...p,
+        source_count: Number(countRow?.total ?? 0),
+        processing_config: cfg ? sanitizeConfig(cfg) : null,
+        progress_counts: progressCounts,
+        access_role: access.workspaceRole,
+        project_permission: access.projectPermission,
+        is_shared: !access.isOwner,
+        workspace_name: access.workspaceName,
+      };
+    })
   );
-  const countStmt = db.prepare(
-    "SELECT COUNT(*) as total FROM source_documents WHERE project_id = ?"
-  );
-
-  const items = accessible.map(({ project: p, access }) => {
-    const cfg = configStmt.get(p.id) as ConfigRow | undefined;
-    const countRow = countStmt.get(p.id) as { total: number } | undefined;
-    return {
-      ...p,
-      source_count: countRow?.total ?? 0,
-      processing_config: cfg ? sanitizeConfig(cfg) : null,
-      progress_counts: computeProjectProgressCounts(p.id),
-      access_role: access.workspaceRole,
-      project_permission: access.projectPermission,
-      is_shared: !access.isOwner,
-      workspace_name: access.workspaceName,
-    };
-  });
 
   res.json({ projects: items });
 });
 
 projectsRouter.get("/capabilities", async (_req: Request, res: Response) => {
   const cloud = isCloudDeployment();
+  const pgMode = isPostgresAuthoritative();
   const centralSarvamConfigured = Boolean(getCentralSarvamApiKey());
   const offlineCheck = await testOllamaConnection(
     DEFAULT_OLLAMA_BASE_URL,
-    DEFAULT_OFFLINE_MODEL
+    DEFAULT_OFFLINE_MODEL,
+    getCentralOllamaApiKey()
   );
   const offlineAvailable = offlineCheck.status === "Connected";
 
   res.json({
     cloud_deployment: cloud,
+    authoritative_database: pgMode ? "postgres" : "sqlite",
+    vector_backend: pgMode ? "pgvector" : "chromadb",
     online: {
       available: centralSarvamConfigured,
       provider: "sarvam",
@@ -139,8 +153,9 @@ projectsRouter.get("/capabilities", async (_req: Request, res: Response) => {
       retrieval_mode: "keyword_only",
       semantic_available: false,
       rag_status: "cloud_embedding_not_configured",
-      rag_detail:
-        "Online Mode uses Sarvam AI generation with keyword-only SQLite evidence matching; cloud vector embeddings are not configured.",
+      rag_detail: pgMode
+        ? "Online Mode uses Sarvam AI generation with keyword-only PostgreSQL evidence matching; cloud vector embeddings are not configured."
+        : "Online Mode uses Sarvam AI generation with keyword-only SQLite evidence matching; cloud vector embeddings are not configured.",
     },
     offline: {
       available: offlineAvailable,
@@ -164,6 +179,7 @@ projectsRouter.post("/", async (req: Request, res: Response) => {
     processing_mode,
     sarvam_api_key,
     ollama_base_url,
+    ollama_api_key,
   } = req.body ?? {};
 
   if (typeof name !== "string" || name.trim().length === 0) {
@@ -186,12 +202,22 @@ projectsRouter.post("/", async (req: Request, res: Response) => {
   const provider = processing_mode === "online" ? "sarvam" : "ollama";
   const modelIdentifier =
     processing_mode === "online" ? DEFAULT_ONLINE_MODEL : DEFAULT_OFFLINE_MODEL;
-  const cleanOllamaUrl =
+  const rawOllamaUrl =
     processing_mode === "offline"
-      ? (typeof ollama_base_url === "string" && ollama_base_url.trim()
-          ? ollama_base_url.trim()
-          : DEFAULT_OLLAMA_BASE_URL)
+      ? typeof ollama_base_url === "string" && ollama_base_url.trim()
+        ? ollama_base_url.trim()
+        : DEFAULT_OLLAMA_BASE_URL
       : null;
+
+  let cleanOllamaUrl = rawOllamaUrl;
+  if (processing_mode === "offline" && typeof ollama_base_url === "string" && ollama_base_url.trim()) {
+    const urlCheck = validateOllamaEndpointUrl(ollama_base_url.trim());
+    if (!urlCheck.valid || !urlCheck.normalizedUrl) {
+      res.status(400).json({ error: urlCheck.reason || "Invalid Ollama endpoint URL." });
+      return;
+    }
+    cleanOllamaUrl = urlCheck.normalizedUrl;
+  }
 
   let encryptedKey: string | null = null;
   let keyIv: string | null = null;
@@ -213,65 +239,73 @@ projectsRouter.post("/", async (req: Request, res: Response) => {
   } else if (processing_mode === "online") {
     initialStatus = getCentralSarvamApiKey() ? "Ready" : "Not Configured";
   } else if (processing_mode === "offline") {
-    const check = await testOllamaConnection(cleanOllamaUrl, modelIdentifier);
+    let testKey = getCentralOllamaApiKey();
+    if (typeof ollama_api_key === "string" && ollama_api_key.trim().length > 0) {
+      const enc = encryptSecret(ollama_api_key.trim());
+      encryptedKey = enc.encrypted;
+      keyIv = enc.iv;
+      keyAuthTag = enc.authTag;
+      hasApiKey = 1;
+      testKey = ollama_api_key.trim();
+    }
+    const check = await testOllamaConnection(cleanOllamaUrl, modelIdentifier, testKey);
     initialStatus = check.status;
   }
 
-  const ownerWs = ensureOwnerWorkspace(req.user!);
-  db.exec("BEGIN");
-  try {
-    db.prepare(
-      `INSERT INTO projects (id, owner_id, workspace_id, name, client_name, category, description, status_label, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'Needs Input', ?, ?)`
-    ).run(
-      projectId,
-      req.user!.id,
-      ownerWs.id,
-      name.trim(),
-      typeof client_name === "string" && client_name.trim()
-        ? client_name.trim()
-        : null,
-      typeof category === "string" && category.trim() ? category.trim() : null,
-      typeof description === "string" && description.trim()
-        ? description.trim()
-        : null,
-      now,
-      now
-    );
+  const ownerWs = await ensureOwnerWorkspace(req.user!);
+  await withTransaction(async (tx) => {
+    await tx
+      .prepare(
+        `INSERT INTO projects (id, owner_id, workspace_id, name, client_name, category, description, status_label, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'Needs Input', ?, ?)`
+      )
+      .run(
+        projectId,
+        req.user!.id,
+        ownerWs.id,
+        name.trim(),
+        typeof client_name === "string" && client_name.trim()
+          ? client_name.trim()
+          : null,
+        typeof category === "string" && category.trim() ? category.trim() : null,
+        typeof description === "string" && description.trim()
+          ? description.trim()
+          : null,
+        now,
+        now
+      );
 
-    db.prepare(
-      `INSERT INTO project_processing_config (
-        id, project_id, processing_mode, provider, model_identifier,
-        ollama_base_url, encrypted_api_key, key_iv, key_auth_tag,
-        has_api_key, configuration_status, last_error, last_tested_at, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`
-    ).run(
-      configId,
-      projectId,
-      processing_mode,
-      provider,
-      modelIdentifier,
-      cleanOllamaUrl,
-      encryptedKey,
-      keyIv,
-      keyAuthTag,
-      hasApiKey,
-      initialStatus,
-      now,
-      now
-    );
-    db.exec("COMMIT");
-  } catch (err) {
-    db.exec("ROLLBACK");
-    throw err;
-  }
+    await tx
+      .prepare(
+        `INSERT INTO project_processing_config (
+          id, project_id, processing_mode, provider, model_identifier,
+          ollama_base_url, encrypted_api_key, key_iv, key_auth_tag,
+          has_api_key, configuration_status, last_error, last_tested_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`
+      )
+      .run(
+        configId,
+        projectId,
+        processing_mode,
+        provider,
+        modelIdentifier,
+        cleanOllamaUrl,
+        encryptedKey,
+        keyIv,
+        keyAuthTag,
+        hasApiKey,
+        initialStatus,
+        now,
+        now
+      );
+  });
 
-  const created = db
+  const created = (await db
     .prepare("SELECT * FROM projects WHERE id = ?")
-    .get(projectId) as unknown as ProjectRow;
-  const cfg = db
+    .get<ProjectRow>(projectId))!;
+  const cfg = (await db
     .prepare("SELECT * FROM project_processing_config WHERE id = ?")
-    .get(configId) as unknown as ConfigRow;
+    .get<ConfigRow>(configId))!;
 
   await syncWorkspaceToCloud(ownerWs.id).catch(() => undefined);
   await syncProjectToCloud(projectId);
@@ -292,29 +326,29 @@ projectsRouter.post("/", async (req: Request, res: Response) => {
 projectsRouter.get("/:id", async (req: Request, res: Response) => {
   const projectId = paramStr(req.params.id);
   const db = getDb();
-  const localCheck = db
+  const localCheck = await db
     .prepare("SELECT id FROM projects WHERE id = ?")
     .get(projectId);
   if (!localCheck) {
     await hydrateWorkspacesForUser(req.user!.id).catch(() => undefined);
     await hydrateUserFromCloud(req.user!.id, true);
   }
-  const access = assertProjectAccess(projectId, req.user!.id, res, "read");
+  const access = await assertProjectAccess(projectId, req.user!.id, res, "read");
   if (!access) return;
   const project = access.project;
-  const cfg = db
+  const cfg = await db
     .prepare("SELECT * FROM project_processing_config WHERE project_id = ?")
-    .get(project.id) as ConfigRow | undefined;
-  const countRow = db
+    .get<ConfigRow>(project.id);
+  const countRow = await db
     .prepare("SELECT COUNT(*) as total FROM source_documents WHERE project_id = ?")
-    .get(project.id) as { total: number } | undefined;
+    .get<{ total: number }>(project.id);
 
   res.json({
     project: {
       ...project,
-      source_count: countRow?.total ?? 0,
+      source_count: Number(countRow?.total ?? 0),
       processing_config: cfg ? sanitizeConfig(cfg) : null,
-      progress_counts: computeProjectProgressCounts(project.id),
+      progress_counts: await computeProjectProgressCounts(project.id),
       access_role: access.workspaceRole,
       project_permission: access.projectPermission,
       is_shared: !access.isOwner,
@@ -324,7 +358,7 @@ projectsRouter.get("/:id", async (req: Request, res: Response) => {
 });
 
 projectsRouter.patch("/:id", async (req: Request, res: Response) => {
-  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+  const access = await assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
   if (!access) return;
   const project = access.project;
 
@@ -352,43 +386,45 @@ projectsRouter.patch("/:id", async (req: Request, res: Response) => {
 
   const now = new Date().toISOString();
   const db = getDb();
-  db.prepare(
-    `UPDATE projects SET name = ?, client_name = ?, category = ?, description = ?, updated_at = ? WHERE id = ?`
-  ).run(nextName, nextClient, nextCat, nextDesc, now, project.id);
+  await db
+    .prepare(
+      `UPDATE projects SET name = ?, client_name = ?, category = ?, description = ?, updated_at = ? WHERE id = ?`
+    )
+    .run(nextName, nextClient, nextCat, nextDesc, now, project.id);
 
-  const updated = db
+  const updated = (await db
     .prepare("SELECT * FROM projects WHERE id = ?")
-    .get(project.id) as unknown as ProjectRow;
+    .get<ProjectRow>(project.id))!;
   await syncProjectToCloud(project.id);
   res.json({ project: updated });
 });
 
 projectsRouter.delete("/:id", async (req: Request, res: Response) => {
-  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "owner");
+  const access = await assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "owner");
   if (!access) return;
   const project = access.project;
 
   const db = getDb();
-  const sources = db
+  const sources = await db
     .prepare(
       "SELECT storage_path, storage_bucket, storage_object_path FROM source_documents WHERE project_id = ?"
     )
-    .all(project.id) as Array<{
-    storage_path: string | null;
-    storage_bucket: string | null;
-    storage_object_path: string | null;
-  }>;
-  const exports = db
+    .all<{
+      storage_path: string | null;
+      storage_bucket: string | null;
+      storage_object_path: string | null;
+    }>(project.id);
+  const exports = await db
     .prepare(
       "SELECT file_path, storage_bucket, storage_object_path FROM brief_exports WHERE project_id = ?"
     )
-    .all(project.id) as Array<{
-    file_path: string | null;
-    storage_bucket: string | null;
-    storage_object_path: string | null;
-  }>;
+    .all<{
+      file_path: string | null;
+      storage_bucket: string | null;
+      storage_object_path: string | null;
+    }>(project.id);
 
-  db.prepare("DELETE FROM projects WHERE id = ?").run(project.id);
+  await db.prepare("DELETE FROM projects WHERE id = ?").run(project.id);
   await deleteProjectFromCloud(project.id);
 
   if (isSupabaseConfigured()) {
@@ -424,12 +460,18 @@ projectsRouter.delete("/:id", async (req: Request, res: Response) => {
 });
 
 projectsRouter.put("/:id/config", async (req: Request, res: Response) => {
-  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "config");
+  const access = await assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "config");
   if (!access) return;
   const project = access.project;
 
-  const { processing_mode, sarvam_api_key, clear_api_key, ollama_base_url, model_identifier } =
-    req.body ?? {};
+  const {
+    processing_mode,
+    sarvam_api_key,
+    ollama_api_key,
+    clear_api_key,
+    ollama_base_url,
+    model_identifier,
+  } = req.body ?? {};
 
   if (processing_mode !== "online" && processing_mode !== "offline") {
     res.status(400).json({
@@ -439,9 +481,9 @@ projectsRouter.put("/:id/config", async (req: Request, res: Response) => {
   }
 
   const db = getDb();
-  const existing = db
+  const existing = await db
     .prepare("SELECT * FROM project_processing_config WHERE project_id = ?")
-    .get(project.id) as ConfigRow | undefined;
+    .get<ConfigRow>(project.id);
 
   const now = new Date().toISOString();
   const provider = processing_mode === "online" ? "sarvam" : "ollama";
@@ -452,12 +494,21 @@ projectsRouter.put("/:id/config", async (req: Request, res: Response) => {
         ? DEFAULT_ONLINE_MODEL
         : DEFAULT_OFFLINE_MODEL;
 
-  const nextOllamaUrl =
+  let nextOllamaUrl =
     processing_mode === "offline"
       ? typeof ollama_base_url === "string" && ollama_base_url.trim()
         ? ollama_base_url.trim()
         : existing?.ollama_base_url || DEFAULT_OLLAMA_BASE_URL
       : existing?.ollama_base_url || null;
+
+  if (processing_mode === "offline" && typeof ollama_base_url === "string" && ollama_base_url.trim()) {
+    const urlCheck = validateOllamaEndpointUrl(ollama_base_url.trim());
+    if (!urlCheck.valid || !urlCheck.normalizedUrl) {
+      res.status(400).json({ error: urlCheck.reason || "Invalid Ollama endpoint URL." });
+      return;
+    }
+    nextOllamaUrl = urlCheck.normalizedUrl;
+  }
 
   let encryptedKey = existing?.encrypted_api_key ?? null;
   let keyIv = existing?.key_iv ?? null;
@@ -479,6 +530,7 @@ projectsRouter.put("/:id/config", async (req: Request, res: Response) => {
     hasApiKey = 0;
     if (processing_mode === "online") nextStatus = "Not Configured";
   } else if (
+    processing_mode === "online" &&
     typeof sarvam_api_key === "string" &&
     sarvam_api_key.trim().length > 0
   ) {
@@ -487,85 +539,106 @@ projectsRouter.put("/:id/config", async (req: Request, res: Response) => {
     keyIv = enc.iv;
     keyAuthTag = enc.authTag;
     hasApiKey = 1;
-    if (processing_mode === "online") nextStatus = "Saved (Untested)";
+    nextStatus = "Saved (Untested)";
+  } else if (
+    processing_mode === "offline" &&
+    typeof ollama_api_key === "string" &&
+    ollama_api_key.trim().length > 0
+  ) {
+    const enc = encryptSecret(ollama_api_key.trim());
+    encryptedKey = enc.encrypted;
+    keyIv = enc.iv;
+    keyAuthTag = enc.authTag;
+    hasApiKey = 1;
   }
 
   if (processing_mode === "offline") {
-    const check = await testOllamaConnection(nextOllamaUrl, model);
+    let keyToTest = getCentralOllamaApiKey();
+    if (hasApiKey && encryptedKey && keyIv && keyAuthTag) {
+      try {
+        keyToTest = decryptSecret(encryptedKey, keyIv, keyAuthTag);
+      } catch {
+        // ignore decrypt error
+      }
+    }
+    const check = await testOllamaConnection(nextOllamaUrl, model, keyToTest);
     nextStatus = check.status;
     nextLastError = check.status === "Connected" ? null : check.detail;
     nextLastTestedAt = now;
   }
 
   if (existing) {
-    db.prepare(
-      `UPDATE project_processing_config
-       SET processing_mode = ?, provider = ?, model_identifier = ?,
-           ollama_base_url = ?, encrypted_api_key = ?, key_iv = ?, key_auth_tag = ?,
-           has_api_key = ?, configuration_status = ?, last_error = ?, last_tested_at = COALESCE(?, last_tested_at), updated_at = ?
-       WHERE project_id = ?`
-    ).run(
-      processing_mode,
-      provider,
-      model,
-      nextOllamaUrl,
-      encryptedKey,
-      keyIv,
-      keyAuthTag,
-      hasApiKey,
-      nextStatus,
-      nextLastError,
-      nextLastTestedAt,
-      now,
-      project.id
-    );
+    await db
+      .prepare(
+        `UPDATE project_processing_config
+         SET processing_mode = ?, provider = ?, model_identifier = ?,
+             ollama_base_url = ?, encrypted_api_key = ?, key_iv = ?, key_auth_tag = ?,
+             has_api_key = ?, configuration_status = ?, last_error = ?, last_tested_at = COALESCE(?, last_tested_at), updated_at = ?
+         WHERE project_id = ?`
+      )
+      .run(
+        processing_mode,
+        provider,
+        model,
+        nextOllamaUrl,
+        encryptedKey,
+        keyIv,
+        keyAuthTag,
+        hasApiKey,
+        nextStatus,
+        nextLastError,
+        nextLastTestedAt,
+        now,
+        project.id
+      );
   } else {
-    db.prepare(
-      `INSERT INTO project_processing_config (
-        id, project_id, processing_mode, provider, model_identifier,
-        ollama_base_url, encrypted_api_key, key_iv, key_auth_tag,
-        has_api_key, configuration_status, last_error, last_tested_at, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      `cfg_${crypto.randomUUID().slice(0, 12)}`,
-      project.id,
-      processing_mode,
-      provider,
-      model,
-      nextOllamaUrl,
-      encryptedKey,
-      keyIv,
-      keyAuthTag,
-      hasApiKey,
-      nextStatus,
-      nextLastError,
-      nextLastTestedAt,
-      now,
-      now
-    );
+    await db
+      .prepare(
+        `INSERT INTO project_processing_config (
+          id, project_id, processing_mode, provider, model_identifier,
+          ollama_base_url, encrypted_api_key, key_iv, key_auth_tag,
+          has_api_key, configuration_status, last_error, last_tested_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        `cfg_${crypto.randomUUID().slice(0, 12)}`,
+        project.id,
+        processing_mode,
+        provider,
+        model,
+        nextOllamaUrl,
+        encryptedKey,
+        keyIv,
+        keyAuthTag,
+        hasApiKey,
+        nextStatus,
+        nextLastError,
+        nextLastTestedAt,
+        now,
+        now
+      );
   }
 
-  db.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").run(
-    now,
-    project.id
-  );
+  await db
+    .prepare("UPDATE projects SET updated_at = ? WHERE id = ?")
+    .run(now, project.id);
 
-  const updated = db
+  const updated = (await db
     .prepare("SELECT * FROM project_processing_config WHERE project_id = ?")
-    .get(project.id) as unknown as ConfigRow;
+    .get<ConfigRow>(project.id))!;
   triggerProjectCloudSync(project.id);
   res.json({ config: sanitizeConfig(updated) });
 });
 
 projectsRouter.post("/:id/config/test", async (req: Request, res: Response) => {
-  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "config");
+  const access = await assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "config");
   if (!access) return;
   const project = access.project;
 
   const db = getDb();
-  const cfg = db
+  const cfg = await db
     .prepare("SELECT * FROM project_processing_config WHERE project_id = ?")
-    .get(project.id) as ConfigRow | undefined;
+    .get<ConfigRow>(project.id);
 
   if (!cfg) {
     res.status(400).json({ error: "Project processing configuration missing." });
@@ -591,22 +664,42 @@ projectsRouter.post("/:id/config/test", async (req: Request, res: Response) => {
     }
     result = await testSarvamConnection(plaintextKey);
   } else {
+    let ollamaKey = getCentralOllamaApiKey() || null;
+    if (
+      cfg.has_api_key &&
+      cfg.encrypted_api_key &&
+      cfg.key_iv &&
+      cfg.key_auth_tag
+    ) {
+      try {
+        ollamaKey = decryptSecret(
+          cfg.encrypted_api_key,
+          cfg.key_iv,
+          cfg.key_auth_tag
+        );
+      } catch {
+        // fallback
+      }
+    }
     result = await testOllamaConnection(
       cfg.ollama_base_url,
-      cfg.model_identifier
+      cfg.model_identifier,
+      ollamaKey
     );
   }
 
   const lastError = result.status === "Connected" ? null : result.detail;
-  db.prepare(
-    `UPDATE project_processing_config
-     SET configuration_status = ?, last_error = ?, last_tested_at = ?, updated_at = ?
-     WHERE project_id = ?`
-  ).run(result.status, lastError, now, now, project.id);
+  await db
+    .prepare(
+      `UPDATE project_processing_config
+       SET configuration_status = ?, last_error = ?, last_tested_at = ?, updated_at = ?
+       WHERE project_id = ?`
+    )
+    .run(result.status, lastError, now, now, project.id);
 
-  const updated = db
+  const updated = (await db
     .prepare("SELECT * FROM project_processing_config WHERE project_id = ?")
-    .get(project.id) as unknown as ConfigRow;
+    .get<ConfigRow>(project.id))!;
 
   res.json({
     test_result: result,

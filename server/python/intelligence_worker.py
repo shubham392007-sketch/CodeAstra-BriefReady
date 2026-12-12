@@ -18,10 +18,14 @@ def safe_collection_name(project_id: str) -> str:
 
 def http_json(url: str, payload: Dict[str, Any], timeout: int = 45) -> Dict[str, Any]:
     data = json.dumps(payload).encode("utf-8")
+    headers: Dict[str, str] = {"Content-Type": "application/json"}
+    ollama_api_key = os.environ.get("OLLAMA_API_KEY", "").strip()
+    if ollama_api_key:
+        headers["Authorization"] = f"Bearer {ollama_api_key}"
     req = urllib.request.Request(
         url,
         data=data,
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
     host = (urllib.parse.urlparse(url).hostname or "").lower()

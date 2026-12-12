@@ -73,11 +73,11 @@ test("Phase 1 Real Project Input & Processing Configuration Acceptance Suite", a
 
   // Confirm API key is NEVER exposed in response JSON and IS encrypted in SQLite
   assert.equal(JSON.stringify(onlineBody).includes(secretSarvamKey), false);
-  const rawCfg = getDb()
+  const rawCfg = (await getDb()
     .prepare(
       "SELECT encrypted_api_key FROM project_processing_config WHERE project_id = ?"
     )
-    .get(onlineBody.project.id) as { encrypted_api_key: string };
+    .get(onlineBody.project.id)) as { encrypted_api_key: string };
   assert.ok(rawCfg.encrypted_api_key);
   assert.notEqual(rawCfg.encrypted_api_key, secretSarvamKey);
 

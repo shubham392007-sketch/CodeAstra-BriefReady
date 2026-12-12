@@ -15,7 +15,7 @@ import {
   type Phase5BriefSection,
 } from "../briefs/generator.js";
 import { triggerProjectCloudSync } from "../cloudSync.js";
-import { getDb } from "../db.js";
+import { getDb, withTransaction } from "../db.js";
 import {
   BUCKET_GENERATED,
   buildGeneratedObjectPath,
@@ -42,14 +42,14 @@ briefsRouter.use((req, res, next) => {
   next();
 });
 
-briefsRouter.get("/", (req: Request, res: Response) => {
-  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
+briefsRouter.get("/", async (req: Request, res: Response) => {
+  const access = await assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
   if (!access) return;
-  res.json(getFullBriefState(access.project.id));
+  res.json(await getFullBriefState(access.project.id));
 });
 
-briefsRouter.post("/generate", (req: Request, res: Response) => {
-  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+briefsRouter.post("/generate", async (req: Request, res: Response) => {
+  const access = await assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
   if (!access) return;
   const project = access.project;
   try {
@@ -63,7 +63,7 @@ briefsRouter.post("/generate", (req: Request, res: Response) => {
         ? req.body.change_summary.trim()
         : "Generated evidence-backed brief from latest analysis.";
 
-    const state = generateOrUpdateProjectBrief({
+    const state = await generateOrUpdateProjectBrief({
       projectId: project.id,
       createdBy: req.user!.displayName || req.user!.email,
       changeSummary,
@@ -79,12 +79,12 @@ briefsRouter.post("/generate", (req: Request, res: Response) => {
 
 briefsRouter.post(
   "/sections/:sectionId/regenerate",
-  (req: Request, res: Response) => {
-    const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+  async (req: Request, res: Response) => {
+    const access = await assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
     if (!access) return;
     const project = access.project;
     try {
-      const state = regenerateSingleBriefSection({
+      const state = await regenerateSingleBriefSection({
         projectId: project.id,
         sectionId: paramStr(req.params.sectionId),
         createdBy: req.user!.displayName || req.user!.email,
@@ -99,12 +99,12 @@ briefsRouter.post(
   }
 );
 
-briefsRouter.put("/", (req: Request, res: Response) => {
-  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+briefsRouter.put("/", async (req: Request, res: Response) => {
+  const access = await assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
   if (!access) return;
   const project = access.project;
 
-  const current = getFullBriefState(project.id);
+  const current = await getFullBriefState(project.id);
   if (!current.brief) {
     res.status(404).json({ error: "No brief draft found for this project." });
     return;
@@ -172,73 +172,70 @@ briefsRouter.put("/", (req: Request, res: Response) => {
     });
   }
 
-  const db = getDb();
   const shouldCreateVersion =
     Boolean(create_version) || (!autosave && significantEdit);
 
   let nextVersionNum = current.brief.current_version_number;
-  db.exec("BEGIN");
-  try {
+  await withTransaction(async (tx) => {
     if (shouldCreateVersion) {
-      const maxRow = db
+      const maxRow = await tx
         .prepare(
           "SELECT MAX(version_number) AS max_v FROM brief_versions WHERE project_id = ?"
         )
-        .get(project.id) as { max_v: number | null };
-      nextVersionNum = (maxRow?.max_v ?? 0) + 1;
+        .get<{ max_v: number | null }>(project.id);
+      nextVersionNum = Number(maxRow?.max_v ?? 0) + 1;
 
-      db.prepare(
-        `INSERT INTO brief_versions (
-          id, brief_id, project_id, version_number, executive_summary,
-          sections_json, checklist_json, created_by, change_summary, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        `bver_${crypto.randomUUID().slice(0, 12)}`,
-        current.brief.id,
-        project.id,
-        nextVersionNum,
-        nextSummary,
-        JSON.stringify(nextSections),
-        JSON.stringify(current.checklist),
-        req.user!.displayName || req.user!.email,
-        typeof change_summary === "string" && change_summary.trim()
-          ? change_summary.trim()
-          : "Edited brief sections in Brief Studio.",
-        now
-      );
+      await tx
+        .prepare(
+          `INSERT INTO brief_versions (
+            id, brief_id, project_id, version_number, executive_summary,
+            sections_json, checklist_json, created_by, change_summary, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          `bver_${crypto.randomUUID().slice(0, 12)}`,
+          current.brief!.id,
+          project.id,
+          nextVersionNum,
+          nextSummary,
+          JSON.stringify(nextSections),
+          JSON.stringify(current.checklist),
+          req.user!.displayName || req.user!.email,
+          typeof change_summary === "string" && change_summary.trim()
+            ? change_summary.trim()
+            : "Edited brief sections in Brief Studio.",
+          now
+        );
     }
 
-    db.prepare(
-      `UPDATE brief_drafts
-       SET executive_summary = ?, sections_json = ?,
-           current_version_number = ?,
-           last_autosaved_at = CASE WHEN ? THEN ? ELSE last_autosaved_at END,
-           updated_at = ?
-       WHERE id = ?`
-    ).run(
-      nextSummary,
-      JSON.stringify(nextSections),
-      nextVersionNum,
-      autosave ? 1 : 0,
-      now,
-      now,
-      current.brief.id
-    );
+    await tx
+      .prepare(
+        `UPDATE brief_drafts
+         SET executive_summary = ?, sections_json = ?,
+             current_version_number = ?,
+             last_autosaved_at = CASE WHEN ? = 1 THEN ? ELSE last_autosaved_at END,
+             updated_at = ?
+         WHERE id = ?`
+      )
+      .run(
+        nextSummary,
+        JSON.stringify(nextSections),
+        nextVersionNum,
+        autosave ? 1 : 0,
+        now,
+        now,
+        current.brief!.id
+      );
+  });
 
-    db.exec("COMMIT");
-  } catch (err) {
-    db.exec("ROLLBACK");
-    throw err;
-  }
-
-  res.json(getFullBriefState(project.id));
+  res.json(await getFullBriefState(project.id));
 });
 
-briefsRouter.post("/versions", (req: Request, res: Response) => {
-  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+briefsRouter.post("/versions", async (req: Request, res: Response) => {
+  const access = await assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
   if (!access) return;
   const project = access.project;
-  const current = getFullBriefState(project.id);
+  const current = await getFullBriefState(project.id);
   if (!current.brief) {
     res.status(404).json({ error: "No brief draft found." });
     return;
@@ -252,65 +249,61 @@ briefsRouter.post("/versions", (req: Request, res: Response) => {
 
   const db = getDb();
   const now = new Date().toISOString();
-  const maxRow = db
+  const maxRow = await db
     .prepare(
       "SELECT MAX(version_number) AS max_v FROM brief_versions WHERE project_id = ?"
     )
-    .get(project.id) as { max_v: number | null };
-  const nextVersionNum = (maxRow?.max_v ?? 0) + 1;
+    .get<{ max_v: number | null }>(project.id);
+  const nextVersionNum = Number(maxRow?.max_v ?? 0) + 1;
 
-  db.exec("BEGIN");
-  try {
-    db.prepare(
-      `INSERT INTO brief_versions (
-        id, brief_id, project_id, version_number, executive_summary,
-        sections_json, checklist_json, created_by, change_summary, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      `bver_${crypto.randomUUID().slice(0, 12)}`,
-      current.brief.id,
-      project.id,
-      nextVersionNum,
-      current.brief.executive_summary,
-      JSON.stringify(current.brief.sections),
-      JSON.stringify(current.checklist),
-      req.user!.displayName || req.user!.email,
-      changeSummary,
-      now
-    );
+  await withTransaction(async (tx) => {
+    await tx
+      .prepare(
+        `INSERT INTO brief_versions (
+          id, brief_id, project_id, version_number, executive_summary,
+          sections_json, checklist_json, created_by, change_summary, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        `bver_${crypto.randomUUID().slice(0, 12)}`,
+        current.brief!.id,
+        project.id,
+        nextVersionNum,
+        current.brief!.executive_summary,
+        JSON.stringify(current.brief!.sections),
+        JSON.stringify(current.checklist),
+        req.user!.displayName || req.user!.email,
+        changeSummary,
+        now
+      );
 
-    db.prepare(
-      "UPDATE brief_drafts SET current_version_number = ?, updated_at = ? WHERE id = ?"
-    ).run(nextVersionNum, now, current.brief.id);
+    await tx
+      .prepare(
+        "UPDATE brief_drafts SET current_version_number = ?, updated_at = ? WHERE id = ?"
+      )
+      .run(nextVersionNum, now, current.brief!.id);
+  });
 
-    db.exec("COMMIT");
-  } catch (err) {
-    db.exec("ROLLBACK");
-    throw err;
-  }
-
-  res.status(201).json(getFullBriefState(project.id));
+  res.status(201).json(await getFullBriefState(project.id));
 });
 
 briefsRouter.post(
   "/versions/:versionId/restore",
-  (req: Request, res: Response) => {
-    const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+  async (req: Request, res: Response) => {
+    const access = await assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
     if (!access) return;
     const project = access.project;
     const db = getDb();
-    const targetVer = db
+    const targetVer = await db
       .prepare("SELECT * FROM brief_versions WHERE id = ? AND project_id = ?")
-      .get(paramStr(req.params.versionId), project.id) as
-      | {
-          id: string;
-          brief_id: string;
-          version_number: number;
-          executive_summary: string;
-          sections_json: string;
-          checklist_json: string;
-        }
-      | undefined;
+      .get<{
+        id: string;
+        brief_id: string;
+        version_number: number;
+        executive_summary: string;
+        sections_json: string;
+        checklist_json: string;
+      }>(paramStr(req.params.versionId), project.id);
 
     if (!targetVer) {
       res.status(404).json({ error: "Brief version not found." });
@@ -318,60 +311,58 @@ briefsRouter.post(
     }
 
     const now = new Date().toISOString();
-    const maxRow = db
+    const maxRow = await db
       .prepare(
         "SELECT MAX(version_number) AS max_v FROM brief_versions WHERE project_id = ?"
       )
-      .get(project.id) as { max_v: number | null };
-    const nextVersionNum = (maxRow?.max_v ?? 0) + 1;
+      .get<{ max_v: number | null }>(project.id);
+    const nextVersionNum = Number(maxRow?.max_v ?? 0) + 1;
 
-    db.exec("BEGIN");
-    try {
-      db.prepare(
-        `UPDATE brief_drafts
-         SET executive_summary = ?, sections_json = ?, current_version_number = ?, updated_at = ?
-         WHERE id = ?`
-      ).run(
-        targetVer.executive_summary,
-        targetVer.sections_json,
-        nextVersionNum,
-        now,
-        targetVer.brief_id
-      );
+    await withTransaction(async (tx) => {
+      await tx
+        .prepare(
+          `UPDATE brief_drafts
+           SET executive_summary = ?, sections_json = ?, current_version_number = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(
+          targetVer.executive_summary,
+          targetVer.sections_json,
+          nextVersionNum,
+          now,
+          targetVer.brief_id
+        );
 
-      db.prepare(
-        `INSERT INTO brief_versions (
-          id, brief_id, project_id, version_number, executive_summary,
-          sections_json, checklist_json, created_by, change_summary, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        `bver_${crypto.randomUUID().slice(0, 12)}`,
-        targetVer.brief_id,
-        project.id,
-        nextVersionNum,
-        targetVer.executive_summary,
-        targetVer.sections_json,
-        targetVer.checklist_json,
-        req.user!.displayName || req.user!.email,
-        `Restored snapshot from v${targetVer.version_number}.`,
-        now
-      );
+      await tx
+        .prepare(
+          `INSERT INTO brief_versions (
+            id, brief_id, project_id, version_number, executive_summary,
+            sections_json, checklist_json, created_by, change_summary, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          `bver_${crypto.randomUUID().slice(0, 12)}`,
+          targetVer.brief_id,
+          project.id,
+          nextVersionNum,
+          targetVer.executive_summary,
+          targetVer.sections_json,
+          targetVer.checklist_json,
+          req.user!.displayName || req.user!.email,
+          `Restored snapshot from v${targetVer.version_number}.`,
+          now
+        );
+    });
 
-      db.exec("COMMIT");
-    } catch (err) {
-      db.exec("ROLLBACK");
-      throw err;
-    }
-
-    res.json(getFullBriefState(project.id));
+    res.json(await getFullBriefState(project.id));
   }
 );
 
-briefsRouter.post("/checklist", (req: Request, res: Response) => {
-  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+briefsRouter.post("/checklist", async (req: Request, res: Response) => {
+  const access = await assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
   if (!access) return;
   const project = access.project;
-  const state = getFullBriefState(project.id);
+  const state = await getFullBriefState(project.id);
   if (!state.brief) {
     res.status(404).json({ error: "Generate a brief first." });
     return;
@@ -386,37 +377,39 @@ briefsRouter.post("/checklist", (req: Request, res: Response) => {
 
   const now = new Date().toISOString();
   const db = getDb();
-  db.prepare(
-    `INSERT INTO brief_checklist_items (
-      id, brief_id, project_id, description, category, priority,
-      related_requirement_id, related_req_code, evidence_refs_json,
-      completed, is_custom, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, '[]', 0, 1, ?, ?)`
-  ).run(
-    `chk_${crypto.randomUUID().slice(0, 12)}`,
-    state.brief.id,
-    project.id,
-    description.trim(),
-    String(category),
-    ["high", "medium", "low"].includes(priority) ? priority : "medium",
-    now,
-    now
-  );
+  await db
+    .prepare(
+      `INSERT INTO brief_checklist_items (
+        id, brief_id, project_id, description, category, priority,
+        related_requirement_id, related_req_code, evidence_refs_json,
+        completed, is_custom, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, '[]', 0, 1, ?, ?)`
+    )
+    .run(
+      `chk_${crypto.randomUUID().slice(0, 12)}`,
+      state.brief.id,
+      project.id,
+      description.trim(),
+      String(category),
+      ["high", "medium", "low"].includes(priority) ? priority : "medium",
+      now,
+      now
+    );
 
-  res.status(201).json(getFullBriefState(project.id));
+  res.status(201).json(await getFullBriefState(project.id));
 });
 
-briefsRouter.patch("/checklist/:itemId", (req: Request, res: Response) => {
-  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+briefsRouter.patch("/checklist/:itemId", async (req: Request, res: Response) => {
+  const access = await assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
   if (!access) return;
   const project = access.project;
   const itemId = paramStr(req.params.itemId);
   const db = getDb();
-  const existing = db
+  const existing = await db
     .prepare(
       "SELECT * FROM brief_checklist_items WHERE id = ? AND project_id = ?"
     )
-    .get(itemId, project.id) as Record<string, unknown> | undefined;
+    .get<Record<string, unknown>>(itemId, project.id);
   if (!existing) {
     res.status(404).json({ error: "Checklist item not found." });
     return;
@@ -424,45 +417,49 @@ briefsRouter.patch("/checklist/:itemId", (req: Request, res: Response) => {
 
   const { completed, description, priority, category } = req.body ?? {};
   const now = new Date().toISOString();
-  db.prepare(
-    `UPDATE brief_checklist_items
-     SET completed = ?, description = ?, priority = ?, category = ?, updated_at = ?
-     WHERE id = ?`
-  ).run(
-    typeof completed === "boolean"
-      ? completed
-        ? 1
-        : 0
-      : Number(existing.completed),
-    typeof description === "string" && description.trim()
-      ? description.trim()
-      : String(existing.description),
-    ["high", "medium", "low"].includes(priority)
-      ? priority
-      : String(existing.priority),
-    typeof category === "string" && category.trim()
-      ? category.trim()
-      : String(existing.category),
-    now,
-    itemId
-  );
+  await db
+    .prepare(
+      `UPDATE brief_checklist_items
+       SET completed = ?, description = ?, priority = ?, category = ?, updated_at = ?
+       WHERE id = ?`
+    )
+    .run(
+      typeof completed === "boolean"
+        ? completed
+          ? 1
+          : 0
+        : Number(existing.completed),
+      typeof description === "string" && description.trim()
+        ? description.trim()
+        : String(existing.description),
+      ["high", "medium", "low"].includes(priority)
+        ? priority
+        : String(existing.priority),
+      typeof category === "string" && category.trim()
+        ? category.trim()
+        : String(existing.category),
+      now,
+      itemId
+    );
 
-  res.json(getFullBriefState(project.id));
+  res.json(await getFullBriefState(project.id));
 });
 
-briefsRouter.delete("/checklist/:itemId", (req: Request, res: Response) => {
-  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+briefsRouter.delete("/checklist/:itemId", async (req: Request, res: Response) => {
+  const access = await assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
   if (!access) return;
   const project = access.project;
   const db = getDb();
-  db.prepare(
-    "DELETE FROM brief_checklist_items WHERE id = ? AND project_id = ?"
-  ).run(paramStr(req.params.itemId), project.id);
-  res.json(getFullBriefState(project.id));
+  await db
+    .prepare(
+      "DELETE FROM brief_checklist_items WHERE id = ? AND project_id = ?"
+    )
+    .run(paramStr(req.params.itemId), project.id);
+  res.json(await getFullBriefState(project.id));
 });
 
 briefsRouter.post("/exports", async (req: Request, res: Response) => {
-  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+  const access = await assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
   if (!access) return;
   const project = access.project;
   const format = String(req.body?.format || "").toLowerCase() as ExportFormat;
@@ -484,9 +481,9 @@ briefsRouter.post("/exports", async (req: Request, res: Response) => {
 
     if (isSupabaseConfigured()) {
       const db = getDb();
-      const row = db
+      const row = await db
         .prepare("SELECT file_path FROM brief_exports WHERE id = ?")
-        .get(exportRecord.id) as { file_path: string } | undefined;
+        .get<{ file_path: string }>(exportRecord.id);
       if (row && fs.existsSync(row.file_path)) {
         const mimeMap: Record<ExportFormat, string> = {
           pdf: "application/pdf",
@@ -511,9 +508,11 @@ briefsRouter.post("/exports", async (req: Request, res: Response) => {
           });
           storageBucket = BUCKET_GENERATED;
           storageObjectPath = objectPath;
-          db.prepare(
-            "UPDATE brief_exports SET storage_bucket = ?, storage_object_path = ? WHERE id = ?"
-          ).run(BUCKET_GENERATED, objectPath, exportRecord.id);
+          await db
+            .prepare(
+              "UPDATE brief_exports SET storage_bucket = ?, storage_object_path = ?, file_path = '' WHERE id = ?"
+            )
+            .run(BUCKET_GENERATED, objectPath, exportRecord.id);
         } finally {
           fs.rmSync(row.file_path, { force: true });
         }
@@ -537,17 +536,18 @@ briefsRouter.post("/exports", async (req: Request, res: Response) => {
 briefsRouter.get(
   "/exports/:exportId/signed-url",
   async (req: Request, res: Response) => {
-    const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
+    const access = await assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
     if (!access) return;
     const project = access.project;
     const db = getDb();
-    const record = db
+    const record = await db
       .prepare(
         "SELECT storage_bucket, storage_object_path FROM brief_exports WHERE id = ? AND project_id = ?"
       )
-      .get(paramStr(req.params.exportId), project.id) as
-      | { storage_bucket?: string | null; storage_object_path?: string | null }
-      | undefined;
+      .get<{ storage_bucket?: string | null; storage_object_path?: string | null }>(
+        paramStr(req.params.exportId),
+        project.id
+      );
 
     if (!record?.storage_bucket || !record?.storage_object_path) {
       res.status(404).json({ error: "Private export object not found." });
@@ -573,23 +573,21 @@ briefsRouter.get(
 briefsRouter.get(
   "/exports/:exportId/download",
   async (req: Request, res: Response) => {
-    const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
+    const access = await assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
     if (!access) return;
     const project = access.project;
     const db = getDb();
-    const record = db
+    const record = await db
       .prepare(
         "SELECT * FROM brief_exports WHERE id = ? AND project_id = ?"
       )
-      .get(paramStr(req.params.exportId), project.id) as
-      | {
-          filename: string;
-          file_path: string;
-          storage_bucket?: string | null;
-          storage_object_path?: string | null;
-          format: ExportFormat;
-        }
-      | undefined;
+      .get<{
+        filename: string;
+        file_path: string;
+        storage_bucket?: string | null;
+        storage_object_path?: string | null;
+        format: ExportFormat;
+      }>(paramStr(req.params.exportId), project.id);
 
     if (!record) {
       res.status(404).json({ error: "Exported file not found." });

@@ -1,14 +1,21 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import multer from "multer";
-import { getDb, STORAGE_DIR } from "../db.js";
+import { getDb, isPostgresAuthoritative, STORAGE_DIR } from "../db.js";
 
 export const MARKETPLACE_UPLOAD_DIR = path.resolve(
   path.dirname(STORAGE_DIR),
   "marketplace"
 );
-fs.mkdirSync(MARKETPLACE_UPLOAD_DIR, { recursive: true });
+
+export function getMarketplaceUploadDir(): string {
+  if (isPostgresAuthoritative()) {
+    return path.join(os.tmpdir(), "briefready-marketplace-staging");
+  }
+  return MARKETPLACE_UPLOAD_DIR;
+}
 
 export const ALLOWED_MARKETPLACE_EXTENSIONS = new Set([
   ".pdf",
@@ -30,8 +37,11 @@ export const ALLOWED_MARKETPLACE_MIMES = new Set([
 export function createMarketplaceUpload() {
   return multer({
     storage: multer.diskStorage({
-      destination: (_req, _file, callback) =>
-        callback(null, MARKETPLACE_UPLOAD_DIR),
+      destination: (_req, _file, callback) => {
+        const dir = getMarketplaceUploadDir();
+        fs.mkdirSync(dir, { recursive: true });
+        callback(null, dir);
+      },
       filename: (_req, file, callback) =>
         callback(
           null,
@@ -120,14 +130,18 @@ export interface MarketplaceProfileRow {
   show_briefready_projects: number;
   allow_client_view_profile: number;
   account_role?: string;
+  hourly_rate?: number | null;
+  categories_json?: string;
+  languages_json?: string;
+  published_at?: string | null;
   updated_at: string;
 }
 
-export function profileFor(userId: string) {
+export async function profileFor(userId: string) {
   const db = getDb();
-  const row = db
+  const row = await db
     .prepare("SELECT * FROM marketplace_profiles WHERE user_id = ?")
-    .get(userId) as MarketplaceProfileRow | undefined;
+    .get<MarketplaceProfileRow>(userId);
   const profile = row ?? {
     user_id: userId,
     display_name: "",
@@ -145,19 +159,23 @@ export function profileFor(userId: string) {
     show_briefready_projects: 0,
     allow_client_view_profile: 0,
     account_role: "freelancer",
+    hourly_rate: null,
+    categories_json: "[]",
+    languages_json: "[]",
+    published_at: null,
     updated_at: "",
   };
   const projects = profile.show_briefready_projects
-    ? (db
+    ? await db
         .prepare(
           "SELECT id, name, category, description FROM projects WHERE owner_id = ? ORDER BY updated_at DESC LIMIT 12"
         )
-        .all(userId) as Array<{
-        id: string;
-        name: string;
-        category: string | null;
-        description: string | null;
-      }>)
+        .all<{
+          id: string;
+          name: string;
+          category: string | null;
+          description: string | null;
+        }>(userId)
     : [];
   return {
     userId,
@@ -179,12 +197,16 @@ export function profileFor(userId: string) {
     allowClientViewProfile: Boolean(profile.allow_client_view_profile),
     showBriefReadyProjects: Boolean(profile.show_briefready_projects),
     briefReadyProjects: projects,
+    hourlyRate: profile.hourly_rate ?? null,
+    categories: parseJson<string[]>(profile.categories_json, []),
+    languages: parseJson<string[]>(profile.languages_json, []),
+    publishedAt: profile.published_at ?? null,
     updatedAt: profile.updated_at || "",
   };
 }
 
-export function profileForClient(userId: string) {
-  const profile = profileFor(userId);
+export async function profileForClient(userId: string) {
+  const profile = await profileFor(userId);
   if (profile.allowClientViewProfile) return profile;
   return {
     ...profile,
@@ -195,6 +217,9 @@ export function profileForClient(userId: string) {
     location: "",
     bio: "",
     skills: [],
+    categories: [],
+    languages: [],
+    hourlyRate: null,
     githubUrl: "",
     linkedinUrl: "",
     instagramUrl: "",
@@ -223,14 +248,19 @@ export interface ListingRow {
   deadline?: string | null;
   experience_level?: string;
   work_mode?: string;
+  revision?: number;
+  idempotency_key?: string | null;
+  scope?: string;
+  deliverables_json?: string;
+  screening_questions_json?: string;
   created_at: string;
   updated_at: string;
 }
 
-export function listingById(id: string) {
+export async function listingById(id: string): Promise<ListingRow | undefined> {
   return getDb()
     .prepare("SELECT * FROM marketplace_listings WHERE id = ?")
-    .get(id) as ListingRow | undefined;
+    .get<ListingRow>(id);
 }
 
 export function resolveLifecycleStatus(
@@ -243,31 +273,33 @@ export function resolveLifecycleStatus(
   return row.status === "open" ? "open" : "closed";
 }
 
-export function serializeListing(row: ListingRow) {
+export async function serializeListing(row: ListingRow) {
   const db = getDb();
-  const owner = db
-    .prepare("SELECT display_name FROM marketplace_profiles WHERE user_id = ?")
-    .get(row.owner_id) as { display_name: string } | undefined;
-  const counts = db
-    .prepare(
-      "SELECT COUNT(*) AS total FROM marketplace_applications WHERE listing_id = ?"
-    )
-    .get(row.id) as { total: number };
-  const pending = db
-    .prepare(
-      "SELECT COUNT(*) AS total FROM marketplace_applications WHERE listing_id = ? AND status IN ('submitted', 'changes_requested')"
-    )
-    .get(row.id) as { total: number };
-  const attachments = db
-    .prepare(
-      "SELECT id, original_name, mime_type, file_size FROM marketplace_attachments WHERE listing_id = ? ORDER BY created_at"
-    )
-    .all(row.id) as Array<{
-    id: string;
-    original_name: string;
-    mime_type: string;
-    file_size: number;
-  }>;
+  const [owner, counts, pending, attachments] = await Promise.all([
+    db
+      .prepare("SELECT display_name FROM marketplace_profiles WHERE user_id = ?")
+      .get<{ display_name: string }>(row.owner_id),
+    db
+      .prepare(
+        "SELECT COUNT(*) AS total FROM marketplace_applications WHERE listing_id = ?"
+      )
+      .get<{ total: number }>(row.id),
+    db
+      .prepare(
+        "SELECT COUNT(*) AS total FROM marketplace_applications WHERE listing_id = ? AND status IN ('submitted', 'changes_requested')"
+      )
+      .get<{ total: number }>(row.id),
+    db
+      .prepare(
+        "SELECT id, original_name, mime_type, file_size FROM marketplace_attachments WHERE listing_id = ? ORDER BY created_at"
+      )
+      .all<{
+        id: string;
+        original_name: string;
+        mime_type: string;
+        file_size: number;
+      }>(row.id),
+  ]);
   return {
     id: row.id,
     ownerId: row.owner_id,
@@ -290,10 +322,14 @@ export function serializeListing(row: ListingRow) {
     location: row.location,
     status: row.status,
     lifecycleStatus: resolveLifecycleStatus(row),
+    revision: Number(row.revision ?? 1),
+    scope: row.scope || "",
+    deliverables: parseJson<string[]>(row.deliverables_json, []),
+    screeningQuestions: parseJson<string[]>(row.screening_questions_json, []),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
-    applicationCount: counts.total,
-    pendingCount: pending.total,
+    applicationCount: Number(counts?.total ?? 0),
+    pendingCount: Number(pending?.total ?? 0),
     attachments: attachments.map((item) => ({
       id: item.id,
       name: item.original_name,
@@ -321,13 +357,16 @@ export interface ApplicationRow {
   display_name?: string;
 }
 
-export function isParticipant(applicationId: string, userId: string) {
+export async function isParticipant(
+  applicationId: string,
+  userId: string
+): Promise<(ApplicationRow & { owner_id: string }) | undefined> {
   return getDb()
     .prepare(
       `SELECT a.*, l.owner_id FROM marketplace_applications a
        JOIN marketplace_listings l ON l.id = a.listing_id WHERE a.id = ?`
     )
-    .get(applicationId) as (ApplicationRow & { owner_id: string }) | undefined;
+    .get<ApplicationRow & { owner_id: string }>(applicationId);
 }
 
 export interface StatusHistoryEntry {
@@ -363,22 +402,24 @@ export function appendStatusHistory(
   return JSON.stringify([...list, entry]);
 }
 
-export function syncMarketplaceIdentity(
+export async function syncMarketplaceIdentity(
   userId: string,
   displayName: string,
   accountRole: "freelancer" | "client"
-): void {
+): Promise<void> {
   const cleanDisplayName = (displayName || "").trim();
   const db = getDb();
   const now = new Date().toISOString();
-  db.prepare(
-    `INSERT INTO marketplace_profiles (user_id, display_name, account_role, updated_at)
-     VALUES (?, ?, ?, ?)
-     ON CONFLICT(user_id) DO UPDATE SET
-       display_name = CASE
-         WHEN excluded.display_name <> '' THEN excluded.display_name
-         ELSE marketplace_profiles.display_name
-       END,
-       account_role = excluded.account_role`
-  ).run(userId, cleanDisplayName, accountRole, now);
+  await db
+    .prepare(
+      `INSERT INTO marketplace_profiles (user_id, display_name, account_role, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         display_name = CASE
+           WHEN excluded.display_name <> '' THEN excluded.display_name
+           ELSE marketplace_profiles.display_name
+         END,
+         account_role = excluded.account_role`
+    )
+    .run(userId, cleanDisplayName, accountRole, now);
 }

@@ -3,6 +3,8 @@ export type ProviderName = "sarvam" | "ollama";
 
 export interface ProcessingCapabilities {
   cloud_deployment: boolean;
+  authoritative_database?: "postgres" | "sqlite";
+  vector_backend?: "pgvector" | "chromadb";
   online: {
     available: boolean;
     provider: "sarvam";

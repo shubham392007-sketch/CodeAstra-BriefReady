@@ -8,6 +8,7 @@ import {
   History,
   MessageSquareQuote,
   Search,
+  Send,
   Sparkles,
   Square,
   X,
@@ -20,7 +21,10 @@ import {
   getClarificationRevisionsApi,
   getLatestAnalysis,
   getProject,
+  listConversationsApi,
+  sendClarificationViaChatApi,
   updateClarificationApi,
+  type ConversationSummary,
 } from "@/lib/api";
 import type {
   ClarificationRevision,
@@ -84,6 +88,43 @@ export const ClarificationsPage: React.FC = () => {
     sentSnapshot: null,
     revisions: [],
   });
+
+  const [sendChatTarget, setSendChatTarget] = useState<RealClarification | null>(null);
+  const [chatConversations, setChatConversations] = useState<ConversationSummary[]>([]);
+  const [selectedChatConvId, setSelectedChatConvId] = useState("");
+  const [sendingToChat, setSendingToChat] = useState(false);
+
+  const openSendToChatModal = async (item: RealClarification) => {
+    setSendChatTarget(item);
+    setSendingToChat(false);
+    try {
+      const list = await listConversationsApi({ filter: "all" });
+      setChatConversations(list);
+      const linked = list.find((c) => c.linkedWorkspaceProjectId === project?.id);
+      setSelectedChatConvId(linked?.id ?? list[0]?.id ?? "");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load conversations.");
+    }
+  };
+
+  const handleConfirmSendToChat = async () => {
+    if (!project || !sendChatTarget || !selectedChatConvId) return;
+    setSendingToChat(true);
+    try {
+      await sendClarificationViaChatApi(project.id, {
+        conversationId: selectedChatConvId,
+        clarificationId: sendChatTarget.id,
+      });
+      setNotice(sendChatTarget.id, "Clarification sent to client via chat.");
+      setSendChatTarget(null);
+      const refreshed = await getLatestAnalysis(project.id);
+      if (refreshed?.clarifications) setClarifications(refreshed.clarifications);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to send clarification via chat.");
+    } finally {
+      setSendingToChat(false);
+    }
+  };
 
   useEffect(() => {
     if (!id) {
@@ -820,6 +861,17 @@ export const ClarificationsPage: React.FC = () => {
                         </span>
                       </button>
                     )}
+
+                    {!isClosed && (
+                      <button
+                        type="button"
+                        onClick={() => void openSendToChatModal(item)}
+                        className="br-btn bg-white px-3 py-1.5 text-[11px] hover:bg-haldi"
+                      >
+                        <Send size={12} />
+                        <span>Send to Client via Chat</span>
+                      </button>
+                    )}
                   </div>
 
                   {isClosed ? (
@@ -916,6 +968,84 @@ export const ClarificationsPage: React.FC = () => {
                   </div>
                 ))
               )}
+            </div>
+          </div>
+        </div>
+      )}
+      {sendChatTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md rounded-lg border-2 border-ink bg-cream p-6 shadow-card space-y-4">
+            <div className="flex items-start justify-between gap-2 border-b border-ink/15 pb-3">
+              <div>
+                <h2 className="font-display text-xl uppercase text-ink">
+                  Send Clarification via Chat
+                </h2>
+                <p className="font-ui text-xs text-ink/70">
+                  Review the exact question before sending it to the client.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSendChatTarget(null)}
+                className="rounded p-1 hover:bg-white"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="rounded border-[1.5px] border-ink bg-white p-3 text-xs text-ink">
+              <p className="font-bold">{sendChatTarget.title}</p>
+              <p className="mt-1 text-ink/80">
+                {questionDrafts[sendChatTarget.id] ??
+                  sendChatTarget.user_edited_question ??
+                  sendChatTarget.question}
+              </p>
+            </div>
+
+            <div>
+              <label className="block font-mono text-[10px] font-bold uppercase text-ink/65 mb-1">
+                Target Conversation
+              </label>
+              {chatConversations.length === 0 ? (
+                <p className="text-xs text-ink/70">
+                  No active conversations found. Link this project from Messages first.
+                </p>
+              ) : (
+                <select
+                  value={selectedChatConvId}
+                  onChange={(e) => setSelectedChatConvId(e.target.value)}
+                  className="w-full rounded border-[1.5px] border-ink bg-white px-2.5 py-2 text-xs text-ink"
+                >
+                  {chatConversations.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.otherParticipant.displayName} — {c.title}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSendChatTarget(null)}
+                className="br-btn bg-white px-3 py-1.5 text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={sendingToChat || !selectedChatConvId}
+                onClick={() => void handleConfirmSendToChat()}
+                className="br-btn br-btn-haldi px-4 py-1.5 text-xs"
+              >
+                <Send size={12} />
+                <span>{sendingToChat ? "Sending..." : "Send Question"}</span>
+              </button>
             </div>
           </div>
         </div>

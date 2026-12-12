@@ -1,10 +1,15 @@
-import { getDb } from "../db.js";
+import { decryptSecret } from "../crypto.js";
+import { getDb, isPostgresAuthoritative } from "../db.js";
 import {
   DEFAULT_EMBEDDING_MODEL,
   DEFAULT_OLLAMA_BASE_URL,
-  isCloudDeployment,
-  isLoopbackUrl,
+  getCentralOllamaApiKey,
+  validateOllamaEndpointUrl,
 } from "../providers.js";
+import {
+  countProjectIndexedChunks,
+  searchPgVectorEvidence,
+} from "./embeddings.js";
 import { runPythonQuery } from "./pipeline.js";
 import type { LocationMetadata } from "./types.js";
 
@@ -44,15 +49,37 @@ export async function searchProjectEvidence(params: {
   const cleanQuery = query.trim();
 
   const db = getDb();
-  const cfg = db
+  const cfg = await db
     .prepare(
-      "SELECT processing_mode, ollama_base_url FROM project_processing_config WHERE project_id = ?"
+      "SELECT processing_mode, ollama_base_url, has_api_key, encrypted_api_key, key_iv, key_auth_tag FROM project_processing_config WHERE project_id = ?"
     )
-    .get(projectId) as
-    | { processing_mode?: "online" | "offline"; ollama_base_url: string | null }
-    | undefined;
+    .get<{
+      processing_mode?: "online" | "offline";
+      ollama_base_url: string | null;
+      has_api_key?: number;
+      encrypted_api_key?: string | null;
+      key_iv?: string | null;
+      key_auth_tag?: string | null;
+    }>(projectId);
   const mode = cfg?.processing_mode ?? "offline";
   const ollamaUrl = cfg?.ollama_base_url || DEFAULT_OLLAMA_BASE_URL;
+  let ollamaApiKey = getCentralOllamaApiKey();
+  if (
+    cfg?.has_api_key &&
+    cfg.encrypted_api_key &&
+    cfg.key_iv &&
+    cfg.key_auth_tag
+  ) {
+    try {
+      ollamaApiKey = decryptSecret(
+        cfg.encrypted_api_key,
+        cfg.key_iv,
+        cfg.key_auth_tag
+      );
+    } catch {
+      // Keep fallback env key if decrypt fails
+    }
+  }
 
   if (!cleanQuery) {
     return {
@@ -60,30 +87,34 @@ export async function searchProjectEvidence(params: {
       semantic_available: mode === "offline",
       retrieval_mode: mode === "offline" ? "hybrid" : "keyword_only",
       embedding_provider:
-        mode === "offline" ? `ollama/${DEFAULT_EMBEDDING_MODEL}` : null,
+        mode === "offline"
+          ? `${isPostgresAuthoritative() ? "pgvector/" : ""}ollama/${DEFAULT_EMBEDDING_MODEL}`
+          : null,
       capability_status:
         mode === "offline" ? "operational" : "cloud_embedding_not_configured",
       capability_detail:
         mode === "offline"
-          ? "Vector semantic retrieval is enabled via local Ollama."
+          ? isPostgresAuthoritative()
+            ? "Vector semantic retrieval is enabled via Supabase pgvector and Ollama."
+            : "Vector semantic retrieval is enabled via local Ollama."
           : "Vector semantic retrieval is unavailable in Online Mode because no cloud embedding provider is configured.",
     };
   }
 
   const sourceLabels = new Map<string, string>();
-  const srcRows = db
+  const srcRows = await db
     .prepare("SELECT id, source_label FROM source_documents WHERE project_id = ?")
-    .all(projectId) as Array<{ id: string; source_label: string }>;
+    .all<{ id: string; source_label: string }>(projectId);
   for (const s of srcRows) sourceLabels.set(s.id, s.source_label);
 
-  // 1. Semantic retrieval via ChromaDB + Ollama nomic-embed-text (Offline Mode ONLY)
+  // 1. Semantic retrieval via Supabase pgvector (prod) or ChromaDB + Ollama nomic-embed-text (local Offline Mode ONLY)
   let semanticAvailable = false;
   let capabilityStatus: RagCapabilityStatus =
     mode === "online" ? "cloud_embedding_not_configured" : "ollama_unreachable";
   let capabilityDetail =
     mode === "online"
       ? "Vector semantic retrieval is unavailable in Online Mode because no cloud embedding provider is configured; returning keyword-matched evidence chunks only."
-      : "Local Ollama embedding service is unreachable; returning keyword-matched evidence chunks only.";
+      : "Ollama embedding service is unreachable; returning keyword-matched evidence chunks only.";
   let embeddingProvider: string | null = null;
 
   const semanticMap = new Map<
@@ -99,10 +130,55 @@ export async function searchProjectEvidence(params: {
   >();
 
   if (mode === "offline") {
-    if (isCloudDeployment() && isLoopbackUrl(ollamaUrl)) {
+    const endpointValidation = validateOllamaEndpointUrl(ollamaUrl);
+    if (!endpointValidation.valid || !endpointValidation.normalizedUrl) {
       semanticAvailable = false;
       capabilityStatus = "ollama_unreachable";
-      capabilityDetail = `Offline vector semantic retrieval is unavailable in cloud deployments because local Ollama (${ollamaUrl}) cannot be reached; returning keyword-matched evidence chunks only.`;
+      capabilityDetail =
+        endpointValidation.reason ||
+        `Offline vector semantic retrieval is unavailable for Ollama endpoint (${ollamaUrl}); returning keyword-matched evidence chunks only.`;
+    } else if (isPostgresAuthoritative()) {
+      try {
+        const matches = await searchPgVectorEvidence(projectId, cleanQuery, {
+          ollamaBaseUrl: endpointValidation.normalizedUrl,
+          ollamaApiKey,
+          embeddingModel: DEFAULT_EMBEDDING_MODEL,
+          topK: topK * 2,
+        });
+        for (const m of matches) {
+          if (sourceId && m.sourceId !== sourceId) continue;
+          semanticMap.set(m.chunkId, {
+            chunk_id: m.chunkId,
+            chunk_text: m.text,
+            source_id: m.sourceId,
+            evidence_ids: [],
+            location_metadata: {
+              source_id: m.sourceId,
+              source_label: sourceLabels.get(m.sourceId) || m.sourceName,
+              source_type: m.fileType,
+              page_number: m.pageNumber ?? null,
+              paragraph_number: null,
+              line_start: null,
+              line_end: null,
+              bounding_box: null,
+            },
+            semantic_score: m.similarity,
+          });
+        }
+        const indexedCount = await countProjectIndexedChunks(projectId);
+        semanticAvailable = true;
+        embeddingProvider = `pgvector/ollama/${DEFAULT_EMBEDDING_MODEL}`;
+        capabilityStatus = "operational";
+        capabilityDetail =
+          indexedCount === 0
+            ? `Supabase pgvector retrieval ready via Ollama (${DEFAULT_EMBEDDING_MODEL}), no vector chunks indexed yet (run re-index to populate embeddings).`
+            : `Hybrid pgvector + keyword retrieval active via Supabase PostgreSQL and Ollama (${DEFAULT_EMBEDDING_MODEL}).`;
+      } catch (err) {
+        semanticAvailable = false;
+        embeddingProvider = null;
+        capabilityStatus = "ollama_unreachable";
+        capabilityDetail = `External Ollama embedding service at ${endpointValidation.normalizedUrl} is unreachable (${err instanceof Error ? err.message : "error"}); returning keyword-matched evidence chunks only.`;
+      }
     } else {
       try {
         const pyRes = (await runPythonQuery({
@@ -110,7 +186,8 @@ export async function searchProjectEvidence(params: {
           query: cleanQuery,
           source_id: sourceId,
           top_k: topK * 2,
-          ollama_url: ollamaUrl,
+          ollama_url: endpointValidation.normalizedUrl,
+          ollama_api_key: ollamaApiKey,
         })) as {
           matches?: Array<{
             chunk_id: string;
@@ -133,12 +210,12 @@ export async function searchProjectEvidence(params: {
         semanticAvailable = false;
         embeddingProvider = null;
         capabilityStatus = "ollama_unreachable";
-        capabilityDetail = `Local Ollama embedding service at ${ollamaUrl} is unreachable; returning keyword-matched evidence chunks only.`;
+        capabilityDetail = `Ollama embedding service at ${endpointValidation.normalizedUrl} is unreachable; returning keyword-matched evidence chunks only.`;
       }
     }
   }
 
-  // 2. Keyword & exact phrase search over SQLite evidence_chunks (strictly project_id scoped)
+  // 2. Keyword & exact phrase search over evidence_chunks (strictly project_id scoped)
   const lowerQuery = cleanQuery.toLowerCase();
   const terms = lowerQuery
     .split(/\s+/)
@@ -152,14 +229,14 @@ export async function searchProjectEvidence(params: {
     sqlParams.push(sourceId);
   }
 
-  const chunkRows = db.prepare(sql).all(...sqlParams) as Array<{
+  const chunkRows = await db.prepare(sql).all<{
     id: string;
     project_id: string;
     source_id: string;
     chunk_text: string;
     evidence_ids: string;
     location_metadata: string;
-  }>;
+  }>(...sqlParams);
 
   const combined = new Map<string, RagSearchResult>();
 

@@ -574,9 +574,9 @@ test(
     assert.equal(await closedAttApplicant.text(), "Valid spec text");
 
     // Cleanup Storage object uploaded for attachment
-    const attRow = getDb()
+    const attRow = (await getDb()
       .prepare("SELECT stored_name, storage_bucket, storage_object_path FROM marketplace_attachments WHERE id = ?")
-      .get(attachmentId) as {
+      .get(attachmentId)) as {
       stored_name: string;
       storage_bucket: string | null;
       storage_object_path: string | null;
@@ -763,13 +763,13 @@ test(
     assert.equal(userListingRes.status, 201);
 
     const db = getDb();
-    const userAtt = db
+    const userAtt = (await db
       .prepare(
         `SELECT a.storage_object_path FROM marketplace_attachments a
          JOIN marketplace_listings l ON l.id = a.listing_id
          WHERE l.owner_id = ?`
       )
-      .get(user.user.id) as { storage_object_path: string | null } | undefined;
+      .get(user.user.id)) as { storage_object_path: string | null } | undefined;
     assert.ok(userAtt?.storage_object_path);
 
     // Wrong confirmation rejected
@@ -796,33 +796,33 @@ test(
 
     assert.equal(
       (
-        db
+        (await db
           .prepare("SELECT COUNT(*) AS c FROM projects WHERE owner_id = ?")
-          .get(user.user.id) as { c: number }
+          .get(user.user.id)) as { c: number }
       ).c,
       0
     );
     assert.equal(
       (
-        db
+        (await db
           .prepare("SELECT COUNT(*) AS c FROM marketplace_listings WHERE owner_id = ?")
-          .get(user.user.id) as { c: number }
+          .get(user.user.id)) as { c: number }
       ).c,
       0
     );
     assert.equal(
       (
-        db
+        (await db
           .prepare("SELECT COUNT(*) AS c FROM marketplace_applications WHERE applicant_id = ?")
-          .get(user.user.id) as { c: number }
+          .get(user.user.id)) as { c: number }
       ).c,
       0
     );
     assert.equal(
       (
-        db
+        (await db
           .prepare("SELECT COUNT(*) AS c FROM marketplace_messages WHERE sender_id = ?")
-          .get(user.user.id) as { c: number }
+          .get(user.user.id)) as { c: number }
       ).c,
       0
     );

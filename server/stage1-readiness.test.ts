@@ -126,8 +126,14 @@ test("Stage 1: Express trust proxy prevents header spoofing and /api/health stay
   try {
     const res = await fetch(`${baseUrl}/api/health`);
     assert.equal(res.status, 200);
-    const body = (await res.json()) as Record<string, unknown>;
-    assert.deepEqual(body, { ok: true, service: "briefready-api" });
+    const body = (await res.json()) as {
+      ok: boolean;
+      service: string;
+      database?: { ok: boolean; dialect: string; latencyMs: number };
+    };
+    assert.equal(body.ok, true);
+    assert.equal(body.service, "briefready-api");
+    assert.equal(body.database?.ok, true);
   } finally {
     server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));

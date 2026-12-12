@@ -29,6 +29,10 @@ export function getCentralSarvamApiKey(): string {
   return (process.env.SARVAM_API_KEY || "").trim();
 }
 
+export function getCentralOllamaApiKey(): string {
+  return (process.env.OLLAMA_API_KEY || "").trim();
+}
+
 export async function testSarvamConnection(
   apiKey: string | null | undefined
 ): Promise<ProviderTestResult> {
@@ -82,7 +86,18 @@ export async function testSarvamConnection(
   }
 }
 
+let cloudDeploymentOverrideForTest: boolean | null = null;
+
+export function setCloudDeploymentOverrideForTest(
+  enabled: boolean | null
+): void {
+  cloudDeploymentOverrideForTest = enabled;
+}
+
 export function isCloudDeployment(): boolean {
+  if (cloudDeploymentOverrideForTest !== null) {
+    return cloudDeploymentOverrideForTest;
+  }
   return (
     process.env.RENDER === "true" ||
     process.env.BRIEFREADY_CLOUD_DEPLOYMENT === "true"
@@ -98,24 +113,135 @@ export function isLoopbackUrl(rawUrl: string): boolean {
       host === "127.0.0.1" ||
       host === "::1" ||
       host === "[::1]" ||
-      host === "0.0.0.0"
+      host === "0.0.0.0" ||
+      host.endsWith(".localhost")
     );
   } catch {
     return false;
   }
 }
 
+function isPrivateOrMetadataHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host === "metadata.google.internal"
+  ) {
+    return true;
+  }
+
+  // IPv4 checks
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true; // Cloud metadata 169.254.169.254
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    return false;
+  }
+
+  // IPv6 loopback / link-local / ULA
+  if (
+    host === "::1" ||
+    host === "::" ||
+    host.startsWith("fe80:") ||
+    host.startsWith("fc") ||
+    host.startsWith("fd")
+  ) {
+    return true;
+  }
+
+  // Require FQDN with dot for non-IP hosts in cloud mode
+  if (!host.includes(".")) {
+    return true;
+  }
+
+  return false;
+}
+
+export function validateOllamaEndpointUrl(
+  rawUrl: string,
+  cloudMode = isCloudDeployment()
+): { valid: boolean; normalizedUrl?: string; reason?: string } {
+  const trimmed = (rawUrl || "").trim();
+  if (!trimmed) {
+    return { valid: false, reason: "Ollama endpoint URL is empty." };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { valid: false, reason: "Ollama endpoint URL is not a valid URL." };
+  }
+
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return {
+      valid: false,
+      reason: `Unsupported Ollama URL protocol "${parsed.protocol}". Use https:// or http://.`,
+    };
+  }
+
+  if (parsed.username || parsed.password) {
+    return {
+      valid: false,
+      reason: "Do not embed credentials in the Ollama URL; use the dedicated API key field.",
+    };
+  }
+
+  if (cloudMode) {
+    if (isLoopbackUrl(trimmed) || isPrivateOrMetadataHost(parsed.hostname)) {
+      return {
+        valid: false,
+        reason: `Offline Mode endpoint "${parsed.hostname}" is a local/private network address and cannot be accessed from the cloud backend.`,
+      };
+    }
+    if (
+      parsed.protocol !== "https:" &&
+      process.env.BRIEFREADY_ALLOW_INSECURE_OLLAMA_HTTP !== "true"
+    ) {
+      return {
+        valid: false,
+        reason:
+          "External Ollama endpoints in cloud deployments must use HTTPS (or configure an HTTPS tunnel).",
+      };
+    }
+  }
+
+  return {
+    valid: true,
+    normalizedUrl: trimmed.replace(/\/+$/, ""),
+  };
+}
+
 export async function testOllamaConnection(
   baseUrlInput: string | null | undefined,
-  requiredModel = DEFAULT_OFFLINE_MODEL
+  requiredModel = DEFAULT_OFFLINE_MODEL,
+  apiKeyInput?: string | null
 ): Promise<ProviderTestResult> {
-  const baseUrl = (baseUrlInput || DEFAULT_OLLAMA_BASE_URL).replace(/\/+$/, "");
+  const rawBaseUrl = (baseUrlInput || DEFAULT_OLLAMA_BASE_URL).replace(/\/+$/, "");
+  const validation = validateOllamaEndpointUrl(rawBaseUrl);
 
-  if (isCloudDeployment() && isLoopbackUrl(baseUrl)) {
+  if (!validation.valid || !validation.normalizedUrl) {
     return {
       status: "Unavailable",
-      detail: `Offline Mode is unavailable in cloud deployments: local Ollama (${baseUrl}) cannot be reached from the server. Switch to Online Mode (Sarvam AI) or run BriefReady locally.`,
+      detail:
+        validation.reason ||
+        `Offline Mode is unavailable for endpoint (${rawBaseUrl}). Switch to Online Mode (Sarvam AI) or configure a secure HTTPS Ollama endpoint.`,
     };
+  }
+
+  const baseUrl = validation.normalizedUrl;
+  const apiKey = (apiKeyInput || getCentralOllamaApiKey()).trim();
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
   }
 
   const controller = new AbortController();
@@ -124,9 +250,16 @@ export async function testOllamaConnection(
   try {
     const response = await fetch(`${baseUrl}/api/tags`, {
       method: "GET",
-      headers: { Accept: "application/json" },
+      headers,
       signal: controller.signal,
     });
+
+    if (response.status === 401 || response.status === 403) {
+      return {
+        status: "Invalid Key",
+        detail: `Ollama endpoint at ${baseUrl} rejected authentication credentials (HTTP ${response.status}).`,
+      };
+    }
 
     if (!response.ok) {
       return {

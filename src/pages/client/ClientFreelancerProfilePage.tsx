@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   ArrowLeft,
   Bookmark,
@@ -20,6 +20,7 @@ import {
   inviteFreelancerToOpportunity,
   listClientOpportunities,
   removeShortlistedFreelancerApi,
+  resolveConversationApi,
   shortlistFreelancerApi,
   type ClientOpportunity,
   type MarketplaceProfile,
@@ -37,6 +38,7 @@ function isSafeHttpUrl(raw: string): boolean {
 
 export const ClientFreelancerProfilePage: React.FC = () => {
   const { id = "" } = useParams();
+  const navigate = useNavigate();
   const [profile, setProfile] = useState<MarketplaceProfile | null>(null);
   const [isShortlisted, setIsShortlisted] = useState(false);
   const [existingApplications, setExistingApplications] = useState<
@@ -177,9 +179,16 @@ export const ClientFreelancerProfilePage: React.FC = () => {
                     <UserRound size={24} />
                   </span>
                   <div>
-                    <h2 className="font-display text-3xl uppercase text-ink">
-                      {profile.displayName}
-                    </h2>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="font-display text-3xl uppercase text-ink">
+                        {profile.displayName}
+                      </h2>
+                      {profile.isDemo && (
+                        <span className="rounded-full border-[1.5px] border-ink bg-haldi px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase text-ink">
+                          Demo Freelancer
+                        </span>
+                      )}
+                    </div>
                     {profile.allowClientViewProfile && profile.headline && (
                       <p className="mt-0.5 font-ui text-sm font-bold text-ink/80">
                         {profile.headline}
@@ -188,18 +197,26 @@ export const ClientFreelancerProfilePage: React.FC = () => {
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void toggleShortlist()}
-                  className={`br-btn px-4 py-2 text-xs ${
-                    isShortlisted ? "br-btn-haldi" : "bg-white"
-                  }`}
-                >
-                  {isShortlisted ? <BookmarkCheck size={14} /> : <Bookmark size={14} />}
-                  <span>{isShortlisted ? "Shortlisted" : "Shortlist Freelancer"}</span>
-                </button>
+                {!profile.isDemo && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void toggleShortlist()}
+                    className={`br-btn px-4 py-2 text-xs ${
+                      isShortlisted ? "br-btn-haldi" : "bg-white"
+                    }`}
+                  >
+                    {isShortlisted ? <BookmarkCheck size={14} /> : <Bookmark size={14} />}
+                    <span>{isShortlisted ? "Shortlisted" : "Shortlist Freelancer"}</span>
+                  </button>
+                )}
               </div>
+
+              {profile.isDemo && (
+                <div className="mt-4 rounded-lg border-[1.5px] border-ink bg-haldi/30 px-3.5 py-2.5 font-ui text-xs text-ink">
+                  This is an illustrative marketplace example. It is not a live opportunity or a registered freelancer.
+                </div>
+              )}
 
               {profile.allowClientViewProfile ? (
                 <>
@@ -356,7 +373,11 @@ export const ClientFreelancerProfilePage: React.FC = () => {
                 Contact &amp; Collaboration
               </p>
 
-              {existingApplications.length > 0 ? (
+              {profile.isDemo ? (
+                <p className="mt-3 font-ui text-xs leading-relaxed text-ink/75">
+                  This is a demo freelancer profile. You can explore its details, but invitations, shortlisting, and direct messages are available only for live freelancer accounts.
+                </p>
+              ) : existingApplications.length > 0 ? (
                 <div className="mt-3 space-y-3">
                   <p className="font-ui text-xs text-ink/80">
                     This freelancer has applied to your opportunity, unlocking direct private conversation:
@@ -390,12 +411,37 @@ export const ClientFreelancerProfilePage: React.FC = () => {
                   ))}
                 </div>
               ) : (
-                <p className="mt-2 font-ui text-xs leading-relaxed text-ink/75">
-                  Private chat unlocks automatically when a freelancer applies to one of your opportunities. Invite them to an open opportunity below.
-                </p>
+                <div className="mt-2 space-y-2.5">
+                  <p className="font-ui text-xs leading-relaxed text-ink/75">
+                    Start a direct inquiry with {profile.displayName} or invite them to an open opportunity below.
+                  </p>
+                  {!profile.isDemo && profile.allowClientViewProfile && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          const res = await resolveConversationApi({
+                            contextType: "direct_inquiry",
+                            freelancerId: profile.userId,
+                          });
+                          navigate(`/client/conversations/${encodeURIComponent(res.conversationId)}`);
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : "Could not start conversation.");
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      className="br-btn br-btn-haldi w-full justify-center px-4 py-2 text-xs"
+                    >
+                      <MessageCircle size={14} /> Send Direct Inquiry
+                    </button>
+                  )}
+                </div>
               )}
 
-              {profile.allowClientViewProfile && (
+              {!profile.isDemo && profile.allowClientViewProfile && (
                 <div className="mt-4 border-t border-ink/15 pt-4">
                   {openOpportunities.length === 0 ? (
                     <div className="space-y-2">

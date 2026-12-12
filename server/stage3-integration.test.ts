@@ -30,6 +30,7 @@ const {
   setTokenVerifierOverrideForTest,
 } = await import("./supabase.js");
 const { buildPgSslConfig } = await import("./cloudSync.js");
+const { setCloudDeploymentOverrideForTest } = await import("./providers.js");
 
 const USER_A = {
   id: "user-stage3-a",
@@ -153,8 +154,7 @@ test("Stage 3 Security: buildPgSslConfig never disables TLS verification in prod
 });
 
 test("Stage 3 Capabilities: GET /api/projects/capabilities exposes cloud Offline unavailability and Online keyword-only RAG", async () => {
-  const prevCloud = process.env.BRIEFREADY_CLOUD_DEPLOYMENT;
-  process.env.BRIEFREADY_CLOUD_DEPLOYMENT = "true";
+  setCloudDeploymentOverrideForTest(true);
   try {
     const res = await requestApi("/api/projects/capabilities", {
       token: "tok-stage3-a",
@@ -183,8 +183,7 @@ test("Stage 3 Capabilities: GET /api/projects/capabilities exposes cloud Offline
     assert.equal(body.offline.status, "Unavailable");
     assert.equal(body.offline.base_url_loopback, true);
   } finally {
-    if (prevCloud === undefined) delete process.env.BRIEFREADY_CLOUD_DEPLOYMENT;
-    else process.env.BRIEFREADY_CLOUD_DEPLOYMENT = prevCloud;
+    setCloudDeploymentOverrideForTest(null);
   }
 });
 
@@ -261,7 +260,7 @@ test("Stage 3 Storage: signed URL TTL clamping, missing object errors, and unaut
 
   const db = getDb();
   const now = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     `INSERT INTO source_documents (
       id, project_id, owner_id, source_label, original_filename, source_type, mime_type,
       storage_path, storage_bucket, storage_object_path, file_size, processing_status, extraction_status,

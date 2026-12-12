@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { ClientSidebar } from "@/components/client/ClientSidebar";
+import { NotificationBell } from "@/components/messaging/NotificationBell";
 import type { ClientSectionId } from "@/components/client/clientNavigationConfig";
 import { useAuth } from "@/context/AuthContext";
 import { POST_AUTH_NEXT_STORAGE_KEY } from "@/lib/routeGuardHelpers";
@@ -154,6 +155,7 @@ export const ClientShell: React.FC<ClientShellProps> = ({
               CLIENT ACCOUNT
             </span>
 
+            <NotificationBell />
             <button
               type="button"
               onClick={() => setHelpOpen(true)}
