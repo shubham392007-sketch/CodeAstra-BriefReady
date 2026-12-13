@@ -1,10 +1,8 @@
 import { checkRenderingFonts, fulfillRenderingFont, renderingFontCss } from "./runtimeFontCatalog.js";
 import { themeFontProperties } from "./fontCatalogTypes.js";
-import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { promisify } from "node:util";
 import type { Browser } from "playwright";
 import { launchChromiumBrowser } from "./playwrightBrowser.js";
 import { JSDOM } from "jsdom";
@@ -32,8 +30,6 @@ import {
   type DesignCustomizationValues,
   type VisualDocumentTemplate,
 } from "./visualTemplatesRegistry.js";
-
-const execFileAsync = promisify(execFile);
 
 export const VISUAL_PREVIEW_FIXTURE_VERSION = "1.0.0";
 export const VISUAL_RENDERER_VERSION = "2.5.0";
@@ -1070,21 +1066,109 @@ export function renderVisualDesignHtml(
   return { html, resolvedCustomization: cfg };
 }
 
-async function rasterizePreviewPages(pdfPath: string, pngPrefix: string, firstPage: number, lastPage = firstPage) {
-  await execFileAsync("python", [
-    "-c",
-    `import fitz, os, sys
-with fitz.open(sys.argv[1]) as doc:
-    for number in range(int(sys.argv[3]), int(sys.argv[4]) + 1):
-        filename = f"{sys.argv[2]}_p{number}.png"
-        temporary = f"{filename}.{os.getpid()}.png"
-        doc[number - 1].get_pixmap(dpi=130).save(temporary)
-        os.replace(temporary, filename)`,
-    pdfPath,
-    pngPrefix,
-    String(firstPage),
-    String(lastPage),
-  ]);
+const RASTER_ORIGIN = "https://briefready-raster.invalid/";
+const PDFJS_MODULE_PATH = path.resolve(
+  "node_modules",
+  "pdfjs-dist",
+  "legacy",
+  "build",
+  "pdf.min.mjs"
+);
+const PDFJS_WORKER_PATH = path.resolve(
+  "node_modules",
+  "pdfjs-dist",
+  "legacy",
+  "build",
+  "pdf.worker.min.mjs"
+);
+
+async function rasterizePreviewPages(
+  pdfPath: string,
+  pngPrefix: string,
+  firstPage: number,
+  lastPage = firstPage
+) {
+  const browser = await getSharedChromiumBrowser();
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await page.route("**/*", async (route) => {
+      const url = route.request().url();
+      if (url === `${RASTER_ORIGIN}index.html`) {
+        await route.fulfill({
+          contentType: "text/html",
+          body: '<!doctype html><html><body style="margin:0;background:#fff;"><canvas id="c"></canvas></body></html>',
+        });
+      } else if (url === `${RASTER_ORIGIN}pdf.min.mjs`) {
+        await route.fulfill({
+          contentType: "application/javascript",
+          body: fs.readFileSync(PDFJS_MODULE_PATH),
+        });
+      } else if (url === `${RASTER_ORIGIN}pdf.worker.min.mjs`) {
+        await route.fulfill({
+          contentType: "application/javascript",
+          body: fs.readFileSync(PDFJS_WORKER_PATH),
+        });
+      } else if (url === `${RASTER_ORIGIN}doc.pdf`) {
+        await route.fulfill({
+          contentType: "application/pdf",
+          body: fs.readFileSync(pdfPath),
+        });
+      } else {
+        await route.abort();
+      }
+    });
+
+    await page.goto(`${RASTER_ORIGIN}index.html`);
+    const pagesToRender: number[] = [];
+    for (let n = firstPage; n <= lastPage; n++) {
+      pagesToRender.push(n);
+    }
+
+    const encodedPages = await page.evaluate(
+      async ({ origin, pages, scale }) => {
+        const pdfjsLib = await import(`${origin}pdf.min.mjs`);
+        pdfjsLib.GlobalWorkerOptions.workerSrc = `${origin}pdf.worker.min.mjs`;
+        const pdfRes = await fetch(`${origin}doc.pdf`);
+        const raw = new Uint8Array(await pdfRes.arrayBuffer());
+        const doc = await pdfjsLib.getDocument({
+          data: raw,
+          useWorkerFetch: false,
+          isEvalSupported: false,
+        }).promise;
+        const canvas = document.getElementById("c") as HTMLCanvasElement;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) throw new Error("2D canvas context unavailable for PDF rasterization.");
+        const results: Array<{ pageNum: number; base64: string }> = [];
+        for (const num of pages) {
+          if (num < 1 || num > doc.numPages) continue;
+          const pdfPage = await doc.getPage(num);
+          const viewport = pdfPage.getViewport({ scale });
+          canvas.width = Math.ceil(viewport.width);
+          canvas.height = Math.ceil(viewport.height);
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          await pdfPage.render({ canvasContext: ctx, viewport }).promise;
+          results.push({
+            pageNum: num,
+            base64: canvas.toDataURL("image/png").split(",")[1] || "",
+          });
+        }
+        return results;
+      },
+      { origin: RASTER_ORIGIN, pages: pagesToRender, scale: 130 / 72 }
+    );
+
+    fs.mkdirSync(path.dirname(pngPrefix), { recursive: true });
+    for (const item of encodedPages) {
+      const filename = `${pngPrefix}_p${item.pageNum}.png`;
+      const temporary = `${filename}.${process.pid}.png`;
+      fs.writeFileSync(temporary, Buffer.from(item.base64, "base64"));
+      fs.renameSync(temporary, filename);
+    }
+  } finally {
+    await context.close();
+  }
 }
 
 export async function renderVisualDesignPreviewPdf(
