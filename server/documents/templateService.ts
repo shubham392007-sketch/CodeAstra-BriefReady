@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { chromium } from "playwright";
+import { launchChromiumBrowser } from "./playwrightBrowser.js";
 import { getDb, STORAGE_DIR, withTransaction } from "../db.js";
 import { renderHtmlToPdfBuffer } from "./exportService.js";
 import { renderDocumentToHtml } from "./htmlRenderer.js";
@@ -686,7 +686,7 @@ export async function renderTemplateVersionThumbnailPng(input: {
   }
 
   fs.mkdirSync(PREVIEWS_CACHE_DIR, { recursive: true });
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchChromiumBrowser();
   try {
     const context = await browser.newContext({
       viewport: { width: 595, height: 842 },

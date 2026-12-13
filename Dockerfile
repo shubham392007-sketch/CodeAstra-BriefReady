@@ -24,7 +24,9 @@ RUN mkdir -p /opt/render/.cache/ms-playwright
 
 COPY package.json package-lock.json ./
 COPY scripts/prepare-pdfium.mjs scripts/prepare-render-playwright.mjs ./scripts/
-RUN npm ci --omit=dev && npx playwright install --with-deps chromium
+RUN npm ci --omit=dev && \
+    npx playwright install --with-deps chromium && \
+    chmod -R a+rX /opt/render/.cache/ms-playwright
 
 COPY server ./server
 COPY src/lib/fontCatalogTypes.ts ./src/lib/fontCatalogTypes.ts

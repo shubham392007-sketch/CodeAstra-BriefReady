@@ -17,7 +17,7 @@ import {
 import ExcelJS from "exceljs";
 import JSZip from "jszip";
 import { PDFDocument } from "pdf-lib";
-import { chromium } from "playwright";
+import { launchChromiumBrowser } from "./playwrightBrowser.js";
 import { getDb } from "../db.js";
 import {
   getAuthorizedDocument,
@@ -87,7 +87,7 @@ export async function renderHtmlToPdfBuffer(input: {
   pageConfig: PageConfig;
   title: string;
 }): Promise<Buffer> {
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchChromiumBrowser();
   try {
     const context = await browser.newContext();
     const page = await context.newPage();
@@ -142,7 +142,7 @@ async function renderHtmlToImageArchiveOrSingle(input: {
   imageDpi?: number;
 }): Promise<{ buffer: Buffer; contentType: string; ext: string }> {
   const scale = input.imageDpi === 200 ? 2 : input.imageDpi === 150 ? 1.5 : 1;
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchChromiumBrowser();
   try {
     const context = await browser.newContext({
       viewport: {

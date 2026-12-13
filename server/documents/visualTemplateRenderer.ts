@@ -5,7 +5,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { chromium, type Browser } from "playwright";
+import type { Browser } from "playwright";
+import { launchChromiumBrowser } from "./playwrightBrowser.js";
 import { JSDOM } from "jsdom";
 import { PDFDocument } from "pdf-lib";
 import { enqueuePreviewRender } from "./previewRenderQueue.js";
@@ -780,7 +781,7 @@ export async function getSharedChromiumBrowser(): Promise<Browser> {
       sharedChromiumBrowserPromise = null;
     }
   }
-  sharedChromiumBrowserPromise = chromium.launch({ headless: true });
+  sharedChromiumBrowserPromise = launchChromiumBrowser();
   try {
     const browser = await sharedChromiumBrowserPromise;
     browser.once("disconnected", () => {
