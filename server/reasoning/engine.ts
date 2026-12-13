@@ -1,11 +1,9 @@
 import crypto from "node:crypto";
 import { triggerProjectCloudSync } from "../cloudSync.js";
-import { decryptSecret } from "../crypto.js";
 import { getDb, withTransaction } from "../db.js";
 import { shouldUseRemoteLocalWorker } from "../intelligence/pipeline.js";
 import { searchProjectEvidence } from "../intelligence/rag.js";
 import { logStructured } from "../logger.js";
-import { DEFAULT_OLLAMA_BASE_URL } from "../providers.js";
 import { generateOrUpdateProjectBrief } from "../briefs/generator.js";
 import {
   generateValidatedClarifications,

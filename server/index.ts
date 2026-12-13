@@ -15,7 +15,6 @@ import {
   hydrateUserFromCloud,
   hydrateWorkspacesForUser,
   isCloudSyncEnabled,
-  pingCloudPostgres,
   syncMarketplaceToCloud,
 } from "./cloudSync.js";
 import { validateEncryptionKeyConfig } from "./crypto.js";
@@ -223,7 +222,6 @@ export function createApp(options?: {
 
   // Keep visual preview traffic out of the ordinary API and session buckets.
   const rateBuckets = new Map<string, { count: number; resetAt: number }>();
-  let nextBucketCleanup = 0;
   app.use("/api", (req, res, next) => {
     const isAuthMe = req.path === "/auth/me";
     const isMutatingAuth = req.path.startsWith("/auth/") && !isAuthMe;

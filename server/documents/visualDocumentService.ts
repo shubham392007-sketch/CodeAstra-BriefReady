@@ -1275,7 +1275,7 @@ function buildUserElementHtml(elem: VisualEditableElement): string {
   if (kind === "image" && elem.assetId) {
     const safeAlt = sanitizeAttrText(elem.alt || "Inserted image");
     const mask = elem.styleProps?.frameMask;
-    const clip = mask && Object.hasOwn(frameClips, mask) ? "clip-path:" + frameClips[mask] + ";" : "";
+    const clip = mask && Object.prototype.hasOwnProperty.call(frameClips, mask) ? "clip-path:" + frameClips[mask] + ";" : "";
     const fit = elem.styleProps?.imageFit || (mask ? "cover" : "contain");
     const filterCss = buildImageFilterCss(elem.styleProps);
     const cropScale = clampFinite(elem.styleProps?.cropScale, 1, 3, 1);

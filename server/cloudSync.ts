@@ -1445,7 +1445,6 @@ export async function hydrateSingleProjectFromCloud(
   const task = (async () => {
     try {
       await ensureCloudSchema();
-      const db = getDb();
       const client = await connectPgWithFallback();
       try {
         const projRes = await client.query(

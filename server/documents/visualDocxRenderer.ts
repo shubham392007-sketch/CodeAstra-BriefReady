@@ -345,40 +345,6 @@ interface ExtractedPageData {
   items: ExtractedPageItem[];
 }
 
-function mapShapeKindToPrst(
-  kind: string | undefined,
-  borderRadiusPx: number,
-  w: number,
-  h: number
-): "rect" | "roundRect" | "ellipse" | "triangle" | "diamond" | "hexagon" | "line" | "rightArrow" {
-  switch (kind) {
-    case "circle":
-    case "ellipse":
-      return "ellipse";
-    case "triangle":
-      return "triangle";
-    case "diamond":
-      return "diamond";
-    case "hexagon":
-      return "hexagon";
-    case "arrow":
-      return "rightArrow";
-    case "h-line":
-    case "v-line":
-    case "dashed-line":
-    case "dotted-line":
-    case "double-line":
-      return "line";
-    case "rounded-rect":
-      return "roundRect";
-    default: {
-      if (borderRadiusPx >= Math.min(w, h) * 0.45 && Math.min(w, h) > 0) return "ellipse";
-      if (borderRadiusPx >= 2) return "roundRect";
-      return "rect";
-    }
-  }
-}
-
 function borderStyleToWordVal(style: string | undefined): string {
   switch ((style || "").toLowerCase()) {
     case "dashed":

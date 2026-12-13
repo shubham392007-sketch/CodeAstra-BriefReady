@@ -211,7 +211,6 @@ export async function createCustomTemplate(input: {
   importWarnings?: string[];
 }) {
   await ensureStandardTemplatesSeeded();
-  const db = getDb();
   const now = new Date().toISOString();
   const templateId = `tpl_${crypto.randomUUID().slice(0, 12)}`;
   const versionId = `tplv_${crypto.randomUUID().slice(0, 12)}`;

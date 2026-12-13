@@ -623,7 +623,7 @@ async function renderVisualDocToDocx(
   return renderVisualDocToDocxGeometryAware(title, rep);
 }
 
-async function _legacyRenderVisualDocToDocx(
+export async function _legacyRenderVisualDocToDocx(
   title: string,
   rep: VisualDocumentRepresentationV1
 ): Promise<{ buffer: Buffer; warnings: string[] }> {

@@ -224,7 +224,7 @@ export function paginateTextBlocks(
   return pages.length > 0 ? pages : [""];
 }
 
-function estimateBlocksTotalLines(
+export function estimateBlocksTotalLines(
   blocks: TextBlock[],
   charsPerLine: number
 ): number {
@@ -242,7 +242,7 @@ interface ResolvedRefTracker {
   chkIds: Set<string>;
 }
 
-function renderSemanticBlocksToTextBlocks(
+export function renderSemanticBlocksToTextBlocks(
   blocks: ContentBlock[],
   adapted: AdaptedDocumentContent,
   tracker: ResolvedRefTracker
