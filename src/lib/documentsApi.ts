@@ -169,6 +169,7 @@ export interface DocumentVersionDto {
 export interface DocumentDto {
   id: string;
   projectId: string;
+  projectName?: string | null;
   ownerId: string;
   title: string;
   documentType: string;
@@ -355,6 +356,11 @@ export async function getTemplatePreviewApi(versionId: string, themeId?: string)
   return docApiJson<{ html: string; templateName: string }>(
     `/api/templates/versions/${versionId}/preview${qs}`
   );
+}
+
+export async function listAllDocumentsApi() {
+  const data = await docApiJson<{ documents: DocumentDto[] }>(`/api/documents`);
+  return data.documents;
 }
 
 export async function listProjectDocumentsApi(projectId: string) {

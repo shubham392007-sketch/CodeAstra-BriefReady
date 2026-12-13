@@ -11,6 +11,7 @@ import {
   getAuthorizedDocument,
   getDocumentVersion,
   importPdfIntoProject,
+  listAllOwnerDocuments,
   listDocumentVersions,
   listProjectDocuments,
   restoreDocumentVersion,
@@ -1141,6 +1142,11 @@ documentsRouter.get(
 );
 
 // ---------- Project Documents ----------
+documentsRouter.get("/documents", (req: Request, res: Response) => {
+  const documents = listAllOwnerDocuments(req.user!.id);
+  res.json({ documents });
+});
+
 documentsRouter.get("/projects/:projectId/documents", (req: Request, res: Response) => {
   const project = assertProjectOwnership(paramStr(req.params.projectId), req.user!.id, res);
   if (!project) return;

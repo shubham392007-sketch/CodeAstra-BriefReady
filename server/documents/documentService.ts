@@ -175,6 +175,33 @@ export function listProjectDocuments(projectId: string, ownerId: string) {
   });
 }
 
+export function listAllOwnerDocuments(ownerId: string) {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT d.*, p.name AS project_name
+       FROM documents d
+       LEFT JOIN projects p ON p.id = d.project_id
+       WHERE d.owner_id = ?
+       ORDER BY d.updated_at DESC`
+    )
+    .all(ownerId) as unknown as Array<DocumentRow & { project_name?: string | null }>;
+
+  const draftStmt = db.prepare("SELECT * FROM document_drafts WHERE document_id = ?");
+  const verStmt = db.prepare("SELECT * FROM document_versions WHERE id = ?");
+
+  return rows.map((doc) => {
+    const draft = draftStmt.get(doc.id) as DocumentDraftRow | undefined;
+    const ver = doc.current_version_id
+      ? (verStmt.get(doc.current_version_id) as DocumentVersionRow | undefined)
+      : undefined;
+    return {
+      ...serializeDocument(doc, draft, ver),
+      projectName: doc.project_name ?? null,
+    };
+  });
+}
+
 export function getAuthorizedDocument(documentId: string, ownerId: string) {
   const db = getDb();
   const doc = db
