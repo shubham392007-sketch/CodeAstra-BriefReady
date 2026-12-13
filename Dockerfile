@@ -23,7 +23,7 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/opt/render/.cache/ms-playwright
 RUN mkdir -p /opt/render/.cache/ms-playwright
 
 COPY package.json package-lock.json ./
-COPY scripts/prepare-pdfium.mjs ./scripts/prepare-pdfium.mjs
+COPY scripts/prepare-pdfium.mjs scripts/prepare-render-playwright.mjs ./scripts/
 RUN npm ci --omit=dev && npx playwright install --with-deps chromium
 
 COPY server ./server

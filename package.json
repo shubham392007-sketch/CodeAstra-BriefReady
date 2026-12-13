@@ -11,7 +11,7 @@
     "dev:client": "vite",
     "dev:server": "tsx watch server/index.ts",
     "prepare:wasm": "node scripts/prepare-pdfium.mjs",
-    "postinstall": "node scripts/prepare-pdfium.mjs",
+    "postinstall": "node scripts/prepare-pdfium.mjs && node scripts/prepare-render-playwright.mjs",
     "start": "tsx server/index.ts",
     "start:prod": "node dist-server/index.js",
     "typecheck:server": "tsc -p tsconfig.server.json --noEmit",
