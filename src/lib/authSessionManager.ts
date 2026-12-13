@@ -7,6 +7,7 @@ import {
   signOutSession,
   subscribeToAuthState,
 } from "./supabaseAuth";
+import { perfMark, perfMeasure } from "./perfInstrumentation";
 
 export type UserRole = "freelancer" | "client";
 
@@ -239,19 +240,24 @@ export function createAuthSessionController(options: {
         opts?.passwordRecovery ?? state.passwordRecoveryActive,
     });
 
+    perfMark("auth:profile_start");
+
     const task = (async (): Promise<FreelancerProfile | null> => {
       try {
-        if (opts?.verifyUser) {
-          const verifiedUser = await getCurrentUser(client);
-          if (disposed || seq !== hydrationSeq) return null;
-          if (!verifiedUser || verifiedUser.id !== userId) {
-            clearToUnauthenticated();
-            return null;
-          }
+        // Run getCurrentUser (when requested) and authoritative public.profiles query in parallel
+        // rather than sequentially, while still failing closed if getCurrentUser mismatches.
+        const [verifiedUser, profileRes] = await Promise.all([
+          opts?.verifyUser ? getCurrentUser(client) : Promise.resolve(nextSession.user),
+          fetchProfile(client, userId),
+        ]);
+        if (disposed || seq !== hydrationSeq) return null;
+
+        if (opts?.verifyUser && (!verifiedUser || verifiedUser.id !== userId)) {
+          clearToUnauthenticated();
+          return null;
         }
 
-        const { data: rawProfile, error } = await fetchProfile(client, userId);
-        if (disposed || seq !== hydrationSeq) return null;
+        const { data: rawProfile, error } = profileRes;
 
         if (error) {
           emit({
@@ -283,6 +289,9 @@ export function createAuthSessionController(options: {
           });
           return null;
         }
+
+        perfMark("auth:profile_ready");
+        perfMeasure("profile_hydration", "auth:profile_start", "auth:profile_ready");
 
         emit({
           profile: validation.profile,

@@ -88,18 +88,18 @@ export type StructuredAiCaller = (input: {
   signal?: AbortSignal;
 }) => Promise<Record<string, unknown>>;
 
-export function buildAuthorizedProjectContext(
+export async function buildAuthorizedProjectContext(
   projectId: string
-): AuthorizedProjectContext {
+): Promise<AuthorizedProjectContext> {
   const db = getDb();
-  const project = db
+  const project = (await db
     .prepare(
       `SELECT p.*, c.processing_mode
        FROM projects p
        LEFT JOIN project_processing_config c ON c.project_id = p.id
        WHERE p.id = ?`
     )
-    .get(projectId) as
+    .get(projectId)) as
     | {
         id: string;
         name: string;
@@ -114,23 +114,23 @@ export function buildAuthorizedProjectContext(
     throw new Error("Authorized project not found.");
   }
 
-  const latestAnalysis = db
+  const latestAnalysis = (await db
     .prepare(
       `SELECT id FROM analyses
        WHERE project_id = ?
        ORDER BY version_number DESC, created_at DESC LIMIT 1`
     )
-    .get(projectId) as { id: string } | undefined;
+    .get(projectId)) as { id: string } | undefined;
 
   const reqRows = latestAnalysis
-    ? (db
+    ? ((await db
         .prepare(
           `SELECT id, req_code, title, description, status, priority, evidence_json
            FROM requirements
            WHERE analysis_id = ?
            ORDER BY req_code ASC`
         )
-        .all(latestAnalysis.id) as Array<{
+        .all(latestAnalysis.id)) as Array<{
         id: string;
         req_code: string;
         title: string;
@@ -142,9 +142,9 @@ export function buildAuthorizedProjectContext(
     : [];
 
   const sourceLabels = new Map<string, string>();
-  const srcRows = db
+  const srcRows = (await db
     .prepare("SELECT id, source_label FROM source_documents WHERE project_id = ?")
-    .all(projectId) as Array<{ id: string; source_label: string }>;
+    .all(projectId)) as Array<{ id: string; source_label: string }>;
   for (const s of srcRows) {
     sourceLabels.set(s.id, s.source_label);
   }
@@ -182,14 +182,14 @@ export function buildAuthorizedProjectContext(
     evByReq.set(r.id, ids);
   }
 
-  const clarRows = db
+  const clarRows = (await db
     .prepare(
       `SELECT id, question, client_reply, status, requirement_id
        FROM clarifications
        WHERE project_id = ?
        ORDER BY created_at ASC`
     )
-    .all(projectId) as Array<{
+    .all(projectId)) as Array<{
     id: string;
     question: string;
     client_reply: string | null;
@@ -483,25 +483,25 @@ export function validateGeneratedDocumentAgainstContext(
 
 const activeJobAbortControllers = new Map<string, AbortController>();
 
-export function cancelDocumentJob(jobId: string, ownerId: string): boolean {
+export async function cancelDocumentJob(jobId: string, ownerId: string): Promise<boolean> {
   const db = getDb();
-  const row = db
+  const row = (await db
     .prepare("SELECT * FROM document_generation_jobs WHERE id = ? AND owner_id = ?")
-    .get(jobId, ownerId) as { id: string; status: string } | undefined;
+    .get(jobId, ownerId)) as { id: string; status: string } | undefined;
   if (!row) return false;
   const ctrl = activeJobAbortControllers.get(jobId);
   if (ctrl) ctrl.abort();
-  db.prepare(
+  await db.prepare(
     "UPDATE document_generation_jobs SET status = 'cancelled', current_stage = 'cancelled', completed_at = ? WHERE id = ?"
   ).run(new Date().toISOString(), jobId);
   return true;
 }
 
-export function getDocumentJob(jobId: string, ownerId: string) {
+export async function getDocumentJob(jobId: string, ownerId: string) {
   const db = getDb();
-  const row = db
+  const row = (await db
     .prepare("SELECT * FROM document_generation_jobs WHERE id = ? AND owner_id = ?")
-    .get(jobId, ownerId) as Record<string, unknown> | undefined;
+    .get(jobId, ownerId)) as Record<string, unknown> | undefined;
   if (!row) return null;
   return {
     id: row.id as string,
@@ -539,33 +539,33 @@ export async function generateProjectDocument(input: {
   const db = getDb();
 
   if (input.idempotencyKey) {
-    const existingJob = db
+    const existingJob = (await db
       .prepare(
         "SELECT id, document_id, status FROM document_generation_jobs WHERE owner_id = ? AND idempotency_key = ?"
       )
-      .get(input.ownerId, input.idempotencyKey) as
+      .get(input.ownerId, input.idempotencyKey)) as
       | { id: string; document_id: string | null; status: string }
       | undefined;
     if (existingJob?.document_id && existingJob.status === "completed") {
-      const existingDoc = getAuthorizedDocument(existingJob.document_id, input.ownerId);
+      const existingDoc = await getAuthorizedDocument(existingJob.document_id, input.ownerId);
       if (existingDoc && existingDoc !== "forbidden") {
         return { jobId: existingJob.id, document: existingDoc.document };
       }
     }
   }
 
-  const tplFound = getAuthorizedTemplate(input.templateId, input.ownerId);
+  const tplFound = await getAuthorizedTemplate(input.templateId, input.ownerId);
   if (!tplFound || tplFound === "forbidden" || !tplFound.template.currentVersion) {
     throw new Error("Selected template is not available.");
   }
   const tpl = tplFound.template;
   const tplVer = tpl.currentVersion!;
 
-  const resolvedProvider = resolveProjectProvider(input.projectId);
+  const resolvedProvider = await resolveProjectProvider(input.projectId);
   const jobId = `djob_${crypto.randomUUID().slice(0, 12)}`;
   const now = new Date().toISOString();
 
-  db.prepare(
+  await db.prepare(
     `INSERT INTO document_generation_jobs (
       id, idempotency_key, project_id, owner_id, document_id, operation,
       selected_template_version_id, base_version_id, base_draft_revision,
@@ -585,19 +585,19 @@ export async function generateProjectDocument(input: {
   const abortCtrl = new AbortController();
   activeJobAbortControllers.set(jobId, abortCtrl);
 
-  const setStage = (stage: string, status: string = "running") => {
-    db.prepare(
+  const setStage = async (stage: string, status: string = "running") => {
+    await db.prepare(
       "UPDATE document_generation_jobs SET current_stage = ?, status = ? WHERE id = ?"
     ).run(stage, status, jobId);
   };
 
   try {
-    const ctx = buildAuthorizedProjectContext(input.projectId);
-    setStage("resolving_fields");
+    const ctx = await buildAuthorizedProjectContext(input.projectId);
+    await setStage("resolving_fields");
 
     // Fixed-PDF template generation path
     if (tpl.representation === "fixed_pdf" && tplVer.originalFileAssetId) {
-      const { buffer: bgPdfBytes } = readFileAssetBuffer(tplVer.originalFileAssetId);
+      const { buffer: bgPdfBytes } = await readFileAssetBuffer(tplVer.originalFileAssetId);
       const pdfDoc = await PDFDocument.load(bgPdfBytes);
       const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
       const form = pdfDoc.getForm();
@@ -627,7 +627,7 @@ export async function generateProjectDocument(input: {
       }
 
       const outBytes = Buffer.from(await pdfDoc.save());
-      const outAsset = saveFileAsset({
+      const outAsset = await saveFileAsset({
         ownerId: input.ownerId,
         projectId: input.projectId,
         buffer: outBytes,
@@ -635,8 +635,8 @@ export async function generateProjectDocument(input: {
         originalFilename: `${ctx.project.name}_${tpl.name}.pdf`,
       });
 
-      setStage("saving");
-      const doc = createDocumentWithInitialVersion({
+      await setStage("saving");
+      const doc = await createDocumentWithInitialVersion({
         projectId: input.projectId,
         ownerId: input.ownerId,
         title: `${ctx.project.name} — ${tpl.name}`,
@@ -652,7 +652,7 @@ export async function generateProjectDocument(input: {
         createdBy: input.createdBy,
       });
 
-      db.prepare(
+      await db.prepare(
         "UPDATE document_generation_jobs SET document_id = ?, status = 'completed', current_stage = 'completed', completed_at = ? WHERE id = ?"
       ).run(doc.id, new Date().toISOString(), jobId);
 
@@ -660,7 +660,7 @@ export async function generateProjectDocument(input: {
     }
 
     // Native Tiptap AI Generation Path (Schema-constrained compact narrative transport + deterministic assembly)
-    setStage("generating_content");
+    await setStage("generating_content");
     const transportSchema = z.toJSONSchema(ModelNarrativeOutputSchema) as Record<string, unknown>;
     const caller = input.aiCaller ?? defaultStructuredAiCaller;
 
@@ -786,7 +786,7 @@ export async function generateProjectDocument(input: {
       ...(input.pageConfiguration ?? {}),
     };
 
-    const doc = createDocumentWithInitialVersion({
+    const doc = await createDocumentWithInitialVersion({
       projectId: input.projectId,
       ownerId: input.ownerId,
       title: validated.title || `${ctx.project.name} — ${tpl.name}`,
@@ -802,7 +802,7 @@ export async function generateProjectDocument(input: {
       createdBy: input.createdBy,
     });
 
-    db.prepare(
+    await db.prepare(
       "UPDATE document_generation_jobs SET document_id = ?, status = 'completed', current_stage = 'completed', completed_at = ? WHERE id = ?"
     ).run(doc.id, new Date().toISOString(), jobId);
 
@@ -810,7 +810,7 @@ export async function generateProjectDocument(input: {
   } catch (err) {
     const msg =
       err instanceof Error ? err.message : "Document generation failed.";
-    db.prepare(
+    await db.prepare(
       "UPDATE document_generation_jobs SET status = 'failed', current_stage = 'failed', sanitized_error = ?, completed_at = ? WHERE id = ?"
     ).run(msg.slice(0, 500), new Date().toISOString(), jobId);
     throw err;

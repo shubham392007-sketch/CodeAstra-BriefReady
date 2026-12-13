@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   Bookmark,
   BookmarkCheck,
@@ -17,6 +17,7 @@ import { ClientShell } from "@/components/client/ClientShell";
 import {
   listClientFreelancers,
   removeShortlistedFreelancerApi,
+  resolveConversationApi,
   shortlistFreelancerApi,
   type DiscoverableFreelancer,
 } from "@/lib/api";
@@ -32,6 +33,7 @@ function isSafeHttpUrl(raw: string): boolean {
 }
 
 export const ClientFreelancerMarketplacePage: React.FC = () => {
+  const navigate = useNavigate();
   const [q, setQ] = useState("");
   const [skill, setSkill] = useState("");
   const [specialization, setSpecialization] = useState("");
@@ -44,6 +46,7 @@ export const ClientFreelancerMarketplacePage: React.FC = () => {
 
   const [freelancers, setFreelancers] = useState<DiscoverableFreelancer[]>([]);
   const [total, setTotal] = useState(0);
+  const [liveCount, setLiveCount] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [filterOptions, setFilterOptions] = useState<{
     specializations: string[];
@@ -78,9 +81,11 @@ export const ClientFreelancerMarketplacePage: React.FC = () => {
       });
       setFreelancers(res.freelancers);
       setTotal(res.total);
+      setLiveCount(res.liveCount ?? 0);
       setTotalPages(res.totalPages);
       setFilterOptions(res.filterOptions);
     } catch (err) {
+      setFreelancers([]);
       setError(
         err instanceof Error
           ? err.message
@@ -309,9 +314,27 @@ export const ClientFreelancerMarketplacePage: React.FC = () => {
       {error && (
         <div
           role="alert"
-          className="mb-4 rounded-lg border-2 border-ink bg-[#FFD9C2] p-3 font-ui text-xs font-bold"
+          className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border-2 border-ink bg-[#FFD9C2] p-3 font-ui text-xs font-bold"
         >
-          {error}
+          <span>{error}</span>
+          <button type="button" onClick={() => void load()} className="underline">
+            Retry
+          </button>
+        </div>
+      )}
+
+      {!loading && !error && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border-[1.5px] border-ink/25 bg-cream px-4 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] font-bold uppercase text-ink/75">
+            <span>Available freelancers: {liveCount}</span>
+          </div>
+          {liveCount === 0 && (
+            <div className="flex flex-wrap items-center gap-2 font-ui text-xs text-ink/75">
+              <span>Publish an opportunity to attract applicants.</span>
+              <Link to="/client/opportunities/new" className="font-bold underline">Create an opportunity</Link>
+              <Link to="/client/opportunities" className="font-bold underline">Manage opportunities</Link>
+            </div>
+          )}
         </div>
       )}
 
@@ -328,12 +351,16 @@ export const ClientFreelancerMarketplacePage: React.FC = () => {
         <div className="rounded-xl border-2 border-dashed border-ink/45 bg-cream-2 p-10 text-center">
           <Users size={32} className="mx-auto text-ink/55" />
           <h2 className="mt-3 font-display text-2xl uppercase">
-            No matching public freelancer profiles
+            {liveCount === 0 && !q && !skill && !specialization && !experience && !availability && !location
+              ? "No live freelancer profiles yet."
+              : "No matching public freelancer profiles"}
           </h2>
           <p className="mx-auto mt-1 max-w-md font-ui text-xs text-ink/70">
-            Only freelancers who enable profile sharing appear here. Try broadening your filters or publish an opportunity to invite applications.
+            {liveCount === 0 && !q && !skill && !specialization && !experience && !availability && !location
+              ? "Only freelancers who publish their profile appear here. Publish an opportunity to attract applicants."
+              : "Try broadening your filters or publish an opportunity to invite applications."}
           </p>
-          <div className="mt-4 flex justify-center gap-2">
+          <div className="mt-4 flex flex-wrap justify-center gap-2">
             <button
               type="button"
               onClick={resetFilters}
@@ -346,6 +373,12 @@ export const ClientFreelancerMarketplacePage: React.FC = () => {
               className="br-btn br-btn-haldi px-4 py-2 text-xs"
             >
               Create Opportunity
+            </Link>
+            <Link
+              to="/client/opportunities"
+              className="br-btn bg-white px-4 py-2 text-xs"
+            >
+              Manage Opportunities
             </Link>
           </div>
         </div>
@@ -502,12 +535,31 @@ export const ClientFreelancerMarketplacePage: React.FC = () => {
                         <MessageCircle size={13} /> Message
                       </Link>
                     ) : (
-                      <Link
-                        to={`/client/freelancers/${freelancer.userId}?invite=1`}
-                        className="br-btn br-btn-haldi px-3 py-2 text-xs"
-                      >
-                        Invite
-                      </Link>
+                      <>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const res = await resolveConversationApi({
+                                contextType: "direct_inquiry",
+                                freelancerId: freelancer.userId,
+                              });
+                              navigate(`/client/conversations/${encodeURIComponent(res.conversationId)}`);
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : "Could not open conversation.");
+                            }
+                          }}
+                          className="br-btn br-btn-haldi px-3 py-2 text-xs"
+                        >
+                          <MessageCircle size={13} /> Message
+                        </button>
+                        <Link
+                          to={`/client/freelancers/${freelancer.userId}?invite=1`}
+                          className="br-btn bg-white px-3 py-2 text-xs"
+                        >
+                          Invite
+                        </Link>
+                      </>
                     )}
                   </div>
                 </article>

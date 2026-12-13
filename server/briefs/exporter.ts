@@ -4,12 +4,17 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { DATA_DIR, getDb } from "../db.js";
+import { DATA_DIR, getDb, isPostgresAuthoritative } from "../db.js";
 import { getFullBriefState } from "./generator.js";
 
 const execFileAsync = promisify(execFile);
 
-const EXPORTS_ROOT = path.join(DATA_DIR, "exports");
+function getExportsRoot(): string {
+  if (isPostgresAuthoritative()) {
+    return path.join(os.tmpdir(), "briefready-exports");
+  }
+  return path.join(DATA_DIR, "exports");
+}
 const WORKER_SCRIPT = path.resolve(
   process.cwd(),
   "server",
@@ -151,19 +156,17 @@ export async function generateBriefExportFile(params: {
   const { projectId, format } = params;
   const db = getDb();
 
-  const project = db
+  const project = await db
     .prepare("SELECT id, name, client_name FROM projects WHERE id = ?")
-    .get(projectId) as
-    | { id: string; name: string; client_name: string | null }
-    | undefined;
+    .get<{ id: string; name: string; client_name: string | null }>(projectId);
   if (!project) throw new Error("Project not found.");
 
-  const state = getFullBriefState(projectId);
+  const state = await getFullBriefState(projectId);
   if (!state.brief) {
     throw new Error("No saved brief found for this project. Generate a brief first.");
   }
 
-  const projectDir = path.join(EXPORTS_ROOT, projectId);
+  const projectDir = path.join(getExportsRoot(), projectId);
   fs.mkdirSync(projectDir, { recursive: true });
 
   const exportId = `exp_${crypto.randomUUID().slice(0, 12)}`;
@@ -208,21 +211,23 @@ export async function generateBriefExportFile(params: {
   }
 
   const now = new Date().toISOString();
-  db.prepare(
-    `INSERT INTO brief_exports (
-      id, brief_id, project_id, version_number, format, filename, file_path, byte_size, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    exportId,
-    state.brief.id,
-    projectId,
-    state.brief.current_version_number,
-    format,
-    filename,
-    outPath,
-    stat.size,
-    now
-  );
+  await db
+    .prepare(
+      `INSERT INTO brief_exports (
+        id, brief_id, project_id, version_number, format, filename, file_path, byte_size, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      exportId,
+      state.brief.id,
+      projectId,
+      state.brief.current_version_number,
+      format,
+      filename,
+      outPath,
+      stat.size,
+      now
+    );
 
   return {
     id: exportId,

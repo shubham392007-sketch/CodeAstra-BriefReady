@@ -5,7 +5,7 @@ import crypto from "node:crypto";
 import createDOMPurify from "dompurify";
 import { JSDOM } from "jsdom";
 import { PDFDocument } from "pdf-lib";
-import { getDb } from "../db.js";
+import { getDb, isPostgresAuthoritative, withTransaction } from "../db.js";
 import { ProjectDocumentDataService } from "../services/projectDocumentDataService.js";
 import {
   createDocumentWithInitialVersion,
@@ -698,7 +698,7 @@ export type CreateVisualDocumentResult =
   | { status: "stale"; currentContentHash: string; currentConfigHash: string }
   | {
       status: "ok";
-      document: ReturnType<typeof createDocumentWithInitialVersion>;
+      document: Awaited<ReturnType<typeof createDocumentWithInitialVersion>>;
       deduplicated: boolean;
     };
 
@@ -723,7 +723,7 @@ export async function createVisualDocument(input: {
     return { status: "not_found" };
   }
 
-  const data = ProjectDocumentDataService.getProjectDocumentData(
+  const data = await ProjectDocumentDataService.getProjectDocumentData(
     input.projectId,
     input.ownerId
   );
@@ -732,20 +732,23 @@ export async function createVisualDocument(input: {
 
   if (input.idempotencyKey) {
     const db = getDb();
-    const existing = db
+    const idempotencyPred = isPostgresAuthoritative()
+      ? "(dd.native_json::jsonb->>'idempotencyKey') = ?"
+      : "json_extract(dd.native_json, '$.idempotencyKey') = ?";
+    const existing = (await db
       .prepare(
         `SELECT d.id FROM documents d
          JOIN document_drafts dd ON dd.document_id = d.id
          WHERE d.project_id = ? AND d.owner_id = ?
-           AND json_extract(dd.native_json, '$.idempotencyKey') = ?
+           AND ${idempotencyPred}
          LIMIT 1`
       )
-      .get(input.projectId, input.ownerId, input.idempotencyKey) as
+      .get(input.projectId, input.ownerId, input.idempotencyKey)) as
       | { id: string }
       | undefined;
 
     if (existing) {
-      const auth = getAuthorizedDocument(existing.id, input.ownerId);
+      const auth = await getAuthorizedDocument(existing.id, input.ownerId);
       if (auth && auth !== "forbidden") {
         return {
           status: "ok",
@@ -819,7 +822,7 @@ export async function createVisualDocument(input: {
   const finalTitle =
     input.title && input.title.trim() ? input.title.trim() : data.project.name;
 
-  const asset = saveFileAsset({
+  const asset = await saveFileAsset({
     ownerId: input.ownerId,
     projectId: data.project.id,
     buffer: pdfBuffer,
@@ -827,7 +830,7 @@ export async function createVisualDocument(input: {
     originalFilename: `${finalTitle.replace(/\s+/g, "_")}.pdf`,
   });
 
-  const document = createDocumentWithInitialVersion({
+  const document = await createDocumentWithInitialVersion({
     projectId: data.project.id,
     ownerId: input.ownerId,
     title: finalTitle,
@@ -868,7 +871,7 @@ export async function getSavedVisualDocumentPdf(
   | { status: "invalid_type" }
   | { status: "ok"; buffer: Buffer; filename: string; pageCount: number }
 > {
-  const auth = getAuthorizedDocument(documentId, ownerId);
+  const auth = await getAuthorizedDocument(documentId, ownerId);
   if (!auth) return { status: "not_found" };
   if (auth === "forbidden") return { status: "forbidden" };
 
@@ -887,7 +890,7 @@ export async function getSavedVisualDocumentPdf(
 
   if (pdfAssetId) {
     try {
-      pdfBuffer = readFileAssetBuffer(pdfAssetId).buffer;
+      pdfBuffer = (await readFileAssetBuffer(pdfAssetId)).buffer;
     } catch {
       pdfBuffer = null;
     }
@@ -1649,7 +1652,7 @@ export type UpdateVisualDraftResult =
   | { status: "conflict"; currentRevision: number }
   | {
       status: "ok";
-      document: Extract<NonNullable<ReturnType<typeof getAuthorizedDocument>>, { document: unknown }>["document"];
+      document: Extract<NonNullable<Awaited<ReturnType<typeof getAuthorizedDocument>>>, { document: unknown }>["document"];
       pageCount: number;
       pdfSynced: boolean;
     };
@@ -1664,7 +1667,7 @@ export async function updateVisualDocumentDraftText(input: {
   baseDraftRevision: number;
   skipPdfRender?: boolean;
 }): Promise<UpdateVisualDraftResult> {
-  const auth = getAuthorizedDocument(input.documentId, input.ownerId);
+  const auth = await getAuthorizedDocument(input.documentId, input.ownerId);
   if (!auth) return { status: "not_found" };
   if (auth === "forbidden") return { status: "forbidden" };
   if (!auth.draftRow) return { status: "not_found" };
@@ -1901,7 +1904,7 @@ export async function updateVisualDocumentDraftText(input: {
         const assetKey = `visual_${op.assetId}`;
         if (!nextAssetDataUris[assetKey]) {
           try {
-            const loaded = readFileAssetBuffer(op.assetId);
+            const loaded = await readFileAssetBuffer(op.assetId);
             if (loaded.meta.owner_id !== input.ownerId) {
               return { status: "forbidden" };
             }
@@ -1972,7 +1975,7 @@ export async function updateVisualDocumentDraftText(input: {
         const assetKey = `visual_${op.assetId}`;
         if (!nextAssetDataUris[assetKey]) {
           try {
-            const loaded = readFileAssetBuffer(op.assetId);
+            const loaded = await readFileAssetBuffer(op.assetId);
             if (loaded.meta.owner_id !== input.ownerId) {
               return { status: "forbidden" };
             }
@@ -2104,7 +2107,7 @@ export async function updateVisualDocumentDraftText(input: {
     const pdfDoc = await PDFDocument.load(pdfBuffer);
     pageCount = pdfDoc.getPageCount();
 
-    const asset = saveFileAsset({
+    const asset = await saveFileAsset({
       ownerId: input.ownerId,
       projectId: auth.row.project_id,
       buffer: pdfBuffer,
@@ -2116,10 +2119,8 @@ export async function updateVisualDocumentDraftText(input: {
   }
 
   const now = new Date().toISOString();
-  const db = getDb();
-  db.exec("BEGIN;");
-  try {
-    const draftUpdate = db
+  const conflictResult = await withTransaction(async (tx) => {
+    const draftUpdate = await tx
       .prepare(
         `UPDATE document_drafts
          SET native_json = ?,
@@ -2139,28 +2140,27 @@ export async function updateVisualDocumentDraftText(input: {
       );
 
     if (draftUpdate.changes === 0) {
-      db.exec("ROLLBACK;");
-      const latest = getAuthorizedDocument(input.documentId, input.ownerId);
-      return {
-        status: "conflict",
-        currentRevision:
-          latest && latest !== "forbidden"
-            ? latest.draftRow?.revision_counter ?? input.baseDraftRevision
-            : input.baseDraftRevision,
-      };
+      return { conflict: true as const };
     }
 
-    db.prepare(
+    await tx.prepare(
       `UPDATE documents SET title = ?, updated_at = ? WHERE id = ? AND owner_id = ?`
     ).run(finalTitle, now, input.documentId, input.ownerId);
+    return { conflict: false as const };
+  });
 
-    db.exec("COMMIT;");
-  } catch (err) {
-    db.exec("ROLLBACK;");
-    throw err;
+  if (conflictResult.conflict) {
+    const latest = await getAuthorizedDocument(input.documentId, input.ownerId);
+    return {
+      status: "conflict",
+      currentRevision:
+        latest && latest !== "forbidden"
+          ? latest.draftRow?.revision_counter ?? input.baseDraftRevision
+          : input.baseDraftRevision,
+    };
   }
 
-  const updatedAuth = getAuthorizedDocument(input.documentId, input.ownerId);
+  const updatedAuth = await getAuthorizedDocument(input.documentId, input.ownerId);
   if (!updatedAuth || updatedAuth === "forbidden") {
     return { status: "not_found" };
   }

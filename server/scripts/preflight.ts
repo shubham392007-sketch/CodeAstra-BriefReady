@@ -279,9 +279,17 @@ export function runProductionPreflight(
   if (env.BRIEFREADY_DISABLE_CLOUD_SYNC === "true") {
     issues.push({
       level: "error",
-      area: "Postgres Sync",
+      area: "Postgres",
       variable: "BRIEFREADY_DISABLE_CLOUD_SYNC",
       message: "BRIEFREADY_DISABLE_CLOUD_SYNC=true must not be enabled in production.",
+    });
+  }
+  if (env.BRIEFREADY_USE_SQLITE === "true") {
+    issues.push({
+      level: "error",
+      area: "Postgres",
+      variable: "BRIEFREADY_USE_SQLITE",
+      message: "BRIEFREADY_USE_SQLITE=true is disallowed in production; Supabase PostgreSQL is authoritative.",
     });
   }
   if (env.BRIEFREADY_DB_SSL_STRICT === "false") {
@@ -352,33 +360,27 @@ export function runProductionPreflight(
     });
   }
 
-  // 5. Render Persistent Disk Paths
-  const dataDir = requirePresent(env, "BRIEFREADY_DATA_DIR", "Persistent Disk", issues);
-  const dbPath = requirePresent(env, "BRIEFREADY_DB_PATH", "Persistent Disk", issues);
-  const chromaDir = requirePresent(
-    env,
+  // 5. Render Free Stateless Runtime (Authoritative Postgres + pgvector)
+  for (const name of [
+    "BRIEFREADY_DATA_DIR",
+    "BRIEFREADY_DB_PATH",
     "BRIEFREADY_CHROMA_DIR",
-    "Persistent Disk",
-    issues
-  );
-  for (const [name, p] of [
-    ["BRIEFREADY_DATA_DIR", dataDir],
-    ["BRIEFREADY_DB_PATH", dbPath],
-    ["BRIEFREADY_CHROMA_DIR", chromaDir],
   ] as const) {
+    const p = (env[name] || "").trim();
+    if (!p) continue;
     if (p === ":memory:") {
       issues.push({
         level: "error",
-        area: "Persistent Disk",
+        area: "Runtime Storage",
         variable: name,
         message: `${name} must not use :memory: in production.`,
       });
-    } else if (p && !path.posix.isAbsolute(p) && !path.win32.isAbsolute(p)) {
+    } else if (!path.posix.isAbsolute(p) && !path.win32.isAbsolute(p)) {
       issues.push({
         level: "error",
-        area: "Persistent Disk",
+        area: "Runtime Storage",
         variable: name,
-        message: `${name} must be an absolute persistent mount path (e.g. /var/data/...).`,
+        message: `${name} (when provided) must be an absolute path.`,
       });
     }
   }

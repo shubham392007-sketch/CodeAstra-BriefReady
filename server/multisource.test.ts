@@ -206,11 +206,11 @@ test(
 
       // Verify all 3 sources have persisted extractions & evidence_units
       const db = getDb();
-      const extractions = db
+      const extractions = (await db
         .prepare(
           "SELECT source_id, status, length(extracted_text) as len FROM source_extractions WHERE project_id = ?"
         )
-        .all(projA.id) as Array<{
+        .all(projA.id)) as Array<{
         source_id: string;
         status: string;
         len: number;
@@ -221,11 +221,11 @@ test(
         assert.ok(ext.len > 30, "Extracted text must be non-empty");
       }
 
-      const evRows = db
+      const evRows = (await db
         .prepare(
           "SELECT id, source_id, block_id, exact_quote, location_metadata FROM evidence_units WHERE project_id = ?"
         )
-        .all(projA.id) as Array<{
+        .all(projA.id)) as Array<{
         id: string;
         source_id: string;
         block_id: string;
@@ -244,7 +244,7 @@ test(
       );
 
       // 3. Verify compact prompt includes all 3 sources without 3x duplication
-      const srcRows = db
+      const srcRows = (await db
         .prepare(
           `SELECT sd.id, sd.source_label, sd.source_type,
                   COALESCE(NULLIF(sd.raw_text, ''), se.extracted_text) AS raw_text
@@ -252,7 +252,7 @@ test(
            LEFT JOIN source_extractions se ON se.source_id = sd.id
            WHERE sd.project_id = ?`
         )
-        .all(projA.id) as Array<{
+        .all(projA.id)) as Array<{
         id: string;
         source_label: string;
         source_type: string;

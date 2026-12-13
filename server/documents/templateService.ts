@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { chromium } from "playwright";
-import { getDb, STORAGE_DIR } from "../db.js";
+import { getDb, STORAGE_DIR, withTransaction } from "../db.js";
 import { renderHtmlToPdfBuffer } from "./exportService.js";
 import { renderDocumentToHtml } from "./htmlRenderer.js";
 import {
@@ -118,14 +118,14 @@ export function serializeTemplate(t: TemplateRow, currentVersion?: TemplateVersi
   };
 }
 
-export function listTemplates(filters: {
+export async function listTemplates(filters: {
   ownerId: string;
   kind?: "standard" | "custom" | "all";
   category?: string;
   search?: string;
   includeArchived?: boolean;
 }) {
-  ensureStandardTemplatesSeeded();
+  await ensureStandardTemplatesSeeded();
   const db = getDb();
   const clauses: string[] = ["(t.kind = 'standard' OR t.owner_id = ?)"];
   const params: Array<string | number> = [filters.ownerId];
@@ -147,43 +147,45 @@ export function listTemplates(filters: {
     params.push(q, q, q);
   }
 
-  const rows = db
+  const rows = (await db
     .prepare(
       `SELECT t.* FROM templates t
        WHERE ${clauses.join(" AND ")}
        ORDER BY CASE WHEN t.kind = 'custom' THEN 0 ELSE 1 END, t.name ASC`
     )
-    .all(...params) as unknown as TemplateRow[];
+    .all(...params)) as unknown as TemplateRow[];
 
   const verStmt = db.prepare("SELECT * FROM template_versions WHERE id = ?");
-  return rows.map((t) => {
-    const v = t.current_version_id
-      ? (verStmt.get(t.current_version_id) as TemplateVersionRow | undefined)
-      : undefined;
-    return serializeTemplate(t, v);
-  });
+  return Promise.all(
+    rows.map(async (t) => {
+      const v = t.current_version_id
+        ? ((await verStmt.get(t.current_version_id)) as TemplateVersionRow | undefined)
+        : undefined;
+      return serializeTemplate(t, v);
+    })
+  );
 }
 
-export function getAuthorizedTemplate(templateId: string, ownerId: string) {
-  ensureStandardTemplatesSeeded();
+export async function getAuthorizedTemplate(templateId: string, ownerId: string) {
+  await ensureStandardTemplatesSeeded();
   const db = getDb();
-  const row = db
+  const row = (await db
     .prepare("SELECT * FROM templates WHERE id = ?")
-    .get(templateId) as TemplateRow | undefined;
+    .get(templateId)) as TemplateRow | undefined;
   if (!row) return null;
   if (row.kind === "custom" && row.owner_id !== ownerId) {
     return "forbidden" as const;
   }
   const ver = row.current_version_id
-    ? (db
+    ? ((await db
         .prepare("SELECT * FROM template_versions WHERE id = ?")
-        .get(row.current_version_id) as TemplateVersionRow | undefined)
+        .get(row.current_version_id)) as TemplateVersionRow | undefined)
     : undefined;
-  const versions = db
+  const versions = (await db
     .prepare(
       "SELECT * FROM template_versions WHERE template_id = ? ORDER BY version_number DESC"
     )
-    .all(row.id) as unknown as TemplateVersionRow[];
+    .all(row.id)) as unknown as TemplateVersionRow[];
 
   return {
     row,
@@ -192,7 +194,7 @@ export function getAuthorizedTemplate(templateId: string, ownerId: string) {
   };
 }
 
-export function createCustomTemplate(input: {
+export async function createCustomTemplate(input: {
   ownerId: string;
   createdBy: string;
   name: string;
@@ -208,7 +210,7 @@ export function createCustomTemplate(input: {
   fixedPdfFieldMappings?: FixedPdfFieldMapping[];
   importWarnings?: string[];
 }) {
-  ensureStandardTemplatesSeeded();
+  await ensureStandardTemplatesSeeded();
   const db = getDb();
   const now = new Date().toISOString();
   const templateId = `tpl_${crypto.randomUUID().slice(0, 12)}`;
@@ -275,9 +277,8 @@ export function createCustomTemplate(input: {
     ...(input.pageConfiguration ?? {}),
   };
 
-  db.exec("BEGIN;");
-  try {
-    db.prepare(
+  await withTransaction(async (tx) => {
+    await tx.prepare(
       `INSERT INTO templates (
         id, owner_id, name, description, category, kind, representation,
         current_version_id, archived, import_warnings_json, created_at, updated_at
@@ -295,7 +296,7 @@ export function createCustomTemplate(input: {
       now
     );
 
-    db.prepare(
+    await tx.prepare(
       `INSERT INTO template_versions (
         id, template_id, version_number, semantic_sections_json,
         native_template_json, field_definitions_json, theme_configuration_json,
@@ -316,26 +317,22 @@ export function createCustomTemplate(input: {
       input.createdBy,
       now
     );
-    db.exec("COMMIT;");
-  } catch (err) {
-    db.exec("ROLLBACK;");
-    throw err;
-  }
+  });
 
-  const created = getAuthorizedTemplate(templateId, input.ownerId);
+  const created = await getAuthorizedTemplate(templateId, input.ownerId);
   if (!created || created === "forbidden") {
     throw new Error("Failed to reload created template.");
   }
   return created.template;
 }
 
-export function duplicateTemplate(input: {
+export async function duplicateTemplate(input: {
   sourceTemplateId: string;
   ownerId: string;
   createdBy: string;
   newName?: string;
 }) {
-  const found = getAuthorizedTemplate(input.sourceTemplateId, input.ownerId);
+  const found = await getAuthorizedTemplate(input.sourceTemplateId, input.ownerId);
   if (!found || found === "forbidden") {
     return found;
   }
@@ -362,7 +359,7 @@ export function duplicateTemplate(input: {
   });
 }
 
-export function updateCustomTemplateMeta(input: {
+export async function updateCustomTemplateMeta(input: {
   templateId: string;
   ownerId: string;
   name?: string;
@@ -370,7 +367,7 @@ export function updateCustomTemplateMeta(input: {
   category?: string;
   archived?: boolean;
 }) {
-  const found = getAuthorizedTemplate(input.templateId, input.ownerId);
+  const found = await getAuthorizedTemplate(input.templateId, input.ownerId);
   if (!found) return null;
   if (found === "forbidden") return "forbidden" as const;
   if (found.row.kind === "standard") {
@@ -379,7 +376,7 @@ export function updateCustomTemplateMeta(input: {
 
   const db = getDb();
   const now = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     `UPDATE templates SET
       name = ?,
       description = ?,
@@ -396,12 +393,12 @@ export function updateCustomTemplateMeta(input: {
     found.row.id
   );
 
-  const updated = getAuthorizedTemplate(found.row.id, input.ownerId);
+  const updated = await getAuthorizedTemplate(found.row.id, input.ownerId);
   if (!updated || updated === "forbidden") throw new Error("Failed to reload template.");
   return updated.template;
 }
 
-export function publishTemplateVersion(input: {
+export async function publishTemplateVersion(input: {
   templateId: string;
   ownerId: string;
   createdBy: string;
@@ -412,7 +409,7 @@ export function publishTemplateVersion(input: {
   pageConfiguration?: Partial<PageConfig>;
   fixedPdfFieldMappings?: FixedPdfFieldMapping[];
 }) {
-  const found = getAuthorizedTemplate(input.templateId, input.ownerId);
+  const found = await getAuthorizedTemplate(input.templateId, input.ownerId);
   if (!found) return null;
   if (found === "forbidden") return "forbidden" as const;
   if (found.row.kind === "standard") {
@@ -423,11 +420,11 @@ export function publishTemplateVersion(input: {
 
   const db = getDb();
   const now = new Date().toISOString();
-  const maxRow = db
+  const maxRow = (await db
     .prepare(
       "SELECT COALESCE(MAX(version_number), 0) AS max_ver FROM template_versions WHERE template_id = ?"
     )
-    .get(found.row.id) as { max_ver: number };
+    .get(found.row.id)) as { max_ver: number };
   const nextVer = maxRow.max_ver + 1;
   const versionId = `tplv_${crypto.randomUUID().slice(0, 12)}`;
 
@@ -439,9 +436,8 @@ export function publishTemplateVersion(input: {
     ...(input.pageConfiguration ?? {}),
   };
 
-  db.exec("BEGIN;");
-  try {
-    db.prepare(
+  await withTransaction(async (tx) => {
+    await tx.prepare(
       `INSERT INTO template_versions (
         id, template_id, version_number, semantic_sections_json,
         native_template_json, field_definitions_json, theme_configuration_json,
@@ -470,17 +466,12 @@ export function publishTemplateVersion(input: {
       now
     );
 
-    db.prepare(
+    await tx.prepare(
       "UPDATE templates SET current_version_id = ?, updated_at = ? WHERE id = ?"
     ).run(versionId, now, found.row.id);
+  });
 
-    db.exec("COMMIT;");
-  } catch (err) {
-    db.exec("ROLLBACK;");
-    throw err;
-  }
-
-  const updated = getAuthorizedTemplate(found.row.id, input.ownerId);
+  const updated = await getAuthorizedTemplate(found.row.id, input.ownerId);
   if (!updated || updated === "forbidden") throw new Error("Failed to reload template.");
   return updated.template;
 }
@@ -553,21 +544,21 @@ const SAMPLE_PREVIEW_CONTEXT: AuthorizedProjectContext = {
   allowedDecisionIds: new Set(),
 };
 
-export function renderTemplateVersionPreviewHtml(input: {
+export async function renderTemplateVersionPreviewHtml(input: {
   versionId: string;
   ownerId: string;
   themeId?: string;
-}): { html: string; templateName: string; pageConfig?: PageConfig; themeId?: string } | "forbidden" | null {
-  ensureStandardTemplatesSeeded();
+}): Promise<{ html: string; templateName: string; pageConfig?: PageConfig; themeId?: string } | "forbidden" | null> {
+  await ensureStandardTemplatesSeeded();
   const db = getDb();
-  const row = db
+  const row = (await db
     .prepare(
       `SELECT tv.*, t.name AS template_name, t.kind, t.owner_id, t.representation
        FROM template_versions tv
        JOIN templates t ON t.id = tv.template_id
        WHERE tv.id = ?`
     )
-    .get(input.versionId) as
+    .get(input.versionId)) as
     | (TemplateVersionRow & {
         template_name: string;
         kind: TemplateKind;
@@ -652,7 +643,7 @@ export async function renderTemplateVersionPreviewPdf(input: {
   ownerId: string;
   themeId?: string;
 }): Promise<{ buffer: Buffer; templateName: string } | "forbidden" | null> {
-  const preview = renderTemplateVersionPreviewHtml(input);
+  const preview = await renderTemplateVersionPreviewHtml(input);
   if (!preview || preview === "forbidden") return preview;
 
   const themeKey = (input.themeId || "default").replace(/[^a-z0-9_-]/gi, "_");
@@ -683,7 +674,7 @@ export async function renderTemplateVersionThumbnailPng(input: {
   ownerId: string;
   themeId?: string;
 }): Promise<Buffer | "forbidden" | null> {
-  const preview = renderTemplateVersionPreviewHtml(input);
+  const preview = await renderTemplateVersionPreviewHtml(input);
   if (!preview || preview === "forbidden") return preview;
 
   const themeKey = (input.themeId || "default").replace(/[^a-z0-9_-]/gi, "_");

@@ -61,12 +61,12 @@ test(
       const reqId = "req_test_clar_1";
       const clarId = "clr_test_clar_1";
 
-      db.prepare(
+      await db.prepare(
         `INSERT INTO analyses (id, project_id, version_number, provider, model_identifier, summary, created_at)
          VALUES (?, ?, 1, 'ollama', 'qwen3:8b', 'Initial test analysis', ?)`
       ).run(analysisId, project.id, now);
 
-      db.prepare(
+      await db.prepare(
         `INSERT INTO requirements (
           id, analysis_id, project_id, req_code, title, description, category,
           status, priority, evidence_json, clarification_needed, clarification_question,
@@ -75,7 +75,7 @@ test(
                   'missing', 'medium', '[]', 1, 'Specify the hosting provider or platform.', ?, ?)`
       ).run(reqId, analysisId, project.id, now, now);
 
-      db.prepare(
+      await db.prepare(
         `INSERT INTO clarifications (
           id, analysis_id, project_id, requirement_id, req_code, title, req_status,
           priority, question, rationale, status, workflow_status, freelancer_review_status,

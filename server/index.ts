@@ -18,15 +18,27 @@ import {
   syncMarketplaceToCloud,
 } from "./cloudSync.js";
 import { validateEncryptionKeyConfig } from "./crypto.js";
-import { closeDb, getDb, STORAGE_DIR } from "./db.js";
+import {
+  checkDatabaseHealth,
+  closeDb,
+  getDb,
+  initializeDatabase,
+  isPostgresAuthoritative,
+  STORAGE_DIR,
+  withTransaction,
+} from "./db.js";
+import { logStructured } from "./logger.js";
 import { recoverInterruptedSourceJobs } from "./intelligence/pipeline.js";
 import { recoverInterruptedAnalysisJobs } from "./reasoning/engine.js";
 import { analysisRouter, globalHistoryRouter } from "./routes/analysis.js";
 import { briefsRouter } from "./routes/briefs.js";
+import { chatIntelligenceRouter } from "./routes/chatIntelligence.js";
 import { clientRouter } from "./routes/client.js";
+import { conversationsRouter } from "./routes/conversations.js";
 import { documentsRouter } from "./routes/documents.js";
 import { invitationsRouter } from "./routes/invitations.js";
 import { marketplaceRouter } from "./routes/marketplace.js";
+import { notificationsRouter } from "./routes/notifications.js";
 import { projectsRouter } from "./routes/projects.js";
 import { ragRouter } from "./routes/rag.js";
 import { sourcesRouter } from "./routes/sources.js";
@@ -34,6 +46,7 @@ import { workerRouter } from "./routes/worker.js";
 import { workspacesRouter } from "./routes/workspaces.js";
 import { getLocalWorkerAvailability } from "./services/workerOrchestrator.js";
 import {
+  BUCKET_CHAT,
   BUCKET_GENERATED,
   BUCKET_ORIGINALS,
   clearVerifiedTokenCacheForUser,
@@ -60,12 +73,39 @@ function parseTrustProxyHops(): number {
   return Math.min(3, parsed);
 }
 
-export function createApp(rateLimitTest?: { windowMs: number; apiLimit: number }) {
+let recoverySweepTimer: ReturnType<typeof setInterval> | null = null;
+
+async function runJobRecoveryPass(): Promise<void> {
+  try {
+    await recoverInterruptedSourceJobs();
+    await recoverInterruptedAnalysisJobs();
+  } catch (err) {
+    logStructured("warn", "JobRecovery", {
+      event: "recovery_pass_failed",
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+export function createApp(options?: {
+  windowMs?: number;
+  apiLimit?: number;
+  skipBackgroundRecovery?: boolean;
+}) {
   validateEncryptionKeyConfig();
   getDb();
-  recoverInterruptedSourceJobs();
-  recoverInterruptedAnalysisJobs();
-  void ensureCloudSchema().catch(() => undefined);
+  if (!options?.skipBackgroundRecovery) {
+    void runJobRecoveryPass();
+    if (!recoverySweepTimer) {
+      recoverySweepTimer = setInterval(() => {
+        void runJobRecoveryPass();
+      }, 45_000);
+      recoverySweepTimer.unref?.();
+    }
+  }
+  if (!isPostgresAuthoritative()) {
+    void ensureCloudSchema().catch(() => undefined);
+  }
 
   const app = express();
   app.disable("x-powered-by");
@@ -135,9 +175,9 @@ export function createApp(rateLimitTest?: { windowMs: number; apiLimit: number }
     const bucketType = isMutatingAuth ? "auth" : isAuthMe ? "auth_me" : isVisualPreview ? "visual_preview" : "api";
     const localDev = process.env.NODE_ENV !== "production" &&
       /^(127\.0\.0\.1|::1|::ffff:127\.0\.0\.1)$/.test(req.socket.remoteAddress ?? "");
-    const apiLimit = rateLimitTest?.apiLimit ?? (localDev ? 2400 : 600);
+    const apiLimit = options?.apiLimit ?? (localDev ? 2400 : 600);
     const limit = isMutatingAuth ? 40 : isAuthMe ? 120 : apiLimit;
-    const windowMs = rateLimitTest?.windowMs ?? 60_000;
+    const windowMs = options?.windowMs ?? 60_000;
     const key = `${req.ip || "local"}:${bucketType}`;
     const now = Date.now();
     if (rateBuckets.size > 5000) {
@@ -164,24 +204,32 @@ export function createApp(rateLimitTest?: { windowMs: number; apiLimit: number }
   app.use(express.json({ limit: "2mb" }));
 
   app.get("/api/health", async (_req: Request, res: Response) => {
-    let sqliteOk = false;
-    try {
-      getDb().prepare("SELECT 1").get();
-      sqliteOk = true;
-    } catch {
-      sqliteOk = false;
+    const dbHealth = await checkDatabaseHealth();
+    if (!dbHealth.ok) {
+      logStructured("error", "HealthCheck", {
+        event: "db_unhealthy",
+        dialect: dbHealth.dialect,
+        latencyMs: dbHealth.latencyMs,
+      });
+      res.status(503).json({
+        ok: false,
+        service: "briefready-api",
+        database: {
+          ok: false,
+          dialect: dbHealth.dialect,
+        },
+      });
+      return;
     }
-    const pg = await pingCloudPostgres().catch(() => ({
-      enabled: isCloudSyncEnabled(),
-      connected: false,
-      error: "Postgres health check failed",
-    }));
     const worker = await getLocalWorkerAvailability().catch(() => null);
-    const ok = sqliteOk && (!pg.enabled || pg.connected);
-    res.status(sqliteOk ? 200 : 503).json({
-      ok,
+    res.json({
+      ok: true,
       service: "briefready-api",
-      db: { sqlite: sqliteOk, postgres: pg },
+      database: {
+        ok: true,
+        dialect: dbHealth.dialect,
+        latencyMs: dbHealth.latencyMs,
+      },
       worker: worker
         ? {
             state: worker.state,
@@ -233,12 +281,13 @@ export function createApp(rateLimitTest?: { windowMs: number; apiLimit: number }
       }
 
       const db = getDb();
-      const hasExistingActivity = Boolean(
-        db.prepare("SELECT 1 FROM projects WHERE owner_id = ? LIMIT 1").get(user.id) ||
-          db.prepare("SELECT 1 FROM marketplace_listings WHERE owner_id = ? LIMIT 1").get(user.id) ||
-          db.prepare("SELECT 1 FROM marketplace_applications WHERE applicant_id = ? LIMIT 1").get(user.id) ||
-          db.prepare("SELECT 1 FROM client_profiles WHERE user_id = ? LIMIT 1").get(user.id)
-      );
+      const [pRow, mRow, aRow, cRow] = await Promise.all([
+        db.prepare("SELECT 1 FROM projects WHERE owner_id = ? LIMIT 1").get(user.id),
+        db.prepare("SELECT 1 FROM marketplace_listings WHERE owner_id = ? LIMIT 1").get(user.id),
+        db.prepare("SELECT 1 FROM marketplace_applications WHERE applicant_id = ? LIMIT 1").get(user.id),
+        db.prepare("SELECT 1 FROM client_profiles WHERE user_id = ? LIMIT 1").get(user.id),
+      ]);
+      const hasExistingActivity = Boolean(pRow || mRow || aRow || cRow);
       if (hasExistingActivity) {
         res.json({ applied: false, role: user.role });
         return;
@@ -267,16 +316,20 @@ export function createApp(rateLimitTest?: { windowMs: number; apiLimit: number }
       }
 
       const now = new Date().toISOString();
-      db.prepare(
-        `INSERT INTO client_profiles (user_id, full_name, created_at, updated_at)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(user_id) DO NOTHING`
-      ).run(user.id, user.displayName, now, now);
-      db.prepare(
-        `INSERT INTO marketplace_profiles (user_id, display_name, account_role, updated_at)
-         VALUES (?, ?, 'client', ?)
-         ON CONFLICT(user_id) DO UPDATE SET account_role = 'client'`
-      ).run(user.id, user.displayName, now);
+      await db
+        .prepare(
+          `INSERT INTO client_profiles (user_id, full_name, created_at, updated_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(user_id) DO NOTHING`
+        )
+        .run(user.id, user.displayName, now, now);
+      await db
+        .prepare(
+          `INSERT INTO marketplace_profiles (user_id, display_name, account_role, updated_at)
+           VALUES (?, ?, 'client', ?)
+           ON CONFLICT(user_id) DO UPDATE SET account_role = 'client'`
+        )
+        .run(user.id, user.displayName, now);
       await syncMarketplaceToCloud().catch(() => undefined);
 
       clearVerifiedTokenCacheForUser(user.id);
@@ -284,7 +337,7 @@ export function createApp(rateLimitTest?: { windowMs: number; apiLimit: number }
     }
   );
 
-  // Controlled freelancer account deletion (Storage objects -> local files -> SQLite -> Supabase Auth)
+  // Controlled account deletion (Storage objects -> temp/local files -> PostgreSQL/SQLite -> Supabase Auth)
   app.delete(
     "/api/auth/account",
     requireUser,
@@ -299,37 +352,37 @@ export function createApp(rateLimitTest?: { windowMs: number; apiLimit: number }
       const user = req.user!;
       const db = getDb();
 
-      const origObjects = db
+      const origObjects = await db
         .prepare(
           "SELECT storage_path, storage_object_path FROM source_documents WHERE owner_id = ?"
         )
-        .all(user.id) as Array<{
-        storage_path: string | null;
-        storage_object_path: string | null;
-      }>;
-      const genObjects = db
+        .all<{
+          storage_path: string | null;
+          storage_object_path: string | null;
+        }>(user.id);
+      const genObjects = await db
         .prepare(
           `SELECT e.file_path, e.storage_object_path
            FROM brief_exports e
            JOIN projects p ON p.id = e.project_id
            WHERE p.owner_id = ?`
         )
-        .all(user.id) as Array<{
-        file_path: string | null;
-        storage_object_path: string | null;
-      }>;
-      const marketplaceObjects = db
+        .all<{
+          file_path: string | null;
+          storage_object_path: string | null;
+        }>(user.id);
+      const marketplaceObjects = await db
         .prepare(
           `SELECT a.stored_name, a.storage_bucket, a.storage_object_path
            FROM marketplace_attachments a
            JOIN marketplace_listings l ON l.id = a.listing_id
            WHERE l.owner_id = ?`
         )
-        .all(user.id) as Array<{
-        stored_name: string;
-        storage_bucket: string | null;
-        storage_object_path: string | null;
-      }>;
+        .all<{
+          stored_name: string;
+          storage_bucket: string | null;
+          storage_object_path: string | null;
+        }>(user.id);
 
       if (isSupabaseConfigured()) {
         const origPaths = origObjects
@@ -367,6 +420,36 @@ export function createApp(rateLimitTest?: { windowMs: number; apiLimit: number }
             paths,
           }).catch(() => undefined);
         }
+
+        if (isPostgresAuthoritative()) {
+          const chatObjects = await db
+            .prepare(
+              `SELECT ma.storage_object_path
+               FROM message_attachments ma
+               JOIN conversations c ON c.id = ma.conversation_id
+               WHERE c.client_id::text = ? OR c.freelancer_id::text = ? OR ma.uploader_id::text = ?`
+            )
+            .all<{ storage_object_path: string }>(user.id, user.id, user.id);
+          const chatPaths = chatObjects
+            .map((o) => o.storage_object_path)
+            .filter(Boolean);
+          if (chatPaths.length > 0) {
+            try {
+              await deletePrivateStorageObjects({
+                useAdmin: true,
+                bucket: BUCKET_CHAT,
+                paths: chatPaths,
+              });
+            } catch (chatStorageErr) {
+              res.status(500).json({
+                error: `Private chat attachment cleanup failed: ${
+                  chatStorageErr instanceof Error ? chatStorageErr.message : "storage error"
+                }`,
+              });
+              return;
+            }
+          }
+        }
       }
 
       for (const o of origObjects) {
@@ -379,76 +462,100 @@ export function createApp(rateLimitTest?: { windowMs: number; apiLimit: number }
           fs.unlinkSync(g.file_path);
         }
       }
-      const marketplaceUploadDir = path.resolve(path.dirname(STORAGE_DIR), "marketplace");
-      for (const item of marketplaceObjects) {
-        const filePath = path.join(marketplaceUploadDir, item.stored_name);
-        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      if (!isPostgresAuthoritative()) {
+        const marketplaceUploadDir = path.resolve(path.dirname(STORAGE_DIR), "marketplace");
+        for (const item of marketplaceObjects) {
+          const filePath = path.join(marketplaceUploadDir, item.stored_name);
+          if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+        }
       }
 
-      db.exec("BEGIN");
-      try {
-        db.prepare("DELETE FROM client_project_activity WHERE actor_id = ?").run(
-          user.id
-        );
-        db.prepare("DELETE FROM client_projects WHERE client_id = ?").run(
-          user.id
-        );
-        db.prepare(
-          "UPDATE client_projects SET freelancer_id = NULL WHERE freelancer_id = ?"
-        ).run(user.id);
-        db.prepare(
-          "DELETE FROM opportunity_invitations WHERE client_id = ? OR freelancer_id = ?"
-        ).run(user.id, user.id);
-        db.prepare(
-          "DELETE FROM client_shortlisted_freelancers WHERE client_id = ? OR freelancer_id = ?"
-        ).run(user.id, user.id);
-        db.prepare("DELETE FROM client_profiles WHERE user_id = ?").run(user.id);
-        db.prepare("DELETE FROM marketplace_messages WHERE sender_id = ?").run(
-          user.id
-        );
-        db.prepare(
-          "DELETE FROM marketplace_applications WHERE applicant_id = ?"
-        ).run(user.id);
-        db.prepare("DELETE FROM marketplace_listings WHERE owner_id = ?").run(
-          user.id
-        );
-        db.prepare("DELETE FROM marketplace_profiles WHERE user_id = ?").run(
-          user.id
-        );
-        db.prepare(
-          "DELETE FROM workspace_project_access WHERE user_id = ? OR granted_by = ?"
-        ).run(user.id, user.id);
-        db.prepare("DELETE FROM workspace_activity WHERE actor_id = ?").run(
-          user.id
-        );
-        db.prepare("DELETE FROM workspace_invitations WHERE invited_by = ?").run(
-          user.id
-        );
-        db.prepare("DELETE FROM workspace_members WHERE user_id = ?").run(
-          user.id
-        );
-        db.prepare("DELETE FROM workspaces WHERE owner_id = ?").run(user.id);
-        db.prepare("DELETE FROM source_documents WHERE owner_id = ?").run(
-          user.id
-        );
-        db.prepare("DELETE FROM projects WHERE owner_id = ?").run(user.id);
-        db.exec("COMMIT");
-      } catch (err) {
-        db.exec("ROLLBACK");
-        throw err;
-      }
+      await withTransaction(async (tx) => {
+        await tx
+          .prepare("DELETE FROM client_project_activity WHERE actor_id = ?")
+          .run(user.id);
+        await tx
+          .prepare("DELETE FROM client_projects WHERE client_id = ?")
+          .run(user.id);
+        await tx
+          .prepare(
+            "UPDATE client_projects SET freelancer_id = NULL WHERE freelancer_id = ?"
+          )
+          .run(user.id);
+        await tx
+          .prepare(
+            "DELETE FROM opportunity_invitations WHERE client_id = ? OR freelancer_id = ?"
+          )
+          .run(user.id, user.id);
+        await tx
+          .prepare(
+            "DELETE FROM client_shortlisted_freelancers WHERE client_id = ? OR freelancer_id = ?"
+          )
+          .run(user.id, user.id);
+        await tx
+          .prepare("DELETE FROM client_profiles WHERE user_id = ?")
+          .run(user.id);
+        await tx
+          .prepare("DELETE FROM marketplace_messages WHERE sender_id = ?")
+          .run(user.id);
+        await tx
+          .prepare("DELETE FROM marketplace_applications WHERE applicant_id = ?")
+          .run(user.id);
+        await tx
+          .prepare("DELETE FROM marketplace_listings WHERE owner_id = ?")
+          .run(user.id);
+        await tx
+          .prepare("DELETE FROM marketplace_profiles WHERE user_id = ?")
+          .run(user.id);
+        await tx
+          .prepare(
+            "DELETE FROM workspace_project_access WHERE user_id = ? OR granted_by = ?"
+          )
+          .run(user.id, user.id);
+        await tx
+          .prepare("DELETE FROM workspace_activity WHERE actor_id = ?")
+          .run(user.id);
+        await tx
+          .prepare("DELETE FROM workspace_invitations WHERE invited_by = ?")
+          .run(user.id);
+        await tx
+          .prepare("DELETE FROM workspace_members WHERE user_id = ?")
+          .run(user.id);
+        await tx
+          .prepare("DELETE FROM workspaces WHERE owner_id = ?")
+          .run(user.id);
+        await tx
+          .prepare("DELETE FROM source_documents WHERE owner_id = ?")
+          .run(user.id);
+        await tx
+          .prepare("DELETE FROM projects WHERE owner_id = ?")
+          .run(user.id);
+        if (isPostgresAuthoritative()) {
+          await tx
+            .prepare("DELETE FROM notifications WHERE user_id::text = ?")
+            .run(user.id);
+          await tx
+            .prepare("DELETE FROM message_reactions WHERE user_id::text = ?")
+            .run(user.id);
+          await tx
+            .prepare("DELETE FROM conversations WHERE client_id::text = ? OR freelancer_id::text = ?")
+            .run(user.id, user.id);
+        }
+      });
 
-      try {
-        await deleteUserFromCloud(user.id);
-      } catch (cloudErr) {
-        const msg =
-          cloudErr instanceof Error
-            ? cloudErr.message
-            : "Cloud domain cleanup failed.";
-        res.status(500).json({
-          error: `Local data removed, but cloud synchronization cleanup failed: ${msg}`,
-        });
-        return;
+      if (!isPostgresAuthoritative()) {
+        try {
+          await deleteUserFromCloud(user.id);
+        } catch (cloudErr) {
+          const msg =
+            cloudErr instanceof Error
+              ? cloudErr.message
+              : "Cloud domain cleanup failed.";
+          res.status(500).json({
+            error: `Local data removed, but cloud synchronization cleanup failed: ${msg}`,
+          });
+          return;
+        }
       }
 
       clearVerifiedTokenCacheForUser(user.id);
@@ -484,7 +591,7 @@ export function createApp(rateLimitTest?: { windowMs: number; apiLimit: number }
             : null;
         const db = getDb();
         const missingProject = projectId
-          ? !db.prepare("SELECT 1 FROM projects WHERE id = ?").get(projectId)
+          ? !(await db.prepare("SELECT 1 FROM projects WHERE id = ?").get(projectId))
           : false;
         if (projectId && missingProject) {
           await Promise.all([
@@ -493,7 +600,7 @@ export function createApp(rateLimitTest?: { windowMs: number; apiLimit: number }
           ]);
         } else if (
           !projectId &&
-          (!hasLocalProjectsForUser(userId) ||
+          (!(await hasLocalProjectsForUser(userId)) ||
             (process.env.VERCEL && !hasCompletedFullUserHydration(userId)))
         ) {
           await Promise.all([
@@ -512,10 +619,13 @@ export function createApp(rateLimitTest?: { windowMs: number; apiLimit: number }
   app.use("/api/workspaces", workspacesRouter);
   app.use("/api/invitations", invitationsRouter);
   app.use("/api/projects/:id", requireUser, requireFreelancer, ensureUserCloudHydrated);
+  app.use("/api/conversations", conversationsRouter);
+  app.use("/api/notifications", notificationsRouter);
   app.use("/api/projects", requireUser, requireFreelancer, projectsRouter);
   app.use("/api/client", clientRouter);
   app.use("/api/marketplace", marketplaceRouter);
   app.use("/api/projects/:id/sources", requireUser, requireFreelancer, sourcesRouter);
+  app.use("/api/projects/:id/chat-bridge", chatIntelligenceRouter);
   app.use("/api/projects/:id/rag", requireUser, requireFreelancer, ragRouter);
   app.use("/api/projects/:id/analysis", requireUser, requireFreelancer, analysisRouter);
   app.use("/api/projects/:id/brief", requireUser, requireFreelancer, briefsRouter);
@@ -555,33 +665,54 @@ const isMain =
 if (isMain) {
   const port = Number(process.env.PORT || 4000);
   const host = process.env.HOST || "0.0.0.0";
-  const app = createApp();
-  const server = app.listen(port, host, () => {
-    console.log(`BriefReady API listening on http://${host}:${port}`);
-  });
 
-  let shuttingDown = false;
-  const gracefulShutdown = (signal: string) => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    console.log(`[BriefReady] Received ${signal}; starting graceful shutdown...`);
+  void (async () => {
+    await initializeDatabase();
+    const app = createApp({ skipBackgroundRecovery: true });
+    await runJobRecoveryPass();
+    if (!recoverySweepTimer) {
+      recoverySweepTimer = setInterval(() => {
+        void runJobRecoveryPass();
+      }, 45_000);
+      recoverySweepTimer.unref?.();
+    }
 
-    const forceTimer = setTimeout(() => {
-      console.warn("[BriefReady] Graceful shutdown timed out; forcing exit.");
-      closeDb();
-      process.exit(1);
-    }, 8000);
-    forceTimer.unref();
-
-    server.close(async () => {
-      await closeCloudSyncPool();
-      closeDb();
-      clearTimeout(forceTimer);
-      console.log("[BriefReady] Shutdown complete.");
-      process.exit(0);
+    const server = app.listen(port, host, () => {
+      console.log(`BriefReady API listening on http://${host}:${port}`);
     });
-  };
 
-  process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
-  process.on("SIGINT", () => gracefulShutdown("SIGINT"));
+    let shuttingDown = false;
+    const gracefulShutdown = (signal: string) => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      console.log(`[BriefReady] Received ${signal}; starting graceful shutdown...`);
+      if (recoverySweepTimer) {
+        clearInterval(recoverySweepTimer);
+        recoverySweepTimer = null;
+      }
+
+      const forceTimer = setTimeout(() => {
+        console.warn("[BriefReady] Graceful shutdown timed out; forcing exit.");
+        void closeDb().finally(() => process.exit(1));
+      }, 8000);
+      forceTimer.unref();
+
+      server.close(async () => {
+        await closeCloudSyncPool();
+        await closeDb();
+        clearTimeout(forceTimer);
+        console.log("[BriefReady] Shutdown complete.");
+        process.exit(0);
+      });
+    };
+
+    process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
+    process.on("SIGINT", () => gracefulShutdown("SIGINT"));
+  })().catch((err) => {
+    console.error(
+      "[BriefReady:Fatal] Server startup failed:",
+      err instanceof Error ? err.message : String(err)
+    );
+    process.exit(1);
+  });
 }

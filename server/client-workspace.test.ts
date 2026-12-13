@@ -706,11 +706,11 @@ test(
 after(async () => {
   server.closeAllConnections?.();
   await new Promise<void>((resolve) => server.close(() => resolve()));
-  const rows = getDb()
+  const rows = (await getDb()
     .prepare(
       "SELECT stored_name, storage_bucket, storage_object_path FROM marketplace_attachments"
     )
-    .all() as Array<{
+    .all()) as Array<{
     stored_name: string;
     storage_bucket: string | null;
     storage_object_path: string | null;

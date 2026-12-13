@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { getDb } from "../db.js";
+import { getDb, withTransaction } from "../db.js";
 import type { EvidenceRef } from "../reasoning/types.js";
 import {
   formatCleanLocation,
@@ -819,7 +819,7 @@ export function computeSectionEvidenceWarning(
   return null;
 }
 
-export function generateOrUpdateProjectBrief(params: {
+export async function generateOrUpdateProjectBrief(params: {
   projectId: string;
   createdBy: string;
   changeSummary?: string;
@@ -833,55 +833,51 @@ export function generateOrUpdateProjectBrief(params: {
   } = params;
   const db = getDb();
 
-  const project = db
+  const project = await db
     .prepare(
       "SELECT id, name, client_name, category, description FROM projects WHERE id = ?"
     )
-    .get(projectId) as
-    | {
-        id: string;
-        name: string;
-        client_name: string | null;
-        category: string | null;
-        description: string | null;
-      }
-    | undefined;
+    .get<{
+      id: string;
+      name: string;
+      client_name: string | null;
+      category: string | null;
+      description: string | null;
+    }>(projectId);
   if (!project) throw new Error("Project not found.");
 
-  const analysis = db
+  const analysis = await db
     .prepare(
       "SELECT * FROM analyses WHERE project_id = ? ORDER BY version_number DESC LIMIT 1"
     )
-    .get(projectId) as
-    | {
-        id: string;
-        summary: string;
-        vague_terms_json: string;
-        missing_info_json: string;
-        conflicts_json: string;
-      }
-    | undefined;
+    .get<{
+      id: string;
+      summary: string;
+      vague_terms_json: string;
+      missing_info_json: string;
+      conflicts_json: string;
+    }>(projectId);
   if (!analysis) {
     throw new Error(
       "Run requirement analysis before generating the project brief."
     );
   }
 
-  const requirements = db
+  const requirements = (await db
     .prepare(
       "SELECT * FROM requirements WHERE analysis_id = ? ORDER BY req_code ASC"
     )
-    .all(analysis.id) as unknown as ReqRow[];
-  const clarifications = db
+    .all(analysis.id)) as unknown as ReqRow[];
+  const clarifications = (await db
     .prepare(
       "SELECT * FROM clarifications WHERE analysis_id = ? ORDER BY req_code ASC"
     )
-    .all(analysis.id) as unknown as ClarRow[];
-  const sources = db
+    .all(analysis.id)) as unknown as ClarRow[];
+  const sources = (await db
     .prepare(
       "SELECT id, source_label, source_type, original_filename FROM source_documents WHERE project_id = ? ORDER BY uploaded_at ASC"
     )
-    .all(projectId) as unknown as SourceRow[];
+    .all(projectId)) as unknown as SourceRow[];
 
   const built = build13Sections({
     project,
@@ -894,18 +890,16 @@ export function generateOrUpdateProjectBrief(params: {
     conflicts: JSON.parse(analysis.conflicts_json || "[]"),
   });
 
-  const existingBrief = db
+  const existingBrief = await db
     .prepare(
       "SELECT * FROM brief_drafts WHERE project_id = ? ORDER BY updated_at DESC LIMIT 1"
     )
-    .get(projectId) as
-    | {
-        id: string;
-        executive_summary: string;
-        sections_json: string;
-        current_version_number: number;
-      }
-    | undefined;
+    .get<{
+      id: string;
+      executive_summary: string;
+      sections_json: string;
+      current_version_number: number;
+    }>(projectId);
 
   const now = new Date().toISOString();
   const briefId = existingBrief?.id || `brf_${crypto.randomUUID().slice(0, 12)}`;
@@ -940,11 +934,11 @@ export function generateOrUpdateProjectBrief(params: {
     }
   }
 
-  const existingCustomChecklist = db
+  const existingCustomChecklist = await db
     .prepare(
       "SELECT * FROM brief_checklist_items WHERE project_id = ? AND is_custom = 1"
     )
-    .all(projectId) as Array<Record<string, unknown>>;
+    .all<Record<string, unknown>>(projectId);
 
   const generatedChecklist = buildChecklistRows({
     briefId,
@@ -954,52 +948,57 @@ export function generateOrUpdateProjectBrief(params: {
     sources,
   });
 
-  const maxVerRow = db
+  const maxVerRow = await db
     .prepare(
       "SELECT MAX(version_number) AS max_v FROM brief_versions WHERE project_id = ?"
     )
-    .get(projectId) as { max_v: number | null };
-  const nextVersion = (maxVerRow?.max_v ?? 0) + 1;
+    .get<{ max_v: number | null }>(projectId);
+  const nextVersion = Number(maxVerRow?.max_v ?? 0) + 1;
 
-  db.exec("BEGIN");
-  try {
+  await withTransaction(async (tx) => {
     if (existingBrief) {
-      db.prepare(
-        `UPDATE brief_drafts
-         SET analysis_id = ?, executive_summary = ?, sections_json = ?,
-             current_version_number = ?, updated_at = ?
-         WHERE id = ?`
-      ).run(
-        analysis.id,
-        built.executiveSummary,
-        JSON.stringify(finalSections),
-        nextVersion,
-        now,
-        briefId
-      );
+      await tx
+        .prepare(
+          `UPDATE brief_drafts
+           SET analysis_id = ?, executive_summary = ?, sections_json = ?,
+               current_version_number = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(
+          analysis.id,
+          built.executiveSummary,
+          JSON.stringify(finalSections),
+          nextVersion,
+          now,
+          briefId
+        );
     } else {
-      db.prepare(
-        `INSERT INTO brief_drafts (
-          id, analysis_id, project_id, executive_summary, sections_json,
-          current_version_number, last_autosaved_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)`
-      ).run(
-        briefId,
-        analysis.id,
-        projectId,
-        built.executiveSummary,
-        JSON.stringify(finalSections),
-        nextVersion,
-        now,
-        now
-      );
+      await tx
+        .prepare(
+          `INSERT INTO brief_drafts (
+            id, analysis_id, project_id, executive_summary, sections_json,
+            current_version_number, last_autosaved_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)`
+        )
+        .run(
+          briefId,
+          analysis.id,
+          projectId,
+          built.executiveSummary,
+          JSON.stringify(finalSections),
+          nextVersion,
+          now,
+          now
+        );
     }
 
-    db.prepare(
-      "DELETE FROM brief_checklist_items WHERE project_id = ? AND is_custom = 0"
-    ).run(projectId);
+    await tx
+      .prepare(
+        "DELETE FROM brief_checklist_items WHERE project_id = ? AND is_custom = 0"
+      )
+      .run(projectId);
 
-    const insChk = db.prepare(
+    const insChk = tx.prepare(
       `INSERT INTO brief_checklist_items (
         id, brief_id, project_id, description, category, priority,
         related_requirement_id, related_req_code, evidence_refs_json,
@@ -1007,7 +1006,7 @@ export function generateOrUpdateProjectBrief(params: {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
     );
     for (const c of generatedChecklist) {
-      insChk.run(
+      await insChk.run(
         c.id,
         c.brief_id,
         c.project_id,
@@ -1027,34 +1026,31 @@ export function generateOrUpdateProjectBrief(params: {
       ...generatedChecklist,
       ...existingCustomChecklist,
     ];
-    db.prepare(
-      `INSERT INTO brief_versions (
-        id, brief_id, project_id, version_number, executive_summary,
-        sections_json, checklist_json, created_by, change_summary, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      `bver_${crypto.randomUUID().slice(0, 12)}`,
-      briefId,
-      projectId,
-      nextVersion,
-      built.executiveSummary,
-      JSON.stringify(finalSections),
-      JSON.stringify(allChecklistSnapshot),
-      createdBy,
-      changeSummary,
-      now
-    );
-
-    db.exec("COMMIT");
-  } catch (err) {
-    db.exec("ROLLBACK");
-    throw err;
-  }
+    await tx
+      .prepare(
+        `INSERT INTO brief_versions (
+          id, brief_id, project_id, version_number, executive_summary,
+          sections_json, checklist_json, created_by, change_summary, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        `bver_${crypto.randomUUID().slice(0, 12)}`,
+        briefId,
+        projectId,
+        nextVersion,
+        built.executiveSummary,
+        JSON.stringify(finalSections),
+        JSON.stringify(allChecklistSnapshot),
+        createdBy,
+        changeSummary,
+        now
+      );
+  });
 
   return getFullBriefState(projectId);
 }
 
-export function regenerateSingleBriefSection(params: {
+export async function regenerateSingleBriefSection(params: {
   projectId: string;
   sectionId: string;
   createdBy: string;
@@ -1062,52 +1058,48 @@ export function regenerateSingleBriefSection(params: {
   const { projectId, sectionId, createdBy } = params;
   const db = getDb();
 
-  const state = getFullBriefState(projectId);
+  const state = await getFullBriefState(projectId);
   if (!state.brief) throw new Error("Brief not found.");
 
-  const project = db
+  const project = await db
     .prepare(
       "SELECT id, name, client_name, category, description FROM projects WHERE id = ?"
     )
-    .get(projectId) as
-    | {
-        id: string;
-        name: string;
-        client_name: string | null;
-        category: string | null;
-        description: string | null;
-      }
-    | undefined;
-  const analysis = db
+    .get<{
+      id: string;
+      name: string;
+      client_name: string | null;
+      category: string | null;
+      description: string | null;
+    }>(projectId);
+  const analysis = await db
     .prepare(
       "SELECT * FROM analyses WHERE project_id = ? ORDER BY version_number DESC LIMIT 1"
     )
-    .get(projectId) as
-    | {
-        id: string;
-        summary: string;
-        vague_terms_json: string;
-        missing_info_json: string;
-        conflicts_json: string;
-      }
-    | undefined;
+    .get<{
+      id: string;
+      summary: string;
+      vague_terms_json: string;
+      missing_info_json: string;
+      conflicts_json: string;
+    }>(projectId);
   if (!project || !analysis) throw new Error("Analysis not found.");
 
-  const requirements = db
+  const requirements = (await db
     .prepare(
       "SELECT * FROM requirements WHERE analysis_id = ? ORDER BY req_code ASC"
     )
-    .all(analysis.id) as unknown as ReqRow[];
-  const clarifications = db
+    .all(analysis.id)) as unknown as ReqRow[];
+  const clarifications = (await db
     .prepare(
       "SELECT * FROM clarifications WHERE analysis_id = ? ORDER BY req_code ASC"
     )
-    .all(analysis.id) as unknown as ClarRow[];
-  const sources = db
+    .all(analysis.id)) as unknown as ClarRow[];
+  const sources = (await db
     .prepare(
       "SELECT id, source_label, source_type, original_filename FROM source_documents WHERE project_id = ? ORDER BY uploaded_at ASC"
     )
-    .all(projectId) as unknown as SourceRow[];
+    .all(projectId)) as unknown as SourceRow[];
 
   const fresh = build13Sections({
     project,
@@ -1150,52 +1142,51 @@ export function regenerateSingleBriefSection(params: {
       : s
   );
 
-  const maxVerRow = db
+  const maxVerRow = await db
     .prepare(
       "SELECT MAX(version_number) AS max_v FROM brief_versions WHERE project_id = ?"
     )
-    .get(projectId) as { max_v: number | null };
-  const nextVersion = (maxVerRow?.max_v ?? 0) + 1;
+    .get<{ max_v: number | null }>(projectId);
+  const nextVersion = Number(maxVerRow?.max_v ?? 0) + 1;
 
-  db.exec("BEGIN");
-  try {
-    db.prepare(
-      "UPDATE brief_drafts SET sections_json = ?, current_version_number = ?, updated_at = ? WHERE id = ?"
-    ).run(JSON.stringify(updatedSecs), nextVersion, now, state.brief.id);
+  await withTransaction(async (tx) => {
+    await tx
+      .prepare(
+        "UPDATE brief_drafts SET sections_json = ?, current_version_number = ?, updated_at = ? WHERE id = ?"
+      )
+      .run(JSON.stringify(updatedSecs), nextVersion, now, state.brief!.id);
 
-    db.prepare(
-      `INSERT INTO brief_versions (
-        id, brief_id, project_id, version_number, executive_summary,
-        sections_json, checklist_json, created_by, change_summary, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      `bver_${crypto.randomUUID().slice(0, 12)}`,
-      state.brief.id,
-      projectId,
-      nextVersion,
-      state.brief.executive_summary,
-      JSON.stringify(updatedSecs),
-      JSON.stringify(state.checklist),
-      createdBy,
-      `Regenerated section "${currentSec.heading}".`,
-      now
-    );
-    db.exec("COMMIT");
-  } catch (err) {
-    db.exec("ROLLBACK");
-    throw err;
-  }
+    await tx
+      .prepare(
+        `INSERT INTO brief_versions (
+          id, brief_id, project_id, version_number, executive_summary,
+          sections_json, checklist_json, created_by, change_summary, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        `bver_${crypto.randomUUID().slice(0, 12)}`,
+        state.brief!.id,
+        projectId,
+        nextVersion,
+        state.brief!.executive_summary,
+        JSON.stringify(updatedSecs),
+        JSON.stringify(state.checklist),
+        createdBy,
+        `Regenerated section "${currentSec.heading}".`,
+        now
+      );
+  });
 
   return getFullBriefState(projectId);
 }
 
-export function getFullBriefState(projectId: string) {
+export async function getFullBriefState(projectId: string) {
   const db = getDb();
-  const briefRow = db
+  const briefRow = await db
     .prepare(
       "SELECT * FROM brief_drafts WHERE project_id = ? ORDER BY updated_at DESC LIMIT 1"
     )
-    .get(projectId) as Record<string, unknown> | undefined;
+    .get<Record<string, unknown>>(projectId);
 
   if (!briefRow) {
     return { brief: null, checklist: [], versions: [], exports: [] };
@@ -1208,11 +1199,11 @@ export function getFullBriefState(projectId: string) {
     sections = [];
   }
 
-  const checklistRows = db
+  const checklistRows = await db
     .prepare(
       "SELECT * FROM brief_checklist_items WHERE project_id = ? ORDER BY is_custom ASC, created_at ASC"
     )
-    .all(projectId) as Array<Record<string, unknown>>;
+    .all<Record<string, unknown>>(projectId);
 
   const checklist: BriefChecklistItem[] = checklistRows.map((c) => ({
     id: String(c.id),
@@ -1232,13 +1223,13 @@ export function getFullBriefState(projectId: string) {
     updated_at: String(c.updated_at),
   }));
 
-  const versions = db
+  const versions = await db
     .prepare(
       "SELECT id, brief_id, project_id, version_number, executive_summary, sections_json, checklist_json, created_by, change_summary, created_at FROM brief_versions WHERE project_id = ? ORDER BY version_number DESC"
     )
-    .all(projectId) as Array<Record<string, unknown>>;
+    .all<Record<string, unknown>>(projectId);
 
-  const exports = db
+  const exports = await db
     .prepare(
       "SELECT id, brief_id, project_id, version_number, format, filename, byte_size, created_at FROM brief_exports WHERE project_id = ? ORDER BY created_at DESC"
     )

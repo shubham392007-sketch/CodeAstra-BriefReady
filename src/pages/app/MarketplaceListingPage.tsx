@@ -91,7 +91,7 @@ export const MarketplaceListingPage: React.FC = () => {
         <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_360px]">
           <div className="space-y-5">
             <section className="rounded-xl border-2 border-ink bg-cream-2 p-5 shadow-sticker sm:p-7">
-              <div className="flex flex-wrap items-center gap-2"><span className="rounded-full border-[1.5px] border-ink bg-mor px-3 py-1 font-mono text-[10px] font-bold uppercase">{listing.projectType}</span><StatusPill status={listing.status} /></div>
+              <div className="flex flex-wrap items-center gap-2"><span className="rounded-full border-[1.5px] border-ink bg-mor px-3 py-1 font-mono text-[10px] font-bold uppercase">{listing.category || listing.projectType}</span><StatusPill status={listing.status} /></div>
               <h2 className="mt-4 max-w-3xl font-display text-3xl uppercase leading-tight sm:text-4xl">{listing.title}</h2>
               <p className="mt-3 max-w-3xl font-ui text-base leading-relaxed text-ink/75">{listing.summary}</p>
               <div className="mt-5 flex flex-wrap gap-x-5 gap-y-2 border-y border-ink/15 py-3 font-mono text-[10px] font-bold uppercase tracking-wide text-ink/70">

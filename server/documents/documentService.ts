@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { diffWords } from "diff";
 import { PDFDocument } from "pdf-lib";
-import { getDb } from "../db.js";
+import { getDb, withTransaction } from "../db.js";
 import { extractPdfTextFromBuffer } from "./pdfTextExtractor.js";
 import { tiptapJsonToPlainText } from "./htmlRenderer.js";
 import {
@@ -153,43 +153,45 @@ export function serializeDocument(
   };
 }
 
-export function listProjectDocuments(projectId: string, ownerId: string) {
+export async function listProjectDocuments(projectId: string, ownerId: string) {
   const db = getDb();
-  const rows = db
+  const rows = (await db
     .prepare(
       `SELECT d.* FROM documents d
        WHERE d.project_id = ? AND d.owner_id = ?
        ORDER BY d.updated_at DESC`
     )
-    .all(projectId, ownerId) as unknown as DocumentRow[];
+    .all(projectId, ownerId)) as unknown as DocumentRow[];
 
   const draftStmt = db.prepare("SELECT * FROM document_drafts WHERE document_id = ?");
   const verStmt = db.prepare("SELECT * FROM document_versions WHERE id = ?");
 
-  return rows.map((doc) => {
-    const draft = draftStmt.get(doc.id) as DocumentDraftRow | undefined;
-    const ver = doc.current_version_id
-      ? (verStmt.get(doc.current_version_id) as DocumentVersionRow | undefined)
-      : undefined;
-    return serializeDocument(doc, draft, ver);
-  });
+  return Promise.all(
+    rows.map(async (doc) => {
+      const draft = (await draftStmt.get(doc.id)) as DocumentDraftRow | undefined;
+      const ver = doc.current_version_id
+        ? ((await verStmt.get(doc.current_version_id)) as DocumentVersionRow | undefined)
+        : undefined;
+      return serializeDocument(doc, draft, ver);
+    })
+  );
 }
 
-export function getAuthorizedDocument(documentId: string, ownerId: string) {
+export async function getAuthorizedDocument(documentId: string, ownerId: string) {
   const db = getDb();
-  const doc = db
+  const doc = (await db
     .prepare("SELECT * FROM documents WHERE id = ?")
-    .get(documentId) as DocumentRow | undefined;
+    .get(documentId)) as DocumentRow | undefined;
   if (!doc) return null;
   if (doc.owner_id !== ownerId) return "forbidden" as const;
 
-  const draft = db
+  const draft = (await db
     .prepare("SELECT * FROM document_drafts WHERE document_id = ?")
-    .get(doc.id) as DocumentDraftRow | undefined;
+    .get(doc.id)) as DocumentDraftRow | undefined;
   const ver = doc.current_version_id
-    ? (db
+    ? ((await db
         .prepare("SELECT * FROM document_versions WHERE id = ?")
-        .get(doc.current_version_id) as DocumentVersionRow | undefined)
+        .get(doc.current_version_id)) as DocumentVersionRow | undefined)
     : undefined;
 
   return {
@@ -200,7 +202,7 @@ export function getAuthorizedDocument(documentId: string, ownerId: string) {
   };
 }
 
-export function createDocumentWithInitialVersion(input: {
+export async function createDocumentWithInitialVersion(input: {
   projectId: string;
   ownerId: string;
   title: string;
@@ -220,7 +222,6 @@ export function createDocumentWithInitialVersion(input: {
   changeSummary: string;
   createdBy: string;
 }) {
-  const db = getDb();
   const now = new Date().toISOString();
   const documentId = `doc_${crypto.randomUUID().slice(0, 12)}`;
   const versionId = `docv_${crypto.randomUUID().slice(0, 12)}`;
@@ -236,9 +237,8 @@ export function createDocumentWithInitialVersion(input: {
     nativeStr || input.pdfAssetId || documentId
   );
 
-  db.exec("BEGIN;");
-  try {
-    db.prepare(
+  await withTransaction(async (tx) => {
+    await tx.prepare(
       `INSERT INTO documents (
         id, project_id, owner_id, title, document_type, editor_type,
         template_version_id, origin_document_id, origin_version_id,
@@ -261,7 +261,7 @@ export function createDocumentWithInitialVersion(input: {
       now
     );
 
-    db.prepare(
+    await tx.prepare(
       `INSERT INTO document_versions (
         id, document_id, version_number, parent_version_id, restored_from_version_id,
         change_type, change_summary, revision_instruction, native_json, pdf_asset_id,
@@ -287,7 +287,7 @@ export function createDocumentWithInitialVersion(input: {
       now
     );
 
-    db.prepare(
+    await tx.prepare(
       `INSERT INTO document_drafts (
         document_id, base_version_id, revision_counter, native_json,
         draft_pdf_asset_id, theme_configuration_json, page_configuration_json,
@@ -304,21 +304,16 @@ export function createDocumentWithInitialVersion(input: {
       input.createdBy,
       now
     );
+  });
 
-    db.exec("COMMIT;");
-  } catch (err) {
-    db.exec("ROLLBACK;");
-    throw err;
-  }
-
-  const created = getAuthorizedDocument(documentId, input.ownerId);
+  const created = await getAuthorizedDocument(documentId, input.ownerId);
   if (!created || created === "forbidden") {
     throw new Error("Failed to load created document.");
   }
   return created.document;
 }
 
-export function importPdfIntoProject(input: {
+export async function importPdfIntoProject(input: {
   projectId: string;
   ownerId: string;
   createdBy: string;
@@ -329,7 +324,7 @@ export function importPdfIntoProject(input: {
   originVersionId?: string | null;
 }) {
   validatePdfBuffer(input.buffer);
-  const originalAsset = saveFileAsset({
+  const originalAsset = await saveFileAsset({
     ownerId: input.ownerId,
     projectId: input.projectId,
     buffer: input.buffer,
@@ -338,7 +333,7 @@ export function importPdfIntoProject(input: {
   });
 
   // Working copy asset so original file bytes remain untouched
-  const workingAsset = saveFileAsset({
+  const workingAsset = await saveFileAsset({
     ownerId: input.ownerId,
     projectId: input.projectId,
     buffer: input.buffer,
@@ -362,17 +357,17 @@ export function importPdfIntoProject(input: {
   });
 }
 
-export function updateDocumentMetadata(input: {
+export async function updateDocumentMetadata(input: {
   documentId: string;
   ownerId: string;
   title?: string;
   status?: string;
 }) {
-  const found = getAuthorizedDocument(input.documentId, input.ownerId);
+  const found = await getAuthorizedDocument(input.documentId, input.ownerId);
   if (!found || found === "forbidden") return found;
   const db = getDb();
   const now = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     "UPDATE documents SET title = ?, status = ?, updated_at = ? WHERE id = ?"
   ).run(
     input.title !== undefined ? input.title.trim() || found.row.title : found.row.title,
@@ -380,11 +375,11 @@ export function updateDocumentMetadata(input: {
     now,
     found.row.id
   );
-  const next = getAuthorizedDocument(found.row.id, input.ownerId);
+  const next = await getAuthorizedDocument(found.row.id, input.ownerId);
   return next && next !== "forbidden" ? next.document : null;
 }
 
-export function saveDocumentDraft(input: {
+export async function saveDocumentDraft(input: {
   documentId: string;
   ownerId: string;
   updatedBy: string;
@@ -395,7 +390,7 @@ export function saveDocumentDraft(input: {
   pageConfiguration?: Partial<PageConfig>;
   evidenceMappings?: EvidenceMappingEntry[];
 }) {
-  const found = getAuthorizedDocument(input.documentId, input.ownerId);
+  const found = await getAuthorizedDocument(input.documentId, input.ownerId);
   if (!found || found === "forbidden") return found;
   if (!found.draftRow) throw new Error("Document draft missing.");
 
@@ -407,7 +402,6 @@ export function saveDocumentDraft(input: {
     };
   }
 
-  const db = getDb();
   const now = new Date().toISOString();
   const nextRev = found.draftRow.revision_counter + 1;
   const prevTheme = JSON.parse(found.draftRow.theme_configuration_json) as ThemeConfig;
@@ -422,9 +416,8 @@ export function saveDocumentDraft(input: {
     ...(input.pageConfiguration ?? {}),
   };
 
-  db.exec("BEGIN;");
-  try {
-    db.prepare(
+  await withTransaction(async (tx) => {
+    await tx.prepare(
       `UPDATE document_drafts SET
         revision_counter = ?,
         native_json = ?,
@@ -436,33 +429,28 @@ export function saveDocumentDraft(input: {
        WHERE document_id = ?`
     ).run(
       nextRev,
-      input.nativeJson ? JSON.stringify(input.nativeJson) : found.draftRow.native_json,
+      input.nativeJson ? JSON.stringify(input.nativeJson) : found.draftRow!.native_json,
       JSON.stringify(nextTheme),
       JSON.stringify(nextPage),
       input.evidenceMappings
         ? JSON.stringify(input.evidenceMappings)
-        : found.draftRow.evidence_mappings_json,
+        : found.draftRow!.evidence_mappings_json,
       input.updatedBy,
       now,
       found.row.id
     );
 
-    db.prepare(
+    await tx.prepare(
       "UPDATE documents SET status = 'draft', updated_at = ? WHERE id = ?"
     ).run(now, found.row.id);
+  });
 
-    db.exec("COMMIT;");
-  } catch (err) {
-    db.exec("ROLLBACK;");
-    throw err;
-  }
-
-  const updated = getAuthorizedDocument(found.row.id, input.ownerId);
+  const updated = await getAuthorizedDocument(found.row.id, input.ownerId);
   if (!updated || updated === "forbidden") throw new Error("Failed to reload draft.");
   return { conflict: false as const, document: updated.document };
 }
 
-export function createDocumentVersionFromDraft(input: {
+export async function createDocumentVersionFromDraft(input: {
   documentId: string;
   ownerId: string;
   createdBy: string;
@@ -471,26 +459,25 @@ export function createDocumentVersionFromDraft(input: {
   revisionInstruction?: string | null;
   restoredFromVersionId?: string | null;
 }) {
-  const found = getAuthorizedDocument(input.documentId, input.ownerId);
+  const found = await getAuthorizedDocument(input.documentId, input.ownerId);
   if (!found || found === "forbidden") return found;
   if (!found.draftRow) throw new Error("Document draft missing.");
 
   const db = getDb();
   const now = new Date().toISOString();
-  const maxRow = db
+  const maxRow = (await db
     .prepare(
       "SELECT COALESCE(MAX(version_number), 0) AS max_ver FROM document_versions WHERE document_id = ?"
     )
-    .get(found.row.id) as { max_ver: number };
+    .get(found.row.id)) as { max_ver: number };
   const nextVer = maxRow.max_ver + 1;
   const versionId = `docv_${crypto.randomUUID().slice(0, 12)}`;
   const contentHash = sha256Text(
     found.draftRow.native_json || found.draftRow.draft_pdf_asset_id || versionId
   );
 
-  db.exec("BEGIN;");
-  try {
-    db.prepare(
+  await withTransaction(async (tx) => {
+    await tx.prepare(
       `INSERT INTO document_versions (
         id, document_id, version_number, parent_version_id, restored_from_version_id,
         change_type, change_summary, revision_instruction, native_json, pdf_asset_id,
@@ -507,14 +494,14 @@ export function createDocumentVersionFromDraft(input: {
       input.changeType,
       input.changeSummary,
       input.revisionInstruction ?? null,
-      found.draftRow.native_json,
-      found.draftRow.draft_pdf_asset_id,
+      found.draftRow!.native_json,
+      found.draftRow!.draft_pdf_asset_id,
       found.row.template_version_id,
-      found.draftRow.theme_configuration_json,
-      found.draftRow.page_configuration_json,
-      found.draftRow.evidence_mappings_json,
+      found.draftRow!.theme_configuration_json,
+      found.draftRow!.page_configuration_json,
+      found.draftRow!.evidence_mappings_json,
       JSON.stringify(
-        found.draftRow.draft_pdf_asset_id ? [found.draftRow.draft_pdf_asset_id] : []
+        found.draftRow!.draft_pdf_asset_id ? [found.draftRow!.draft_pdf_asset_id] : []
       ),
       SCHEMA_VERSION,
       contentHash,
@@ -522,26 +509,21 @@ export function createDocumentVersionFromDraft(input: {
       now
     );
 
-    db.prepare(
+    await tx.prepare(
       "UPDATE document_drafts SET base_version_id = ?, revision_counter = revision_counter + 1, updated_by = ?, updated_at = ? WHERE document_id = ?"
     ).run(versionId, input.createdBy, now, found.row.id);
 
-    db.prepare(
+    await tx.prepare(
       "UPDATE documents SET current_version_id = ?, status = 'saved', updated_at = ? WHERE id = ?"
     ).run(versionId, now, found.row.id);
+  });
 
-    db.exec("COMMIT;");
-  } catch (err) {
-    db.exec("ROLLBACK;");
-    throw err;
-  }
-
-  const updated = getAuthorizedDocument(found.row.id, input.ownerId);
+  const updated = await getAuthorizedDocument(found.row.id, input.ownerId);
   if (!updated || updated === "forbidden") throw new Error("Failed to reload document.");
   return updated.document;
 }
 
-export function savePdfBytesVersion(input: {
+export async function savePdfBytesVersion(input: {
   documentId: string;
   ownerId: string;
   createdBy: string;
@@ -550,10 +532,10 @@ export function savePdfBytesVersion(input: {
   changeSummary?: string;
 }) {
   validatePdfBuffer(input.buffer);
-  const found = getAuthorizedDocument(input.documentId, input.ownerId);
+  const found = await getAuthorizedDocument(input.documentId, input.ownerId);
   if (!found || found === "forbidden") return found;
 
-  const asset = saveFileAsset({
+  const asset = await saveFileAsset({
     ownerId: input.ownerId,
     projectId: found.row.project_id,
     buffer: input.buffer,
@@ -563,7 +545,7 @@ export function savePdfBytesVersion(input: {
 
   const db = getDb();
   const now = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     "UPDATE document_drafts SET draft_pdf_asset_id = ?, updated_by = ?, updated_at = ? WHERE document_id = ?"
   ).run(asset.id, input.createdBy, now, found.row.id);
 
@@ -576,7 +558,7 @@ export function savePdfBytesVersion(input: {
   });
 }
 
-export function saveAsNewPdfDocument(input: {
+export async function saveAsNewPdfDocument(input: {
   sourceDocumentId: string;
   ownerId: string;
   createdBy: string;
@@ -584,7 +566,7 @@ export function saveAsNewPdfDocument(input: {
   title?: string;
 }) {
   validatePdfBuffer(input.buffer);
-  const found = getAuthorizedDocument(input.sourceDocumentId, input.ownerId);
+  const found = await getAuthorizedDocument(input.sourceDocumentId, input.ownerId);
   if (!found || found === "forbidden") return found;
 
   return importPdfIntoProject({
@@ -599,49 +581,49 @@ export function saveAsNewPdfDocument(input: {
   });
 }
 
-export function listDocumentVersions(documentId: string, ownerId: string) {
-  const found = getAuthorizedDocument(documentId, ownerId);
+export async function listDocumentVersions(documentId: string, ownerId: string) {
+  const found = await getAuthorizedDocument(documentId, ownerId);
   if (!found || found === "forbidden") return found;
   const db = getDb();
-  const rows = db
+  const rows = (await db
     .prepare(
       "SELECT * FROM document_versions WHERE document_id = ? ORDER BY version_number DESC"
     )
-    .all(found.row.id) as unknown as DocumentVersionRow[];
+    .all(found.row.id)) as unknown as DocumentVersionRow[];
   return rows.map(serializeVersion);
 }
 
-export function getDocumentVersion(
+export async function getDocumentVersion(
   documentId: string,
   versionId: string,
   ownerId: string
 ) {
-  const found = getAuthorizedDocument(documentId, ownerId);
+  const found = await getAuthorizedDocument(documentId, ownerId);
   if (!found || found === "forbidden") return found;
   const db = getDb();
-  const row = db
+  const row = (await db
     .prepare("SELECT * FROM document_versions WHERE id = ? AND document_id = ?")
-    .get(versionId, found.row.id) as DocumentVersionRow | undefined;
+    .get(versionId, found.row.id)) as DocumentVersionRow | undefined;
   return row ? serializeVersion(row) : null;
 }
 
-export function restoreDocumentVersion(input: {
+export async function restoreDocumentVersion(input: {
   documentId: string;
   versionId: string;
   ownerId: string;
   createdBy: string;
 }) {
-  const found = getAuthorizedDocument(input.documentId, input.ownerId);
+  const found = await getAuthorizedDocument(input.documentId, input.ownerId);
   if (!found || found === "forbidden") return found;
 
   const db = getDb();
-  const target = db
+  const target = (await db
     .prepare("SELECT * FROM document_versions WHERE id = ? AND document_id = ?")
-    .get(input.versionId, found.row.id) as DocumentVersionRow | undefined;
+    .get(input.versionId, found.row.id)) as DocumentVersionRow | undefined;
   if (!target) return null;
 
   const now = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     `UPDATE document_drafts SET
       native_json = ?,
       draft_pdf_asset_id = ?,
@@ -678,21 +660,21 @@ export async function compareDocumentVersions(input: {
   leftVersionId: string;
   rightVersionId: string;
 }) {
-  const found = getAuthorizedDocument(input.documentId, input.ownerId);
+  const found = await getAuthorizedDocument(input.documentId, input.ownerId);
   if (!found || found === "forbidden") return found;
 
   const db = getDb();
-  const left = db
+  const left = (await db
     .prepare("SELECT * FROM document_versions WHERE id = ? AND document_id = ?")
-    .get(input.leftVersionId, found.row.id) as DocumentVersionRow | undefined;
-  const right = db
+    .get(input.leftVersionId, found.row.id)) as DocumentVersionRow | undefined;
+  const right = (await db
     .prepare("SELECT * FROM document_versions WHERE id = ? AND document_id = ?")
-    .get(input.rightVersionId, found.row.id) as DocumentVersionRow | undefined;
+    .get(input.rightVersionId, found.row.id)) as DocumentVersionRow | undefined;
   if (!left || !right) return null;
 
   if (found.row.editor_type === "pdf") {
-    const leftAsset = left.pdf_asset_id ? readFileAssetBuffer(left.pdf_asset_id) : null;
-    const rightAsset = right.pdf_asset_id ? readFileAssetBuffer(right.pdf_asset_id) : null;
+    const leftAsset = left.pdf_asset_id ? await readFileAssetBuffer(left.pdf_asset_id) : null;
+    const rightAsset = right.pdf_asset_id ? await readFileAssetBuffer(right.pdf_asset_id) : null;
 
     const leftPdf = leftAsset ? await PDFDocument.load(leftAsset.buffer) : null;
     const rightPdf = rightAsset ? await PDFDocument.load(rightAsset.buffer) : null;
@@ -751,22 +733,22 @@ export async function deleteDocumentForOwner(
   ownerId: string
 ): Promise<{ status: "ok" | "not_found" | "forbidden"; deletedAssets: number }> {
   const db = getDb();
-  const doc = db
+  const doc = (await db
     .prepare("SELECT id, owner_id, original_file_asset_id FROM documents WHERE id = ?")
-    .get(documentId) as { id: string; owner_id: string; original_file_asset_id: string | null } | undefined;
+    .get(documentId)) as { id: string; owner_id: string; original_file_asset_id: string | null } | undefined;
   if (!doc) return { status: "not_found", deletedAssets: 0 };
   if (doc.owner_id !== ownerId) return { status: "forbidden", deletedAssets: 0 };
 
   const candidateAssets: string[] = [];
   if (doc.original_file_asset_id) candidateAssets.push(doc.original_file_asset_id);
-  const draft = db
+  const draft = (await db
     .prepare("SELECT draft_pdf_asset_id FROM document_drafts WHERE document_id = ?")
-    .get(documentId) as { draft_pdf_asset_id: string | null } | undefined;
+    .get(documentId)) as { draft_pdf_asset_id: string | null } | undefined;
   if (draft?.draft_pdf_asset_id) candidateAssets.push(draft.draft_pdf_asset_id);
 
-  const versions = db
+  const versions = (await db
     .prepare("SELECT pdf_asset_id, referenced_asset_ids_json FROM document_versions WHERE document_id = ?")
-    .all(documentId) as Array<{ pdf_asset_id: string | null; referenced_asset_ids_json: string }>;
+    .all(documentId)) as Array<{ pdf_asset_id: string | null; referenced_asset_ids_json: string }>;
   for (const v of versions) {
     if (v.pdf_asset_id) candidateAssets.push(v.pdf_asset_id);
     try {
@@ -777,14 +759,14 @@ export async function deleteDocumentForOwner(
     } catch { /* ignore */ }
   }
 
-  const exportsRows = db
+  const exportsRows = (await db
     .prepare("SELECT file_asset_id FROM document_exports WHERE document_id = ?")
-    .all(documentId) as Array<{ file_asset_id: string }>;
+    .all(documentId)) as Array<{ file_asset_id: string }>;
   for (const ex of exportsRows) {
     if (ex.file_asset_id) candidateAssets.push(ex.file_asset_id);
   }
 
-  db.prepare("DELETE FROM documents WHERE id = ?").run(documentId);
+  await db.prepare("DELETE FROM documents WHERE id = ?").run(documentId);
   const deletedAssets = await deleteUnreferencedFileAssets(candidateAssets);
   await deleteDocumentFromCloud(documentId, candidateAssets);
   return { status: "ok", deletedAssets };

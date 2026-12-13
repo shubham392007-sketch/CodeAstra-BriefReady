@@ -563,7 +563,7 @@ test("BriefReady Complete Document Ecosystem: Templates, Imports, Generation, Re
       }),
     });
     assert.ok(revRejectJob && revRejectJob !== "forbidden");
-    assert.equal(rejectRevisionJob(revRejectJob.jobId, userA.id), true);
+    assert.equal(await rejectRevisionJob(revRejectJob.jobId, userA.id), true);
 
     const revAcceptJob = await reviseNativeDocument({
       documentId: doc.id,
@@ -593,7 +593,7 @@ test("BriefReady Complete Document Ecosystem: Templates, Imports, Generation, Re
       }),
     });
     assert.ok(revAcceptJob && revAcceptJob !== "forbidden");
-    const accepted = acceptRevisionJob({
+    const accepted = await acceptRevisionJob({
       jobId: revAcceptJob.jobId,
       ownerId: userA.id,
       acceptedBy: userA.display_name,

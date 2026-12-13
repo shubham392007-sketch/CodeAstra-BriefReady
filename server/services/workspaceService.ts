@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import type { Response } from "express";
-import { getDb } from "../db.js";
+import { getDb, withTransaction } from "../db.js";
 import type { AuthenticatedUser } from "../auth.js";
 
 export type WorkspaceRole = "owner" | "admin" | "editor" | "viewer";
@@ -118,159 +118,178 @@ export function clampProjectPermission(
  * Ensures the given freelancer user has a primary workspace and an active 'owner' membership row.
  * Also keeps the owner's email/display_name synced in workspace_members and links unlinked owned projects.
  */
-export function ensureOwnerWorkspace(user: {
+export async function ensureOwnerWorkspace(user: {
   id: string;
   email: string;
   displayName: string;
   avatarUrl?: string | null;
-}): WorkspaceRow {
-  const db = getDb();
+}): Promise<WorkspaceRow> {
   const now = new Date().toISOString();
   const normalizedEmail = (user.email || "").trim().toLowerCase();
   const cleanName = (user.displayName || "").trim() || "Freelancer";
 
-  let ws = db
-    .prepare("SELECT * FROM workspaces WHERE owner_id = ?")
-    .get(user.id) as WorkspaceRow | undefined;
+  return withTransaction(async (tx) => {
+    let ws = await tx
+      .prepare("SELECT * FROM workspaces WHERE owner_id = ?")
+      .get<WorkspaceRow>(user.id);
 
-  if (!ws) {
-    const wsId = `ws_${crypto.randomUUID().slice(0, 12)}`;
-    const defaultName =
-      cleanName && cleanName !== "Freelancer"
-        ? `${cleanName}'s Workspace`
-        : "BriefReady Studio";
-    db.prepare(
-      `INSERT INTO workspaces (id, owner_id, name, max_members, created_at, updated_at)
-       VALUES (?, ?, ?, 25, ?, ?)`
-    ).run(wsId, user.id, defaultName, now, now);
+    if (!ws) {
+      const wsId = `ws_${crypto.randomUUID().slice(0, 12)}`;
+      const defaultName =
+        cleanName && cleanName !== "Freelancer"
+          ? `${cleanName}'s Workspace`
+          : "BriefReady Studio";
+      await tx
+        .prepare(
+          `INSERT INTO workspaces (id, owner_id, name, max_members, created_at, updated_at)
+           VALUES (?, ?, ?, 25, ?, ?)`
+        )
+        .run(wsId, user.id, defaultName, now, now);
 
-    ws = db
-      .prepare("SELECT * FROM workspaces WHERE id = ?")
-      .get(wsId) as unknown as WorkspaceRow;
-  }
+      ws = (await tx
+        .prepare("SELECT * FROM workspaces WHERE id = ?")
+        .get<WorkspaceRow>(wsId))!;
+    }
 
-  const existingMember = db
-    .prepare(
-      "SELECT * FROM workspace_members WHERE workspace_id = ? AND user_id = ?"
-    )
-    .get(ws.id, user.id) as WorkspaceMemberRow | undefined;
+    const existingMember = await tx
+      .prepare(
+        "SELECT * FROM workspace_members WHERE workspace_id = ? AND user_id = ?"
+      )
+      .get<WorkspaceMemberRow>(ws.id, user.id);
 
-  if (!existingMember) {
-    db.prepare(
-      `INSERT INTO workspace_members (
-        id, workspace_id, user_id, email, display_name, avatar_url,
-        role, status, project_scope, invited_by, joined_at, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 'owner', 'active', 'all', ?, ?, ?, ?)`
-    ).run(
-      `mem_${crypto.randomUUID().slice(0, 12)}`,
-      ws.id,
-      user.id,
-      normalizedEmail,
-      cleanName,
-      user.avatarUrl ?? null,
-      user.id,
-      ws.created_at,
-      now,
-      now
-    );
-  } else if (
-    existingMember.role !== "owner" ||
-    existingMember.status !== "active" ||
-    existingMember.email !== normalizedEmail ||
-    existingMember.display_name !== cleanName
-  ) {
-    db.prepare(
-      `UPDATE workspace_members
-       SET role = 'owner',
-           status = 'active',
-           project_scope = 'all',
-           email = CASE WHEN ? <> '' THEN ? ELSE email END,
-           display_name = CASE WHEN ? <> '' THEN ? ELSE display_name END,
-           avatar_url = COALESCE(?, avatar_url),
-           updated_at = ?
-       WHERE id = ?`
-    ).run(
-      normalizedEmail,
-      normalizedEmail,
-      cleanName,
-      cleanName,
-      user.avatarUrl ?? null,
-      now,
-      existingMember.id
-    );
-  }
+    if (!existingMember) {
+      await tx
+        .prepare(
+          `INSERT INTO workspace_members (
+            id, workspace_id, user_id, email, display_name, avatar_url,
+            role, status, project_scope, invited_by, joined_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, 'owner', 'active', 'all', ?, ?, ?, ?)`
+        )
+        .run(
+          `mem_${crypto.randomUUID().slice(0, 12)}`,
+          ws.id,
+          user.id,
+          normalizedEmail,
+          cleanName,
+          user.avatarUrl ?? null,
+          user.id,
+          ws.created_at,
+          now,
+          now
+        );
+    } else if (
+      existingMember.role !== "owner" ||
+      existingMember.status !== "active" ||
+      existingMember.email !== normalizedEmail ||
+      existingMember.display_name !== cleanName
+    ) {
+      await tx
+        .prepare(
+          `UPDATE workspace_members
+           SET role = 'owner',
+               status = 'active',
+               project_scope = 'all',
+               email = CASE WHEN ? <> '' THEN ? ELSE email END,
+               display_name = CASE WHEN ? <> '' THEN ? ELSE display_name END,
+               avatar_url = COALESCE(?, avatar_url),
+               updated_at = ?
+           WHERE id = ?`
+        )
+        .run(
+          normalizedEmail,
+          normalizedEmail,
+          cleanName,
+          cleanName,
+          user.avatarUrl ?? null,
+          now,
+          existingMember.id
+        );
+    }
 
-  db.prepare(
-    "UPDATE projects SET workspace_id = ? WHERE owner_id = ? AND (workspace_id IS NULL OR workspace_id = '')"
-  ).run(ws.id, user.id);
+    await tx
+      .prepare(
+        "UPDATE projects SET workspace_id = ? WHERE owner_id = ? AND (workspace_id IS NULL OR workspace_id = '')"
+      )
+      .run(ws.id, user.id);
 
-  return ws;
+    return ws;
+  });
 }
 
 /**
  * Keeps active membership profile snapshots fresh when an authenticated teammate hits the API.
  */
-export function syncAuthenticatedMemberIdentity(user: AuthenticatedUser): void {
+export async function syncAuthenticatedMemberIdentity(
+  user: AuthenticatedUser
+): Promise<void> {
   const db = getDb();
   const now = new Date().toISOString();
   const cleanEmail = (user.email || "").trim().toLowerCase();
   const cleanName = (user.displayName || "").trim();
-  db.prepare(
-    `UPDATE workspace_members
-     SET email = CASE WHEN ? <> '' THEN ? ELSE email END,
-         display_name = CASE WHEN ? <> '' THEN ? ELSE display_name END,
-         avatar_url = COALESCE(?, avatar_url),
-         updated_at = ?
-     WHERE user_id = ? AND status = 'active'`
-  ).run(cleanEmail, cleanEmail, cleanName, cleanName, user.avatarUrl ?? null, now, user.id);
+  await db
+    .prepare(
+      `UPDATE workspace_members
+       SET email = CASE WHEN ? <> '' THEN ? ELSE email END,
+           display_name = CASE WHEN ? <> '' THEN ? ELSE display_name END,
+           avatar_url = COALESCE(?, avatar_url),
+           updated_at = ?
+       WHERE user_id = ? AND status = 'active'`
+    )
+    .run(cleanEmail, cleanEmail, cleanName, cleanName, user.avatarUrl ?? null, now, user.id);
 }
 
-export function expireStaleInvitations(workspaceId?: string): void {
+export async function expireStaleInvitations(workspaceId?: string): Promise<void> {
   const db = getDb();
   const now = new Date().toISOString();
   if (workspaceId) {
-    db.prepare(
-      `UPDATE workspace_invitations
-       SET status = 'expired', updated_at = ?
-       WHERE workspace_id = ? AND status = 'pending' AND expires_at <= ?`
-    ).run(now, workspaceId, now);
+    await db
+      .prepare(
+        `UPDATE workspace_invitations
+         SET status = 'expired', updated_at = ?
+         WHERE workspace_id = ? AND status = 'pending' AND expires_at <= ?`
+      )
+      .run(now, workspaceId, now);
   } else {
-    db.prepare(
-      `UPDATE workspace_invitations
-       SET status = 'expired', updated_at = ?
-       WHERE status = 'pending' AND expires_at <= ?`
-    ).run(now, now);
+    await db
+      .prepare(
+        `UPDATE workspace_invitations
+         SET status = 'expired', updated_at = ?
+         WHERE status = 'pending' AND expires_at <= ?`
+      )
+      .run(now, now);
   }
 }
 
-export function resolveWorkspaceForProject(project: ProjectRow): WorkspaceRow | null {
+export async function resolveWorkspaceForProject(
+  project: ProjectRow
+): Promise<WorkspaceRow | null> {
   const db = getDb();
   if (project.workspace_id) {
-    const byId = db
+    const byId = await db
       .prepare("SELECT * FROM workspaces WHERE id = ?")
-      .get(project.workspace_id) as WorkspaceRow | undefined;
+      .get<WorkspaceRow>(project.workspace_id);
     if (byId) return byId;
   }
-  const byOwner = db
+  const byOwner = await db
     .prepare("SELECT * FROM workspaces WHERE owner_id = ?")
-    .get(project.owner_id) as WorkspaceRow | undefined;
+    .get<WorkspaceRow>(project.owner_id);
   return byOwner ?? null;
 }
 
-export function resolveProjectAccess(
+export async function resolveProjectAccess(
   projectId: string,
   userId: string
-): { found: false } | { found: true; access: ResolvedProjectAccess | null; project: ProjectRow } {
+): Promise<{ found: false } | { found: true; access: ResolvedProjectAccess | null; project: ProjectRow }> {
   const db = getDb();
-  const project = db
+  const project = await db
     .prepare("SELECT * FROM projects WHERE id = ?")
-    .get(projectId) as ProjectRow | undefined;
+    .get<ProjectRow>(projectId);
 
   if (!project) {
     return { found: false };
   }
 
-  const ws = resolveWorkspaceForProject(project);
+  const ws = await resolveWorkspaceForProject(project);
 
   if (project.owner_id === userId) {
     return {
@@ -295,12 +314,12 @@ export function resolveProjectAccess(
     return { found: true, project, access: null };
   }
 
-  const member = db
+  const member = await db
     .prepare(
       `SELECT * FROM workspace_members
        WHERE workspace_id = ? AND user_id = ? AND status = 'active'`
     )
-    .get(ws.id, userId) as WorkspaceMemberRow | undefined;
+    .get<WorkspaceMemberRow>(ws.id, userId);
 
   if (!member) {
     return { found: true, project, access: null };
@@ -333,12 +352,12 @@ export function resolveProjectAccess(
   if (member.project_scope === "all") {
     effectivePermission = maxProjectPermissionForRole(member.role);
   } else {
-    const grant = db
+    const grant = await db
       .prepare(
         `SELECT permission FROM workspace_project_access
          WHERE workspace_id = ? AND project_id = ? AND user_id = ?`
       )
-      .get(ws.id, project.id, userId) as { permission: ProjectPermission } | undefined;
+      .get<{ permission: ProjectPermission }>(ws.id, project.id, userId);
 
     if (!grant) {
       return { found: true, project, access: null };
@@ -370,13 +389,13 @@ export function resolveProjectAccess(
 
 export type RequiredProjectLevel = "read" | "edit" | "config" | "owner";
 
-export function assertProjectAccess(
+export async function assertProjectAccess(
   projectId: string,
   userId: string,
   res: Response,
   requiredLevel: RequiredProjectLevel = "read"
-): ResolvedProjectAccess | null {
-  const resolution = resolveProjectAccess(projectId, userId);
+): Promise<ResolvedProjectAccess | null> {
+  const resolution = await resolveProjectAccess(projectId, userId);
   if (!resolution.found) {
     res.status(404).json({ error: "Project not found." });
     return null;
@@ -414,12 +433,12 @@ export function assertProjectAccess(
   return access;
 }
 
-export function listAccessibleProjectsForUser(userId: string): Array<{
+export async function listAccessibleProjectsForUser(userId: string): Promise<Array<{
   project: ProjectRow;
   access: ResolvedProjectAccess;
-}> {
+}>> {
   const db = getDb();
-  const candidates = db
+  const candidates = await db
     .prepare(
       `SELECT DISTINCT p.*
        FROM projects p
@@ -440,11 +459,11 @@ export function listAccessibleProjectsForUser(userId: string): Array<{
           )
        ORDER BY p.updated_at DESC`
     )
-    .all(userId, userId, userId) as unknown as ProjectRow[];
+    .all<ProjectRow>(userId, userId, userId);
 
   const result: Array<{ project: ProjectRow; access: ResolvedProjectAccess }> = [];
   for (const proj of candidates) {
-    const resolved = resolveProjectAccess(proj.id, userId);
+    const resolved = await resolveProjectAccess(proj.id, userId);
     if (resolved.found && resolved.access?.canRead) {
       result.push({ project: proj, access: resolved.access });
     }
@@ -452,7 +471,7 @@ export function listAccessibleProjectsForUser(userId: string): Array<{
   return result;
 }
 
-export function recordWorkspaceActivity(params: {
+export async function recordWorkspaceActivity(params: {
   workspaceId: string;
   actorId: string;
   actorName: string;
@@ -462,25 +481,27 @@ export function recordWorkspaceActivity(params: {
   targetEmail?: string | null;
   projectId?: string | null;
   metadata?: Record<string, unknown>;
-}): void {
+}): Promise<void> {
   const db = getDb();
   const now = new Date().toISOString();
-  db.prepare(
-    `INSERT INTO workspace_activity (
-      id, workspace_id, actor_id, actor_name, actor_email,
-      action, target_user_id, target_email, project_id, metadata_json, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    `act_${crypto.randomUUID().slice(0, 12)}`,
-    params.workspaceId,
-    params.actorId,
-    params.actorName,
-    params.actorEmail,
-    params.action,
-    params.targetUserId ?? null,
-    params.targetEmail ?? null,
-    params.projectId ?? null,
-    JSON.stringify(params.metadata ?? {}),
-    now
-  );
+  await db
+    .prepare(
+      `INSERT INTO workspace_activity (
+        id, workspace_id, actor_id, actor_name, actor_email,
+        action, target_user_id, target_email, project_id, metadata_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      `act_${crypto.randomUUID().slice(0, 12)}`,
+      params.workspaceId,
+      params.actorId,
+      params.actorName,
+      params.actorEmail,
+      params.action,
+      params.targetUserId ?? null,
+      params.targetEmail ?? null,
+      params.projectId ?? null,
+      JSON.stringify(params.metadata ?? {}),
+      now
+    );
 }

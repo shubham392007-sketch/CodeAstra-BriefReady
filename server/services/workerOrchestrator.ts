@@ -121,7 +121,7 @@ export async function registerWorker(name: string): Promise<{
   const now = new Date().toISOString();
   const { plaintextToken, tokenHash, tokenPrefix } = generateWorkerToken();
 
-  db.prepare(
+  await db.prepare(
     `INSERT INTO local_workers (
       id, name, token_hash, token_prefix, status, capabilities_json,
       active_job_id, active_job_type, last_heartbeat_at, last_seen_at,
@@ -130,9 +130,9 @@ export async function registerWorker(name: string): Promise<{
   ).run(id, trimmedName, tokenHash, tokenPrefix, now, now);
 
   await syncLocalWorkerToCloud(id);
-  const row = db
+  const row = (await db
     .prepare("SELECT * FROM local_workers WHERE id = ?")
-    .get(id) as unknown as LocalWorkerRecord;
+    .get(id)) as unknown as LocalWorkerRecord;
   return {
     worker: sanitizeWorkerRecord(row),
     token: plaintextToken,
@@ -145,9 +145,9 @@ export async function rotateWorkerToken(workerId: string): Promise<{
 }> {
   const db = getDb();
   await hydrateLocalWorkersFromCloud();
-  const existing = db
+  const existing = (await db
     .prepare("SELECT * FROM local_workers WHERE id = ?")
-    .get(workerId) as unknown as LocalWorkerRecord | undefined;
+    .get(workerId)) as unknown as LocalWorkerRecord | undefined;
   if (!existing) {
     throw new Error("Worker not found.");
   }
@@ -156,16 +156,16 @@ export async function rotateWorkerToken(workerId: string): Promise<{
   }
   const { plaintextToken, tokenHash, tokenPrefix } = generateWorkerToken();
   const now = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     `UPDATE local_workers
      SET token_hash = ?, token_prefix = ?, updated_at = ?
      WHERE id = ?`
   ).run(tokenHash, tokenPrefix, now, workerId);
 
   await syncLocalWorkerToCloud(workerId);
-  const updated = db
+  const updated = (await db
     .prepare("SELECT * FROM local_workers WHERE id = ?")
-    .get(workerId) as unknown as LocalWorkerRecord;
+    .get(workerId)) as unknown as LocalWorkerRecord;
   return {
     worker: sanitizeWorkerRecord(updated),
     token: plaintextToken,
@@ -177,14 +177,14 @@ export async function revokeWorker(
 ): Promise<Omit<LocalWorkerRecord, "token_hash">> {
   const db = getDb();
   await hydrateLocalWorkersFromCloud();
-  const existing = db
+  const existing = (await db
     .prepare("SELECT * FROM local_workers WHERE id = ?")
-    .get(workerId) as unknown as LocalWorkerRecord | undefined;
+    .get(workerId)) as unknown as LocalWorkerRecord | undefined;
   if (!existing) {
     throw new Error("Worker not found.");
   }
   const now = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     `UPDATE local_workers
      SET status = 'revoked',
          revoked_at = ?,
@@ -195,9 +195,9 @@ export async function revokeWorker(
   ).run(now, now, workerId);
 
   await syncLocalWorkerToCloud(workerId);
-  const updated = db
+  const updated = (await db
     .prepare("SELECT * FROM local_workers WHERE id = ?")
-    .get(workerId) as unknown as LocalWorkerRecord;
+    .get(workerId)) as unknown as LocalWorkerRecord;
   return sanitizeWorkerRecord(updated);
 }
 
@@ -206,9 +206,9 @@ export async function listWorkers(): Promise<
 > {
   await hydrateLocalWorkersFromCloud();
   const db = getDb();
-  const rows = db
+  const rows = (await db
     .prepare("SELECT * FROM local_workers ORDER BY created_at DESC")
-    .all() as unknown as LocalWorkerRecord[];
+    .all()) as unknown as LocalWorkerRecord[];
   return rows.map(sanitizeWorkerRecord);
 }
 
@@ -225,15 +225,15 @@ export async function authenticateWorkerToken(
   if (!token || !token.startsWith("brw_")) return null;
   const hash = hashWorkerToken(token);
   const db = getDb();
-  let row = db
+  let row = (await db
     .prepare("SELECT * FROM local_workers WHERE token_hash = ?")
-    .get(hash) as unknown as LocalWorkerRecord | undefined;
+    .get(hash)) as unknown as LocalWorkerRecord | undefined;
 
   if (!row) {
     await hydrateLocalWorkersFromCloud();
-    row = db
+    row = (await db
       .prepare("SELECT * FROM local_workers WHERE token_hash = ?")
-      .get(hash) as unknown as LocalWorkerRecord | undefined;
+      .get(hash)) as unknown as LocalWorkerRecord | undefined;
   }
 
   if (!row || row.status === "revoked" || row.revoked_at) {
@@ -252,14 +252,14 @@ export async function recordWorkerHeartbeat(params: {
   const db = getDb();
   const now = new Date().toISOString();
   const nextStatus = params.busy ? "busy" : "online";
-  const existing = db
+  const existing = (await db
     .prepare("SELECT capabilities_json FROM local_workers WHERE id = ?")
-    .get(params.workerId) as { capabilities_json: string } | undefined;
+    .get(params.workerId)) as { capabilities_json: string } | undefined;
   const capJson = params.capabilities
     ? JSON.stringify(params.capabilities)
     : existing?.capabilities_json || "{}";
 
-  db.prepare(
+  await db.prepare(
     `UPDATE local_workers
      SET status = ?,
          capabilities_json = ?,
@@ -281,13 +281,15 @@ export async function recordWorkerHeartbeat(params: {
   );
 
   void syncLocalWorkerToCloud(params.workerId);
-  const updated = db
+  const updated = (await db
     .prepare("SELECT * FROM local_workers WHERE id = ?")
-    .get(params.workerId) as unknown as LocalWorkerRecord;
+    .get(params.workerId)) as unknown as LocalWorkerRecord;
   return sanitizeWorkerRecord(updated);
 }
 
-export function recoverExpiredWorkerLeases(nowIso = new Date().toISOString()): number {
+export async function recoverExpiredWorkerLeases(
+  nowIso = new Date().toISOString()
+): Promise<number> {
   const db = getDb();
   let recovered = 0;
 
@@ -295,7 +297,7 @@ export function recoverExpiredWorkerLeases(nowIso = new Date().toISOString()): n
   const staleCutoff = new Date(
     Date.parse(nowIso) - WORKER_HEARTBEAT_STALE_MS
   ).toISOString();
-  db.prepare(
+  await db.prepare(
     `UPDATE local_workers
      SET status = 'offline', active_job_id = NULL, active_job_type = NULL, updated_at = ?
      WHERE status IN ('online', 'busy')
@@ -303,7 +305,7 @@ export function recoverExpiredWorkerLeases(nowIso = new Date().toISOString()): n
   ).run(nowIso, staleCutoff);
 
   // Recover expired source processing_jobs
-  const expiredProc = db
+  const expiredProc = (await db
     .prepare(
       `SELECT id, project_id, source_id, attempt_count, max_attempts
        FROM processing_jobs
@@ -312,7 +314,7 @@ export function recoverExpiredWorkerLeases(nowIso = new Date().toISOString()): n
          AND lease_expires_at IS NOT NULL
          AND lease_expires_at < ?`
     )
-    .all(nowIso) as Array<{
+    .all(nowIso)) as Array<{
     id: string;
     project_id: string;
     source_id: string | null;
@@ -322,7 +324,7 @@ export function recoverExpiredWorkerLeases(nowIso = new Date().toISOString()): n
 
   for (const job of expiredProc) {
     if (job.attempt_count < (job.max_attempts || 3)) {
-      db.prepare(
+      await db.prepare(
         `UPDATE processing_jobs
          SET status = 'Queued',
              worker_id = NULL,
@@ -334,14 +336,14 @@ export function recoverExpiredWorkerLeases(nowIso = new Date().toISOString()): n
          WHERE id = ?`
       ).run(nowIso, job.id);
       if (job.source_id) {
-        db.prepare(
+        await db.prepare(
           `UPDATE source_documents
            SET processing_status = 'Queued', extraction_status = 'Queued', updated_at = ?
            WHERE id = ?`
         ).run(nowIso, job.source_id);
       }
     } else {
-      db.prepare(
+      await db.prepare(
         `UPDATE processing_jobs
          SET status = 'Failed',
              worker_id = NULL,
@@ -352,7 +354,7 @@ export function recoverExpiredWorkerLeases(nowIso = new Date().toISOString()): n
          WHERE id = ?`
       ).run(nowIso, job.id);
       if (job.source_id) {
-        db.prepare(
+        await db.prepare(
           `UPDATE source_documents
            SET processing_status = 'Failed', extraction_status = 'Failed',
                error_status = 'Worker lease expired after maximum retry attempts.', updated_at = ?
@@ -365,7 +367,7 @@ export function recoverExpiredWorkerLeases(nowIso = new Date().toISOString()): n
   }
 
   // Recover expired analysis_jobs
-  const expiredAnal = db
+  const expiredAnal = (await db
     .prepare(
       `SELECT id, project_id, attempt_count, max_attempts
        FROM analysis_jobs
@@ -374,7 +376,7 @@ export function recoverExpiredWorkerLeases(nowIso = new Date().toISOString()): n
          AND lease_expires_at IS NOT NULL
          AND lease_expires_at < ?`
     )
-    .all(nowIso) as Array<{
+    .all(nowIso)) as Array<{
     id: string;
     project_id: string;
     attempt_count: number;
@@ -383,7 +385,7 @@ export function recoverExpiredWorkerLeases(nowIso = new Date().toISOString()): n
 
   for (const job of expiredAnal) {
     if (job.attempt_count < (job.max_attempts || 3)) {
-      db.prepare(
+      await db.prepare(
         `UPDATE analysis_jobs
          SET status = 'queued',
              worker_id = NULL,
@@ -395,7 +397,7 @@ export function recoverExpiredWorkerLeases(nowIso = new Date().toISOString()): n
          WHERE id = ?`
       ).run(nowIso, job.id);
     } else {
-      db.prepare(
+      await db.prepare(
         `UPDATE analysis_jobs
          SET status = 'failed',
              worker_id = NULL,
@@ -419,7 +421,7 @@ export async function claimNextWorkerJob(params: {
   leaseSeconds?: number;
 }): Promise<Record<string, unknown> | null> {
   await hydratePendingWorkerJobsFromCloud();
-  recoverExpiredWorkerLeases();
+  await recoverExpiredWorkerLeases();
 
   const db = getDb();
   const leaseSec = Math.max(30, Math.min(params.leaseSeconds ?? DEFAULT_LEASE_SECONDS, 600));
@@ -429,7 +431,7 @@ export async function claimNextWorkerJob(params: {
   const leaseToken = `lease_${crypto.randomBytes(24).toString("hex")}`;
 
   // 1. Prioritize queued source processing jobs so sources are ready before analysis
-  const candidateProc = db
+  const candidateProc = (await db
     .prepare(
       `SELECT pj.* FROM processing_jobs pj
        JOIN projects p ON p.id = pj.project_id
@@ -439,7 +441,7 @@ export async function claimNextWorkerJob(params: {
        ORDER BY pj.created_at ASC
        LIMIT 1`
     )
-    .get() as
+    .get()) as
     | {
         id: string;
         project_id: string;
@@ -451,7 +453,7 @@ export async function claimNextWorkerJob(params: {
     | undefined;
 
   if (candidateProc) {
-    const upd = db
+    const upd = await db
       .prepare(
         `UPDATE processing_jobs
          SET status = 'Extracting',
@@ -476,9 +478,9 @@ export async function claimNextWorkerJob(params: {
       );
 
     if (upd.changes === 1) {
-      const src = db
+      const src = (await db
         .prepare("SELECT * FROM source_documents WHERE id = ? AND project_id = ?")
-        .get(candidateProc.source_id, candidateProc.project_id) as
+        .get(candidateProc.source_id, candidateProc.project_id)) as
         | {
             id: string;
             project_id: string;
@@ -494,13 +496,13 @@ export async function claimNextWorkerJob(params: {
         | undefined;
 
       if (!src) {
-        db.prepare(
+        await db.prepare(
           `UPDATE processing_jobs SET status = 'Failed', error_message = 'Source record missing.', updated_at = ? WHERE id = ?`
         ).run(nowIso, candidateProc.id);
         return null;
       }
 
-      db.prepare(
+      await db.prepare(
         `UPDATE source_documents
          SET processing_status = 'Extracting', extraction_status = 'Extracting', error_status = NULL, updated_at = ?
          WHERE id = ?`
@@ -549,7 +551,7 @@ export async function claimNextWorkerJob(params: {
   }
 
   // 2. Claim next queued analysis job
-  const candidateAnal = db
+  const candidateAnal = (await db
     .prepare(
       `SELECT aj.* FROM analysis_jobs aj
        JOIN projects p ON p.id = aj.project_id
@@ -558,7 +560,7 @@ export async function claimNextWorkerJob(params: {
        ORDER BY aj.created_at ASC
        LIMIT 1`
     )
-    .get() as
+    .get()) as
     | {
         id: string;
         project_id: string;
@@ -573,7 +575,7 @@ export async function claimNextWorkerJob(params: {
     return null;
   }
 
-  const upd = db
+  const upd = await db
     .prepare(
       `UPDATE analysis_jobs
        SET status = 'initializing',
@@ -603,14 +605,14 @@ export async function claimNextWorkerJob(params: {
     return null;
   }
 
-  const project = db
+  const project = (await db
     .prepare("SELECT id, name, category, description FROM projects WHERE id = ?")
-    .get(candidateAnal.project_id) as
+    .get(candidateAnal.project_id)) as
     | { id: string; name: string; category: string | null; description: string | null }
     | undefined;
   if (!project) return null;
 
-  const sources = db
+  const sources = await db
     .prepare(
       `SELECT sd.id, sd.source_label, sd.source_type,
               sd.processing_status, sd.extraction_status, sd.error_status,
@@ -622,21 +624,21 @@ export async function claimNextWorkerJob(params: {
     )
     .all(project.id);
 
-  const evidenceUnits = db
+  const evidenceUnits = await db
     .prepare(
       `SELECT id, source_id, block_id, exact_quote, location_metadata, evidence_type
        FROM evidence_units WHERE project_id = ?`
     )
     .all(project.id);
 
-  const prevAnalysis = db
+  const prevAnalysis = (await db
     .prepare(
       "SELECT id, version_number FROM analyses WHERE project_id = ? ORDER BY version_number DESC LIMIT 1"
     )
-    .get(project.id) as { id: string; version_number: number } | undefined;
+    .get(project.id)) as { id: string; version_number: number } | undefined;
 
   const previousClarifications = prevAnalysis
-    ? db
+    ? await db
         .prepare(
           `SELECT id, requirement_id, req_code, title, question, user_edited_question,
                   status, workflow_status, freelancer_review_status, sent_question_snapshot,
@@ -673,24 +675,24 @@ export async function claimNextWorkerJob(params: {
   };
 }
 
-function assertValidLease(params: {
+async function assertValidLease(params: {
   workerId: string;
   jobId: string;
   jobType: "source" | "analysis";
   leaseToken: string;
-}): {
+}): Promise<{
   ok: boolean;
   cancelled?: boolean;
   idempotent?: boolean;
   error?: string;
   projectId?: string;
   sourceId?: string;
-} {
+}> {
   const db = getDb();
   if (params.jobType === "source") {
-    const job = db
+    const job = (await db
       .prepare("SELECT * FROM processing_jobs WHERE id = ?")
-      .get(params.jobId) as
+      .get(params.jobId)) as
       | {
           id: string;
           project_id: string;
@@ -710,9 +712,9 @@ function assertValidLease(params: {
     return { ok: true, projectId: job.project_id, sourceId: job.source_id };
   }
 
-  const job = db
+  const job = (await db
     .prepare("SELECT * FROM analysis_jobs WHERE id = ?")
-    .get(params.jobId) as
+    .get(params.jobId)) as
     | {
         id: string;
         project_id: string;
@@ -745,7 +747,7 @@ export async function reportWorkerJobProgress(params: {
   checkpoint?: unknown;
   leaseSeconds?: number;
 }) {
-  const check = assertValidLease(params);
+  const check = await assertValidLease(params);
   if (!check.ok) {
     return { ok: false, cancelled: Boolean(check.cancelled), error: check.error };
   }
@@ -767,7 +769,7 @@ export async function reportWorkerJobProgress(params: {
     const allowedStatuses = new Set(["Extracting", "Normalizing", "Indexing"]);
     const nextStatus =
       params.status && allowedStatuses.has(params.status) ? params.status : undefined;
-    db.prepare(
+    await db.prepare(
       `UPDATE processing_jobs
        SET status = COALESCE(?, status),
            lease_expires_at = ?,
@@ -788,7 +790,7 @@ export async function reportWorkerJobProgress(params: {
       params.jobId
     );
     if (nextStatus && check.sourceId) {
-      db.prepare(
+      await db.prepare(
         `UPDATE source_documents
          SET processing_status = ?, extraction_status = ?, updated_at = ?
          WHERE id = ?`
@@ -804,7 +806,7 @@ export async function reportWorkerJobProgress(params: {
     ]);
     const nextStatus =
       params.status && allowedStatuses.has(params.status) ? params.status : undefined;
-    db.prepare(
+    await db.prepare(
       `UPDATE analysis_jobs
        SET status = COALESCE(?, status),
            lease_expires_at = ?,
@@ -843,7 +845,7 @@ export async function completeWorkerJob(params: {
   leaseToken: string;
   result: Record<string, unknown>;
 }): Promise<{ ok: boolean; idempotent?: boolean; error?: string; analysisId?: string }> {
-  const check = assertValidLease(params);
+  const check = await assertValidLease(params);
   if (!check.ok) {
     return { ok: false, error: check.error || "Job lease invalid or cancelled." };
   }
@@ -859,9 +861,9 @@ export async function completeWorkerJob(params: {
     if (!extraction || !Array.isArray(extraction.blocks)) {
       return { ok: false, error: "Invalid source extraction payload." };
     }
-    const src = db
+    const src = (await db
       .prepare("SELECT id, project_id, source_label, source_type FROM source_documents WHERE id = ?")
-      .get(check.sourceId!) as
+      .get(check.sourceId!)) as
       | { id: string; project_id: string; source_label: string; source_type: string }
       | undefined;
     if (!src || src.project_id !== check.projectId) {
@@ -874,7 +876,7 @@ export async function completeWorkerJob(params: {
         : null;
 
     if (extraction.status === "Failed") {
-      updateSourceAndJobStatus(src.id, params.jobId, {
+      await updateSourceAndJobStatus(src.id, params.jobId, {
         processing_status: "Failed",
         extraction_status: "Failed",
         job_status: "Failed",
@@ -882,13 +884,13 @@ export async function completeWorkerJob(params: {
         warnings: extraction.warnings ?? [],
       });
     } else {
-      persistSourceExtractionAndChunks(src, params.jobId, extraction, "offline", {
+      await persistSourceExtractionAndChunks(src, params.jobId, extraction, "offline", {
         skipLocalChroma: true,
         vectorWarning,
       });
     }
 
-    db.prepare(
+    await db.prepare(
       `UPDATE processing_jobs
        SET lease_token = NULL, lease_expires_at = NULL, progress_percent = 100, progress_stage = 'completed', updated_at = ?
        WHERE id = ?`
@@ -921,12 +923,12 @@ export async function completeWorkerJob(params: {
     return { ok: false, error: "Invalid analysis result payload." };
   }
 
-  const evidenceUnits = db
+  const evidenceUnits = (await db
     .prepare(
       `SELECT id, source_id, block_id, exact_quote, location_metadata, evidence_type
        FROM evidence_units WHERE project_id = ?`
     )
-    .all(projectId) as Array<{
+    .all(projectId)) as Array<{
     id: string;
     source_id: string;
     block_id: string;
@@ -935,13 +937,13 @@ export async function completeWorkerJob(params: {
     evidence_type: string;
   }>;
 
-  const projectRow = db
+  const projectRow = (await db
     .prepare("SELECT id, name, category, description FROM projects WHERE id = ?")
-    .get(projectId) as
+    .get(projectId)) as
     | { id: string; name: string; category: string | null; description: string | null }
     | undefined;
 
-  const sourceRows = db
+  const sourceRows = (await db
     .prepare(
       `SELECT sd.id, sd.source_label, sd.source_type,
               COALESCE(NULLIF(sd.raw_text, ''), se.extracted_text) AS raw_text
@@ -949,7 +951,7 @@ export async function completeWorkerJob(params: {
        LEFT JOIN source_extractions se ON se.source_id = sd.id
        WHERE sd.project_id = ?`
     )
-    .all(projectId) as Array<{
+    .all(projectId)) as Array<{
     id: string;
     source_label: string;
     source_type: string;
@@ -995,13 +997,13 @@ export async function completeWorkerJob(params: {
       previousClarifications: [],
     }));
 
-  const jobRow = db
+  const jobRow = (await db
     .prepare("SELECT model_identifier, confirm_replace_approved FROM analysis_jobs WHERE id = ?")
-    .get(params.jobId) as
+    .get(params.jobId)) as
     | { model_identifier: string; confirm_replace_approved: number }
     | undefined;
 
-  const persisted = persistCompletedAnalysisOutcome({
+  const persisted = await persistCompletedAnalysisOutcome({
     projectId,
     jobId: params.jobId,
     providerName: "ollama",
@@ -1013,7 +1015,7 @@ export async function completeWorkerJob(params: {
     confirmReplaceApproved: Boolean(jobRow?.confirm_replace_approved),
   });
 
-  db.prepare(
+  await db.prepare(
     `UPDATE analysis_jobs
      SET lease_token = NULL, lease_expires_at = NULL, progress_percent = 100, progress_stage = 'completed', updated_at = ?
      WHERE id = ?`
@@ -1032,7 +1034,7 @@ export async function failWorkerJob(params: {
   errorMessage: string;
   retryable?: boolean;
 }): Promise<{ ok: boolean; requeued?: boolean; error?: string }> {
-  const check = assertValidLease(params);
+  const check = await assertValidLease(params);
   if (!check.ok) {
     return { ok: false, error: check.error };
   }
@@ -1045,57 +1047,57 @@ export async function failWorkerJob(params: {
   let requeued = false;
 
   if (params.jobType === "source") {
-    const job = db
+    const job = (await db
       .prepare("SELECT attempt_count, max_attempts FROM processing_jobs WHERE id = ?")
-      .get(params.jobId) as { attempt_count: number; max_attempts: number } | undefined;
+      .get(params.jobId)) as { attempt_count: number; max_attempts: number } | undefined;
     const canRetry =
       Boolean(params.retryable) && (job?.attempt_count ?? 1) < (job?.max_attempts ?? 3);
 
     if (canRetry) {
       requeued = true;
-      db.prepare(
+      await db.prepare(
         `UPDATE processing_jobs
          SET status = 'Queued', worker_id = NULL, lease_token = NULL, lease_expires_at = NULL,
              progress_stage = 'retry_queued', error_message = ?, updated_at = ?
          WHERE id = ?`
       ).run(params.errorMessage, now, params.jobId);
       if (check.sourceId) {
-        db.prepare(
+        await db.prepare(
           `UPDATE source_documents
            SET processing_status = 'Queued', extraction_status = 'Queued', error_status = ?, updated_at = ?
            WHERE id = ?`
         ).run(params.errorMessage, now, check.sourceId);
       }
     } else {
-      updateSourceAndJobStatus(check.sourceId!, params.jobId, {
+      await updateSourceAndJobStatus(check.sourceId!, params.jobId, {
         processing_status: "Failed",
         extraction_status: "Failed",
         job_status: "Failed",
         error_status: params.errorMessage,
       });
-      db.prepare(
+      await db.prepare(
         `UPDATE processing_jobs
          SET lease_token = NULL, lease_expires_at = NULL, progress_stage = 'failed', updated_at = ?
          WHERE id = ?`
       ).run(now, params.jobId);
     }
   } else {
-    const job = db
+    const job = (await db
       .prepare("SELECT attempt_count, max_attempts FROM analysis_jobs WHERE id = ?")
-      .get(params.jobId) as { attempt_count: number; max_attempts: number } | undefined;
+      .get(params.jobId)) as { attempt_count: number; max_attempts: number } | undefined;
     const canRetry =
       Boolean(params.retryable) && (job?.attempt_count ?? 1) < (job?.max_attempts ?? 3);
 
     if (canRetry) {
       requeued = true;
-      db.prepare(
+      await db.prepare(
         `UPDATE analysis_jobs
          SET status = 'queued', worker_id = NULL, lease_token = NULL, lease_expires_at = NULL,
              progress_stage = 'retry_queued', error_message = ?, updated_at = ?
          WHERE id = ?`
       ).run(params.errorMessage, now, params.jobId);
     } else {
-      db.prepare(
+      await db.prepare(
         `UPDATE analysis_jobs
          SET status = 'failed', worker_id = NULL, lease_token = NULL, lease_expires_at = NULL,
              progress_stage = 'failed', error_message = ?, completed_at = ?, updated_at = ?
@@ -1111,47 +1113,47 @@ export async function failWorkerJob(params: {
 
 export async function getLocalWorkerAvailability(): Promise<WorkerAvailabilitySummary> {
   await hydrateLocalWorkersFromCloud();
-  recoverExpiredWorkerLeases();
+  await recoverExpiredWorkerLeases();
 
   const db = getDb();
-  const workers = db
+  const workers = (await db
     .prepare("SELECT * FROM local_workers WHERE status != 'revoked' ORDER BY last_heartbeat_at DESC")
-    .all() as unknown as LocalWorkerRecord[];
+    .all()) as unknown as LocalWorkerRecord[];
 
   const queuedSource = (
-    db
+    (await db
       .prepare(
         `SELECT COUNT(*) as cnt FROM processing_jobs
          WHERE execution_target = 'local_worker' AND status = 'Queued'`
       )
-      .get() as { cnt: number }
+      .get()) as { cnt: number }
   ).cnt;
 
   const queuedAnalysis = (
-    db
+    (await db
       .prepare(
         `SELECT COUNT(*) as cnt FROM analysis_jobs
          WHERE execution_target = 'local_worker' AND status = 'queued'`
       )
-      .get() as { cnt: number }
+      .get()) as { cnt: number }
   ).cnt;
 
   const runningJobs =
     (
-      db
+      (await db
         .prepare(
           `SELECT COUNT(*) as cnt FROM processing_jobs
            WHERE execution_target = 'local_worker' AND status IN ('Extracting', 'Normalizing', 'Indexing')`
         )
-        .get() as { cnt: number }
+        .get()) as { cnt: number }
     ).cnt +
     (
-      db
+      (await db
         .prepare(
           `SELECT COUNT(*) as cnt FROM analysis_jobs
            WHERE execution_target = 'local_worker' AND status IN ('initializing', 'retrieving_evidence', 'analyzing', 'generating_clarifications', 'validating')`
         )
-        .get() as { cnt: number }
+        .get()) as { cnt: number }
     ).cnt;
 
   const onlineWorkers = workers.filter(

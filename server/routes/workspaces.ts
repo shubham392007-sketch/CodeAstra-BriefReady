@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { Router, type Request, type Response } from "express";
 import { requireFreelancer, requireUser } from "../auth.js";
 import { hydrateWorkspacesForUser, syncWorkspaceToCloud } from "../cloudSync.js";
-import { getDb } from "../db.js";
+import { getDb, withTransaction } from "../db.js";
 import {
   sendTeamInvitationEmail,
   validateEmailServiceConfig,
@@ -52,26 +52,25 @@ function checkInviteRateLimit(workspaceId: string, actorId: string): boolean {
   return bucket.count <= limit;
 }
 
-function getActorWorkspaceMembership(
+async function getActorWorkspaceMembership(
   workspaceId: string,
   userId: string
-): { workspace: WorkspaceRow; member: WorkspaceMemberRow } | null {
+): Promise<{ workspace: WorkspaceRow; member: WorkspaceMemberRow } | null> {
   const db = getDb();
-  const workspace = db
+  const workspace = await db
     .prepare("SELECT * FROM workspaces WHERE id = ?")
-    .get(workspaceId) as WorkspaceRow | undefined;
+    .get<WorkspaceRow>(workspaceId);
   if (!workspace) return null;
 
-  const member = db
+  const member = await db
     .prepare(
       `SELECT * FROM workspace_members
        WHERE workspace_id = ? AND user_id = ? AND status = 'active'`
     )
-    .get(workspaceId, userId) as WorkspaceMemberRow | undefined;
+    .get<WorkspaceMemberRow>(workspaceId, userId);
 
   if (!member) {
     if (workspace.owner_id === userId) {
-      // Should already exist via ensureOwnerWorkspace, but recover cleanly
       return null;
     }
     return null;
@@ -134,14 +133,15 @@ function buildProjectAccessSummary(
   return `${names[0]}, ${names[1]} +${names.length - 2} more`;
 }
 
-function parseProjectAssignments(
+async function parseProjectAssignments(
   rawAssignments: unknown,
   role: WorkspaceRole,
   workspaceId: string,
   ownerId: string
-):
+): Promise<
   | { ok: true; assignments: Array<{ project_id: string; permission: ProjectPermission }> }
-  | { ok: false; status: number; error: string } {
+  | { ok: false; status: number; error: string }
+> {
   if (rawAssignments === undefined || rawAssignments === null) {
     return { ok: true, assignments: [] };
   }
@@ -154,12 +154,12 @@ function parseProjectAssignments(
   }
 
   const db = getDb();
-  const wsProjects = db
+  const wsProjects = await db
     .prepare(
       `SELECT id FROM projects
        WHERE workspace_id = ? OR (workspace_id IS NULL AND owner_id = ?)`
     )
-    .all(workspaceId, ownerId) as Array<{ id: string }>;
+    .all<{ id: string }>(workspaceId, ownerId);
   const validProjectIds = new Set(wsProjects.map((p) => p.id));
 
   const deduped = new Map<string, ProjectPermission>();
@@ -206,7 +206,7 @@ function parseProjectAssignments(
   };
 }
 
-function getWorkspaceProjects(workspace: WorkspaceRow): ProjectRow[] {
+async function getWorkspaceProjects(workspace: WorkspaceRow): Promise<ProjectRow[]> {
   const db = getDb();
   return db
     .prepare(
@@ -214,17 +214,17 @@ function getWorkspaceProjects(workspace: WorkspaceRow): ProjectRow[] {
        WHERE workspace_id = ? OR (workspace_id IS NULL AND owner_id = ?)
        ORDER BY updated_at DESC`
     )
-    .all(workspace.id, workspace.owner_id) as unknown as ProjectRow[];
+    .all<ProjectRow>(workspace.id, workspace.owner_id);
 }
 
 workspacesRouter.get("/", async (req: Request, res: Response) => {
   await hydrateWorkspacesForUser(req.user!.id).catch(() => undefined);
-  const ownedWorkspace = ensureOwnerWorkspace(req.user!);
-  syncAuthenticatedMemberIdentity(req.user!);
+  const ownedWorkspace = await ensureOwnerWorkspace(req.user!);
+  await syncAuthenticatedMemberIdentity(req.user!);
   await syncWorkspaceToCloud(ownedWorkspace.id).catch(() => undefined);
 
   const db = getDb();
-  const rows = db
+  const rows = (await db
     .prepare(
       `SELECT w.*, wm.role AS my_role, wm.project_scope AS my_project_scope, wm.joined_at AS my_joined_at
        FROM workspaces w
@@ -232,7 +232,7 @@ workspacesRouter.get("/", async (req: Request, res: Response) => {
        WHERE wm.user_id = ? AND wm.status = 'active'
        ORDER BY CASE WHEN w.owner_id = ? THEN 0 ELSE 1 END, w.created_at ASC`
     )
-    .all(req.user!.id, req.user!.id) as unknown as Array<
+    .all(req.user!.id, req.user!.id)) as unknown as Array<
     WorkspaceRow & {
       my_role: WorkspaceRole;
       my_project_scope: ProjectScope;
@@ -248,10 +248,10 @@ workspacesRouter.get("/", async (req: Request, res: Response) => {
 
 workspacesRouter.get("/:workspaceId", async (req: Request, res: Response) => {
   await hydrateWorkspacesForUser(req.user!.id).catch(() => undefined);
-  ensureOwnerWorkspace(req.user!);
-  syncAuthenticatedMemberIdentity(req.user!);
+  await ensureOwnerWorkspace(req.user!);
+  await syncAuthenticatedMemberIdentity(req.user!);
 
-  const ctx = getActorWorkspaceMembership(paramStr(req.params.workspaceId), req.user!.id);
+  const ctx = await getActorWorkspaceMembership(paramStr(req.params.workspaceId), req.user!.id);
   if (!ctx) {
     res.status(403).json({
       error: "Forbidden: you are not an active member of this workspace.",
@@ -260,23 +260,23 @@ workspacesRouter.get("/:workspaceId", async (req: Request, res: Response) => {
   }
 
   const { workspace, member: actor } = ctx;
-  expireStaleInvitations(workspace.id);
+  await expireStaleInvitations(workspace.id);
 
   const db = getDb();
-  const allMembers = db
+  const allMembers = (await db
     .prepare(
       `SELECT * FROM workspace_members
        WHERE workspace_id = ? AND status != 'removed'
        ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'editor' THEN 2 ELSE 3 END, joined_at ASC`
     )
-    .all(workspace.id) as unknown as WorkspaceMemberRow[];
+    .all(workspace.id)) as unknown as WorkspaceMemberRow[];
 
-  const allWorkspaceProjects = getWorkspaceProjects(workspace);
+  const allWorkspaceProjects = await getWorkspaceProjects(workspace);
   const isManager = actor.role === "owner" || actor.role === "admin";
 
-  const accessRows = db
+  const accessRows = (await db
     .prepare("SELECT * FROM workspace_project_access WHERE workspace_id = ?")
-    .all(workspace.id) as Array<{
+    .all(workspace.id)) as Array<{
     id: string;
     project_id: string;
     member_id: string;
@@ -326,24 +326,24 @@ workspacesRouter.get("/:workspaceId", async (req: Request, res: Response) => {
 
   const invitations = isManager
     ? (
-        db
+        (await db
           .prepare(
             `SELECT * FROM workspace_invitations
              WHERE workspace_id = ?
              ORDER BY created_at DESC`
           )
-          .all(workspace.id) as unknown as WorkspaceInvitationRow[]
+          .all(workspace.id)) as unknown as WorkspaceInvitationRow[]
       ).map(sanitizeInvitation)
     : [];
 
-  const activityRows = db
+  const activityRows = (await db
     .prepare(
       `SELECT * FROM workspace_activity
        WHERE workspace_id = ?
        ORDER BY created_at DESC
        LIMIT 100`
     )
-    .all(workspace.id) as Array<{
+    .all(workspace.id)) as Array<{
     id: string;
     workspace_id: string;
     actor_id: string;
@@ -440,7 +440,7 @@ workspacesRouter.get("/:workspaceId", async (req: Request, res: Response) => {
 });
 
 workspacesRouter.patch("/:workspaceId", async (req: Request, res: Response) => {
-  const ctx = getActorWorkspaceMembership(paramStr(req.params.workspaceId), req.user!.id);
+  const ctx = await getActorWorkspaceMembership(paramStr(req.params.workspaceId), req.user!.id);
   if (!ctx) {
     res.status(403).json({ error: "Forbidden." });
     return;
@@ -467,11 +467,13 @@ workspacesRouter.patch("/:workspaceId", async (req: Request, res: Response) => {
 
   const now = new Date().toISOString();
   const db = getDb();
-  db.prepare(
-    "UPDATE workspaces SET name = ?, max_members = ?, updated_at = ? WHERE id = ?"
-  ).run(nextName, nextMaxMembers, now, ctx.workspace.id);
+  await db
+    .prepare(
+      "UPDATE workspaces SET name = ?, max_members = ?, updated_at = ? WHERE id = ?"
+    )
+    .run(nextName, nextMaxMembers, now, ctx.workspace.id);
 
-  recordWorkspaceActivity({
+  await recordWorkspaceActivity({
     workspaceId: ctx.workspace.id,
     actorId: req.user!.id,
     actorName: req.user!.displayName,
@@ -482,27 +484,27 @@ workspacesRouter.patch("/:workspaceId", async (req: Request, res: Response) => {
 
   await syncWorkspaceToCloud(ctx.workspace.id).catch(() => undefined);
 
-  const updated = db
+  const updated = (await db
     .prepare("SELECT * FROM workspaces WHERE id = ?")
-    .get(ctx.workspace.id) as unknown as WorkspaceRow;
+    .get(ctx.workspace.id)) as unknown as WorkspaceRow;
   res.json({ workspace: updated });
 });
 
 workspacesRouter.get(
   "/:workspaceId/members/:memberId",
-  (req: Request, res: Response) => {
-    const ctx = getActorWorkspaceMembership(paramStr(req.params.workspaceId), req.user!.id);
+  async (req: Request, res: Response) => {
+    const ctx = await getActorWorkspaceMembership(paramStr(req.params.workspaceId), req.user!.id);
     if (!ctx) {
       res.status(403).json({ error: "Forbidden." });
       return;
     }
 
     const db = getDb();
-    const target = db
+    const target = await db
       .prepare(
         "SELECT * FROM workspace_members WHERE id = ? AND workspace_id = ?"
       )
-      .get(paramStr(req.params.memberId), ctx.workspace.id) as WorkspaceMemberRow | undefined;
+      .get<WorkspaceMemberRow>(paramStr(req.params.memberId), ctx.workspace.id);
 
     if (!target || target.status === "removed") {
       res.status(404).json({ error: "Workspace member not found." });
@@ -518,14 +520,14 @@ workspacesRouter.get(
       return;
     }
 
-    const wsProjects = getWorkspaceProjects(ctx.workspace);
+    const wsProjects = await getWorkspaceProjects(ctx.workspace);
     const projectNameById = new Map(wsProjects.map((p) => [p.id, p.name]));
 
-    const grants = db
+    const grants = (await db
       .prepare(
         "SELECT * FROM workspace_project_access WHERE workspace_id = ? AND user_id = ?"
       )
-      .all(ctx.workspace.id, target.user_id) as Array<{
+      .all(ctx.workspace.id, target.user_id)) as Array<{
       project_id: string;
       permission: ProjectPermission;
       granted_by: string;
@@ -533,13 +535,13 @@ workspacesRouter.get(
       updated_at: string;
     }>;
 
-    const history = db
+    const history = (await db
       .prepare(
         `SELECT * FROM workspace_activity
          WHERE workspace_id = ? AND (target_user_id = ? OR target_email = ?)
          ORDER BY created_at DESC LIMIT 50`
       )
-      .all(ctx.workspace.id, target.user_id, target.email) as Array<{
+      .all(ctx.workspace.id, target.user_id, target.email)) as Array<{
       id: string;
       actor_name: string;
       action: string;
@@ -573,7 +575,7 @@ workspacesRouter.get(
 workspacesRouter.patch(
   "/:workspaceId/members/:memberId/role",
   async (req: Request, res: Response) => {
-    const ctx = getActorWorkspaceMembership(paramStr(req.params.workspaceId), req.user!.id);
+    const ctx = await getActorWorkspaceMembership(paramStr(req.params.workspaceId), req.user!.id);
     if (!ctx) {
       res.status(403).json({ error: "Forbidden." });
       return;
@@ -594,11 +596,11 @@ workspacesRouter.patch(
     }
 
     const db = getDb();
-    const target = db
+    const target = await db
       .prepare(
         "SELECT * FROM workspace_members WHERE id = ? AND workspace_id = ? AND status = 'active'"
       )
-      .get(paramStr(req.params.memberId), ctx.workspace.id) as WorkspaceMemberRow | undefined;
+      .get<WorkspaceMemberRow>(paramStr(req.params.memberId), ctx.workspace.id);
 
     if (!target) {
       res.status(404).json({ error: "Active workspace member not found." });
@@ -637,22 +639,25 @@ workspacesRouter.patch(
     const nextRole = requestedRole as "admin" | "editor" | "viewer";
     const now = new Date().toISOString();
 
-    db.exec("BEGIN");
-    try {
-      db.prepare(
-        "UPDATE workspace_members SET role = ?, updated_at = ? WHERE id = ?"
-      ).run(nextRole, now, target.id);
+    await withTransaction(async (tx) => {
+      await tx
+        .prepare(
+          "UPDATE workspace_members SET role = ?, updated_at = ? WHERE id = ?"
+        )
+        .run(nextRole, now, target.id);
 
       // Enforce ceiling: a Viewer can never hold Editor project access
       if (nextRole === "viewer") {
-        db.prepare(
-          `UPDATE workspace_project_access
-           SET permission = 'viewer', updated_at = ?
-           WHERE workspace_id = ? AND user_id = ? AND permission = 'editor'`
-        ).run(now, ctx.workspace.id, target.user_id);
+        await tx
+          .prepare(
+            `UPDATE workspace_project_access
+             SET permission = 'viewer', updated_at = ?
+             WHERE workspace_id = ? AND user_id = ? AND permission = 'editor'`
+          )
+          .run(now, ctx.workspace.id, target.user_id);
       }
 
-      recordWorkspaceActivity({
+      await recordWorkspaceActivity({
         workspaceId: ctx.workspace.id,
         actorId: req.user!.id,
         actorName: req.user!.displayName,
@@ -662,18 +667,13 @@ workspacesRouter.patch(
         targetEmail: target.email,
         metadata: { previous_role: target.role, new_role: nextRole },
       });
-
-      db.exec("COMMIT");
-    } catch (err) {
-      db.exec("ROLLBACK");
-      throw err;
-    }
+    });
 
     await syncWorkspaceToCloud(ctx.workspace.id).catch(() => undefined);
 
-    const updated = db
+    const updated = (await db
       .prepare("SELECT * FROM workspace_members WHERE id = ?")
-      .get(target.id) as unknown as WorkspaceMemberRow;
+      .get(target.id)) as unknown as WorkspaceMemberRow;
     res.json({ member: updated });
   }
 );
@@ -681,7 +681,7 @@ workspacesRouter.patch(
 workspacesRouter.put(
   "/:workspaceId/members/:memberId/project-access",
   async (req: Request, res: Response) => {
-    const ctx = getActorWorkspaceMembership(paramStr(req.params.workspaceId), req.user!.id);
+    const ctx = await getActorWorkspaceMembership(paramStr(req.params.workspaceId), req.user!.id);
     if (!ctx) {
       res.status(403).json({ error: "Forbidden." });
       return;
@@ -694,11 +694,11 @@ workspacesRouter.put(
     }
 
     const db = getDb();
-    const target = db
+    const target = await db
       .prepare(
         "SELECT * FROM workspace_members WHERE id = ? AND workspace_id = ? AND status = 'active'"
       )
-      .get(paramStr(req.params.memberId), ctx.workspace.id) as WorkspaceMemberRow | undefined;
+      .get<WorkspaceMemberRow>(paramStr(req.params.memberId), ctx.workspace.id);
 
     if (!target) {
       res.status(404).json({ error: "Active workspace member not found." });
@@ -728,7 +728,7 @@ workspacesRouter.put(
     }
     const nextScope = scopeRaw as ProjectScope;
 
-    const parsed = parseProjectAssignments(
+    const parsed = await parseProjectAssignments(
       req.body?.assignments,
       target.role,
       ctx.workspace.id,
@@ -739,48 +739,53 @@ workspacesRouter.put(
       return;
     }
 
-    const existingGrants = db
+    const existingGrants = (await db
       .prepare(
         "SELECT project_id, permission FROM workspace_project_access WHERE workspace_id = ? AND user_id = ?"
       )
-      .all(ctx.workspace.id, target.user_id) as Array<{
+      .all(ctx.workspace.id, target.user_id)) as Array<{
       project_id: string;
       permission: ProjectPermission;
     }>;
     const prevByProject = new Map(existingGrants.map((g) => [g.project_id, g.permission]));
 
     const now = new Date().toISOString();
-    db.exec("BEGIN");
-    try {
-      db.prepare(
-        "UPDATE workspace_members SET project_scope = ?, updated_at = ? WHERE id = ?"
-      ).run(nextScope, now, target.id);
+    await withTransaction(async (tx) => {
+      await tx
+        .prepare(
+          "UPDATE workspace_members SET project_scope = ?, updated_at = ? WHERE id = ?"
+        )
+        .run(nextScope, now, target.id);
 
-      db.prepare(
-        "DELETE FROM workspace_project_access WHERE workspace_id = ? AND user_id = ?"
-      ).run(ctx.workspace.id, target.user_id);
+      await tx
+        .prepare(
+          "DELETE FROM workspace_project_access WHERE workspace_id = ? AND user_id = ?"
+        )
+        .run(ctx.workspace.id, target.user_id);
 
       if (nextScope === "selected") {
         for (const item of parsed.assignments) {
-          db.prepare(
-            `INSERT INTO workspace_project_access (
-              id, workspace_id, project_id, member_id, user_id, permission, granted_by, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          ).run(
-            `wpa_${crypto.randomUUID().slice(0, 12)}`,
-            ctx.workspace.id,
-            item.project_id,
-            target.id,
-            target.user_id,
-            item.permission,
-            req.user!.id,
-            now,
-            now
-          );
+          await tx
+            .prepare(
+              `INSERT INTO workspace_project_access (
+                id, workspace_id, project_id, member_id, user_id, permission, granted_by, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            )
+            .run(
+              `wpa_${crypto.randomUUID().slice(0, 12)}`,
+              ctx.workspace.id,
+              item.project_id,
+              target.id,
+              target.user_id,
+              item.permission,
+              req.user!.id,
+              now,
+              now
+            );
 
           const prevPerm = prevByProject.get(item.project_id);
           if (!prevPerm) {
-            recordWorkspaceActivity({
+            await recordWorkspaceActivity({
               workspaceId: ctx.workspace.id,
               actorId: req.user!.id,
               actorName: req.user!.displayName,
@@ -792,7 +797,7 @@ workspacesRouter.put(
               metadata: { permission: item.permission },
             });
           } else if (prevPerm !== item.permission) {
-            recordWorkspaceActivity({
+            await recordWorkspaceActivity({
               workspaceId: ctx.workspace.id,
               actorId: req.user!.id,
               actorName: req.user!.displayName,
@@ -809,7 +814,7 @@ workspacesRouter.put(
         const nextSet = new Set(parsed.assignments.map((a) => a.project_id));
         for (const old of existingGrants) {
           if (!nextSet.has(old.project_id)) {
-            recordWorkspaceActivity({
+            await recordWorkspaceActivity({
               workspaceId: ctx.workspace.id,
               actorId: req.user!.id,
               actorName: req.user!.displayName,
@@ -823,7 +828,7 @@ workspacesRouter.put(
           }
         }
       } else {
-        recordWorkspaceActivity({
+        await recordWorkspaceActivity({
           workspaceId: ctx.workspace.id,
           actorId: req.user!.id,
           actorName: req.user!.displayName,
@@ -840,12 +845,7 @@ workspacesRouter.put(
           },
         });
       }
-
-      db.exec("COMMIT");
-    } catch (err) {
-      db.exec("ROLLBACK");
-      throw err;
-    }
+    });
 
     await syncWorkspaceToCloud(ctx.workspace.id).catch(() => undefined);
 
@@ -860,7 +860,7 @@ workspacesRouter.put(
 workspacesRouter.delete(
   "/:workspaceId/members/:memberId",
   async (req: Request, res: Response) => {
-    const ctx = getActorWorkspaceMembership(paramStr(req.params.workspaceId), req.user!.id);
+    const ctx = await getActorWorkspaceMembership(paramStr(req.params.workspaceId), req.user!.id);
     if (!ctx) {
       res.status(403).json({ error: "Forbidden." });
       return;
@@ -873,11 +873,11 @@ workspacesRouter.delete(
     }
 
     const db = getDb();
-    const target = db
+    const target = await db
       .prepare(
         "SELECT * FROM workspace_members WHERE id = ? AND workspace_id = ?"
       )
-      .get(paramStr(req.params.memberId), ctx.workspace.id) as WorkspaceMemberRow | undefined;
+      .get<WorkspaceMemberRow>(paramStr(req.params.memberId), ctx.workspace.id);
 
     if (!target || target.status === "removed") {
       res.status(404).json({ error: "Workspace member not found." });
@@ -906,19 +906,22 @@ workspacesRouter.delete(
     }
 
     const now = new Date().toISOString();
-    db.exec("BEGIN");
-    try {
-      db.prepare(
-        `UPDATE workspace_members
-         SET status = 'removed', project_scope = 'none', updated_at = ?
-         WHERE id = ?`
-      ).run(now, target.id);
+    await withTransaction(async (tx) => {
+      await tx
+        .prepare(
+          `UPDATE workspace_members
+           SET status = 'removed', project_scope = 'none', updated_at = ?
+           WHERE id = ?`
+        )
+        .run(now, target.id);
 
-      db.prepare(
-        "DELETE FROM workspace_project_access WHERE workspace_id = ? AND user_id = ?"
-      ).run(ctx.workspace.id, target.user_id);
+      await tx
+        .prepare(
+          "DELETE FROM workspace_project_access WHERE workspace_id = ? AND user_id = ?"
+        )
+        .run(ctx.workspace.id, target.user_id);
 
-      recordWorkspaceActivity({
+      await recordWorkspaceActivity({
         workspaceId: ctx.workspace.id,
         actorId: req.user!.id,
         actorName: req.user!.displayName,
@@ -928,12 +931,7 @@ workspacesRouter.delete(
         targetEmail: target.email,
         metadata: { removed_role: target.role },
       });
-
-      db.exec("COMMIT");
-    } catch (err) {
-      db.exec("ROLLBACK");
-      throw err;
-    }
+    });
 
     await syncWorkspaceToCloud(ctx.workspace.id).catch(() => undefined);
 
@@ -944,7 +942,7 @@ workspacesRouter.delete(
 workspacesRouter.post(
   "/:workspaceId/invitations",
   async (req: Request, res: Response) => {
-    const ctx = getActorWorkspaceMembership(paramStr(req.params.workspaceId), req.user!.id);
+    const ctx = await getActorWorkspaceMembership(paramStr(req.params.workspaceId), req.user!.id);
     if (!ctx) {
       res.status(403).json({ error: "Forbidden." });
       return;
@@ -1007,7 +1005,7 @@ workspacesRouter.post(
     }
     const projectScope = scopeStr as ProjectScope;
 
-    const parsedAssignments = parseProjectAssignments(
+    const parsedAssignments = await parseProjectAssignments(
       projectScope === "selected" ? rawAssignments : [],
       validRole,
       ctx.workspace.id,
@@ -1019,15 +1017,15 @@ workspacesRouter.post(
     }
 
     const db = getDb();
-    expireStaleInvitations(ctx.workspace.id);
+    await expireStaleInvitations(ctx.workspace.id);
 
     // Check existing active member by email (case-insensitive)
-    const existingMember = db
+    const existingMember = await db
       .prepare(
         `SELECT id, role FROM workspace_members
          WHERE workspace_id = ? AND status = 'active' AND lower(email) = ?`
       )
-      .get(ctx.workspace.id, email) as { id: string; role: string } | undefined;
+      .get<{ id: string; role: string }>(ctx.workspace.id, email);
 
     if (existingMember) {
       res.status(409).json({
@@ -1040,14 +1038,12 @@ workspacesRouter.post(
     }
 
     // Check duplicate active pending invitation
-    const existingPending = db
+    const existingPending = await db
       .prepare(
         `SELECT id, delivery_status FROM workspace_invitations
          WHERE workspace_id = ? AND status = 'pending' AND lower(email) = ?`
       )
-      .get(ctx.workspace.id, email) as
-      | { id: string; delivery_status: string }
-      | undefined;
+      .get<{ id: string; delivery_status: string }>(ctx.workspace.id, email);
 
     if (existingPending) {
       res.status(409).json({
@@ -1060,17 +1056,17 @@ workspacesRouter.post(
     }
 
     // Check configured workspace max_members limit
-    const activeCountRow = db
+    const activeCountRow = (await db
       .prepare(
         "SELECT COUNT(*) AS c FROM workspace_members WHERE workspace_id = ? AND status = 'active'"
       )
-      .get(ctx.workspace.id) as { c: number };
-    const pendingCountRow = db
+      .get<{ c: number }>(ctx.workspace.id))!;
+    const pendingCountRow = (await db
       .prepare(
         "SELECT COUNT(*) AS c FROM workspace_invitations WHERE workspace_id = ? AND status = 'pending'"
       )
-      .get(ctx.workspace.id) as { c: number };
-    if (activeCountRow.c + pendingCountRow.c >= ctx.workspace.max_members) {
+      .get<{ c: number }>(ctx.workspace.id))!;
+    if (Number(activeCountRow.c) + Number(pendingCountRow.c) >= ctx.workspace.max_members) {
       res.status(400).json({
         error: `Workspace member limit (${ctx.workspace.max_members}) reached. Remove inactive members or revoke pending invitations first.`,
       });
@@ -1084,32 +1080,33 @@ workspacesRouter.post(
     const cleanMessage =
       typeof rawMessage === "string" ? rawMessage.trim().slice(0, 500) : "";
 
-    db.exec("BEGIN");
-    try {
-      db.prepare(
-        `INSERT INTO workspace_invitations (
-          id, workspace_id, invited_by, inviter_name, email, role,
-          project_scope, project_assignments_json, message, token_hash,
-          status, delivery_status, delivery_error, email_message_id,
-          expires_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'pending', NULL, NULL, ?, ?, ?)`
-      ).run(
-        invitationId,
-        ctx.workspace.id,
-        req.user!.id,
-        req.user!.displayName || req.user!.email,
-        email,
-        validRole,
-        projectScope,
-        JSON.stringify(parsedAssignments.assignments),
-        cleanMessage,
-        tokenHash,
-        expiresAt,
-        now,
-        now
-      );
+    await withTransaction(async (tx) => {
+      await tx
+        .prepare(
+          `INSERT INTO workspace_invitations (
+            id, workspace_id, invited_by, inviter_name, email, role,
+            project_scope, project_assignments_json, message, token_hash,
+            status, delivery_status, delivery_error, email_message_id,
+            expires_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'pending', NULL, NULL, ?, ?, ?)`
+        )
+        .run(
+          invitationId,
+          ctx.workspace.id,
+          req.user!.id,
+          req.user!.displayName || req.user!.email,
+          email,
+          validRole,
+          projectScope,
+          JSON.stringify(parsedAssignments.assignments),
+          cleanMessage,
+          tokenHash,
+          expiresAt,
+          now,
+          now
+        );
 
-      recordWorkspaceActivity({
+      await recordWorkspaceActivity({
         workspaceId: ctx.workspace.id,
         actorId: req.user!.id,
         actorName: req.user!.displayName,
@@ -1123,14 +1120,9 @@ workspacesRouter.post(
           project_count: parsedAssignments.assignments.length,
         },
       });
+    });
 
-      db.exec("COMMIT");
-    } catch (err) {
-      db.exec("ROLLBACK");
-      throw err;
-    }
-
-    const wsProjects = getWorkspaceProjects(ctx.workspace);
+    const wsProjects = await getWorkspaceProjects(ctx.workspace);
     const projectAccessSummary = buildProjectAccessSummary(
       projectScope,
       parsedAssignments.assignments,
@@ -1152,13 +1144,15 @@ workspacesRouter.post(
 
     const afterNow = new Date().toISOString();
     if (delivery.ok) {
-      db.prepare(
-        `UPDATE workspace_invitations
-         SET delivery_status = 'sent', delivery_error = NULL, email_message_id = ?, sent_at = ?, updated_at = ?
-         WHERE id = ?`
-      ).run(delivery.messageId, afterNow, afterNow, invitationId);
+      await db
+        .prepare(
+          `UPDATE workspace_invitations
+           SET delivery_status = 'sent', delivery_error = NULL, email_message_id = ?, sent_at = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(delivery.messageId, afterNow, afterNow, invitationId);
 
-      recordWorkspaceActivity({
+      await recordWorkspaceActivity({
         workspaceId: ctx.workspace.id,
         actorId: req.user!.id,
         actorName: req.user!.displayName,
@@ -1173,9 +1167,9 @@ workspacesRouter.post(
 
       await syncWorkspaceToCloud(ctx.workspace.id).catch(() => undefined);
 
-      const saved = db
+      const saved = (await db
         .prepare("SELECT * FROM workspace_invitations WHERE id = ?")
-        .get(invitationId) as unknown as WorkspaceInvitationRow;
+        .get(invitationId)) as unknown as WorkspaceInvitationRow;
 
       res.status(201).json({
         invitation: sanitizeInvitation(saved),
@@ -1184,13 +1178,15 @@ workspacesRouter.post(
       return;
     }
 
-    db.prepare(
-      `UPDATE workspace_invitations
-       SET delivery_status = 'failed', delivery_error = ?, updated_at = ?
-       WHERE id = ?`
-    ).run(delivery.userMessage, afterNow, invitationId);
+    await db
+      .prepare(
+        `UPDATE workspace_invitations
+         SET delivery_status = 'failed', delivery_error = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(delivery.userMessage, afterNow, invitationId);
 
-    recordWorkspaceActivity({
+    await recordWorkspaceActivity({
       workspaceId: ctx.workspace.id,
       actorId: req.user!.id,
       actorName: req.user!.displayName,
@@ -1205,9 +1201,9 @@ workspacesRouter.post(
 
     await syncWorkspaceToCloud(ctx.workspace.id).catch(() => undefined);
 
-    const saved = db
+    const saved = (await db
       .prepare("SELECT * FROM workspace_invitations WHERE id = ?")
-      .get(invitationId) as unknown as WorkspaceInvitationRow;
+      .get(invitationId)) as unknown as WorkspaceInvitationRow;
 
     const statusCode =
       delivery.errorCode === "EMAIL_NOT_CONFIGURED" ||
@@ -1231,7 +1227,7 @@ workspacesRouter.post(
 workspacesRouter.post(
   "/:workspaceId/invitations/:invitationId/resend",
   async (req: Request, res: Response) => {
-    const ctx = getActorWorkspaceMembership(paramStr(req.params.workspaceId), req.user!.id);
+    const ctx = await getActorWorkspaceMembership(paramStr(req.params.workspaceId), req.user!.id);
     if (!ctx) {
       res.status(403).json({ error: "Forbidden." });
       return;
@@ -1251,13 +1247,14 @@ workspacesRouter.post(
     }
 
     const db = getDb();
-    const inv = db
+    const inv = await db
       .prepare(
         "SELECT * FROM workspace_invitations WHERE id = ? AND workspace_id = ?"
       )
-      .get(paramStr(req.params.invitationId), ctx.workspace.id) as
-      | WorkspaceInvitationRow
-      | undefined;
+      .get<WorkspaceInvitationRow>(
+        paramStr(req.params.invitationId),
+        ctx.workspace.id
+      );
 
     if (!inv) {
       res.status(404).json({ error: "Invitation not found." });
@@ -1288,11 +1285,13 @@ workspacesRouter.post(
     const now = new Date().toISOString();
     const nextExpiresAt = new Date(Date.now() + INVITATION_TTL_MS).toISOString();
 
-    db.prepare(
-      `UPDATE workspace_invitations
-       SET token_hash = ?, status = 'pending', expires_at = ?, delivery_status = 'pending', delivery_error = NULL, updated_at = ?
-       WHERE id = ?`
-    ).run(tokenHash, nextExpiresAt, now, inv.id);
+    await db
+      .prepare(
+        `UPDATE workspace_invitations
+         SET token_hash = ?, status = 'pending', expires_at = ?, delivery_status = 'pending', delivery_error = NULL, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(tokenHash, nextExpiresAt, now, inv.id);
 
     let assignments: Array<{ project_id: string; permission: ProjectPermission }> = [];
     try {
@@ -1300,7 +1299,7 @@ workspacesRouter.post(
     } catch {
       assignments = [];
     }
-    const wsProjects = getWorkspaceProjects(ctx.workspace);
+    const wsProjects = await getWorkspaceProjects(ctx.workspace);
     const projectAccessSummary = buildProjectAccessSummary(
       inv.project_scope,
       assignments,
@@ -1322,13 +1321,15 @@ workspacesRouter.post(
 
     const afterNow = new Date().toISOString();
     if (delivery.ok) {
-      db.prepare(
-        `UPDATE workspace_invitations
-         SET delivery_status = 'sent', delivery_error = NULL, email_message_id = ?, sent_at = ?, updated_at = ?
-         WHERE id = ?`
-      ).run(delivery.messageId, afterNow, afterNow, inv.id);
+      await db
+        .prepare(
+          `UPDATE workspace_invitations
+           SET delivery_status = 'sent', delivery_error = NULL, email_message_id = ?, sent_at = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(delivery.messageId, afterNow, afterNow, inv.id);
 
-      recordWorkspaceActivity({
+      await recordWorkspaceActivity({
         workspaceId: ctx.workspace.id,
         actorId: req.user!.id,
         actorName: req.user!.displayName,
@@ -1343,20 +1344,22 @@ workspacesRouter.post(
 
       await syncWorkspaceToCloud(ctx.workspace.id).catch(() => undefined);
 
-      const updated = db
+      const updated = (await db
         .prepare("SELECT * FROM workspace_invitations WHERE id = ?")
-        .get(inv.id) as unknown as WorkspaceInvitationRow;
+        .get(inv.id)) as unknown as WorkspaceInvitationRow;
       res.json({ invitation: sanitizeInvitation(updated), email_delivered: true });
       return;
     }
 
-    db.prepare(
-      `UPDATE workspace_invitations
-       SET delivery_status = 'failed', delivery_error = ?, updated_at = ?
-       WHERE id = ?`
-    ).run(delivery.userMessage, afterNow, inv.id);
+    await db
+      .prepare(
+        `UPDATE workspace_invitations
+         SET delivery_status = 'failed', delivery_error = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(delivery.userMessage, afterNow, inv.id);
 
-    recordWorkspaceActivity({
+    await recordWorkspaceActivity({
       workspaceId: ctx.workspace.id,
       actorId: req.user!.id,
       actorName: req.user!.displayName,
@@ -1372,9 +1375,9 @@ workspacesRouter.post(
 
     await syncWorkspaceToCloud(ctx.workspace.id).catch(() => undefined);
 
-    const updated = db
+    const updated = (await db
       .prepare("SELECT * FROM workspace_invitations WHERE id = ?")
-      .get(inv.id) as unknown as WorkspaceInvitationRow;
+      .get(inv.id)) as unknown as WorkspaceInvitationRow;
 
     const statusCode =
       delivery.errorCode === "EMAIL_NOT_CONFIGURED" ||
@@ -1398,7 +1401,7 @@ workspacesRouter.post(
 workspacesRouter.post(
   "/:workspaceId/invitations/:invitationId/revoke",
   async (req: Request, res: Response) => {
-    const ctx = getActorWorkspaceMembership(paramStr(req.params.workspaceId), req.user!.id);
+    const ctx = await getActorWorkspaceMembership(paramStr(req.params.workspaceId), req.user!.id);
     if (!ctx) {
       res.status(403).json({ error: "Forbidden." });
       return;
@@ -1411,13 +1414,14 @@ workspacesRouter.post(
     }
 
     const db = getDb();
-    const inv = db
+    const inv = await db
       .prepare(
         "SELECT * FROM workspace_invitations WHERE id = ? AND workspace_id = ?"
       )
-      .get(paramStr(req.params.invitationId), ctx.workspace.id) as
-      | WorkspaceInvitationRow
-      | undefined;
+      .get<WorkspaceInvitationRow>(
+        paramStr(req.params.invitationId),
+        ctx.workspace.id
+      );
 
     if (!inv) {
       res.status(404).json({ error: "Invitation not found." });
@@ -1447,15 +1451,16 @@ workspacesRouter.post(
     // Overwrite token_hash as well as status='revoked' so the original token can never match
     const invalidatedHash = `revoked_${crypto.randomBytes(16).toString("hex")}`;
 
-    db.exec("BEGIN");
-    try {
-      db.prepare(
-        `UPDATE workspace_invitations
-         SET status = 'revoked', token_hash = ?, revoked_at = ?, revoked_by = ?, updated_at = ?
-         WHERE id = ?`
-      ).run(invalidatedHash, now, req.user!.id, now, inv.id);
+    await withTransaction(async (tx) => {
+      await tx
+        .prepare(
+          `UPDATE workspace_invitations
+           SET status = 'revoked', token_hash = ?, revoked_at = ?, revoked_by = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(invalidatedHash, now, req.user!.id, now, inv.id);
 
-      recordWorkspaceActivity({
+      await recordWorkspaceActivity({
         workspaceId: ctx.workspace.id,
         actorId: req.user!.id,
         actorName: req.user!.displayName,
@@ -1464,18 +1469,13 @@ workspacesRouter.post(
         targetEmail: inv.email,
         metadata: { invitation_id: inv.id },
       });
-
-      db.exec("COMMIT");
-    } catch (err) {
-      db.exec("ROLLBACK");
-      throw err;
-    }
+    });
 
     await syncWorkspaceToCloud(ctx.workspace.id).catch(() => undefined);
 
-    const updated = db
+    const updated = (await db
       .prepare("SELECT * FROM workspace_invitations WHERE id = ?")
-      .get(inv.id) as unknown as WorkspaceInvitationRow;
+      .get(inv.id)) as unknown as WorkspaceInvitationRow;
     res.json({ invitation: sanitizeInvitation(updated) });
   }
 );

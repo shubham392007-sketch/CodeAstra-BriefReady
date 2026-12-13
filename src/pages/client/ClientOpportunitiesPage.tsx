@@ -194,10 +194,12 @@ export const ClientOpportunitiesPage: React.FC = () => {
         <div className="rounded-xl border-2 border-dashed border-ink/45 bg-cream-2 p-10 text-center">
           <BriefcaseBusiness size={32} className="mx-auto text-ink/55" />
           <h2 className="mt-3 font-display text-2xl uppercase">
-            No matching opportunities
+            {tab === "draft" ? "No saved drafts yet." : "No matching opportunities"}
           </h2>
           <p className="mx-auto mt-1 max-w-md font-ui text-xs text-ink/70">
-            Create an opportunity to publish your project brief and invite qualified freelancers.
+            {tab === "draft"
+              ? "Start an opportunity and save it as a draft anytime to continue editing later."
+              : "Create an opportunity to publish your project brief and invite qualified freelancers."}
           </p>
           <Link
             to="/client/opportunities/new"
@@ -225,7 +227,7 @@ export const ClientOpportunitiesPage: React.FC = () => {
                   to={`/client/opportunities/${opp.id}`}
                   className="mt-3 font-display text-2xl uppercase leading-tight text-ink hover:underline"
                 >
-                  {opp.title}
+                  {opp.title || "Untitled draft"}
                 </Link>
                 <p className="mt-2 line-clamp-3 font-ui text-xs leading-relaxed text-ink/75">
                   {opp.summary || "Draft opportunity — complete summary before publishing."}

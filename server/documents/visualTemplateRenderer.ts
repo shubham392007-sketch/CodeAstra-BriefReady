@@ -1534,7 +1534,7 @@ export async function renderProjectVisualDesignPreviewPdf(
   const design = getVisualDesignById(designId);
   if (!design) return { status: "not_found" };
 
-  const data = ProjectDocumentDataService.getProjectDocumentData(projectId, ownerId);
+  const data = await ProjectDocumentDataService.getProjectDocumentData(projectId, ownerId);
   if (!data) return { status: "not_found" };
   if (data === "forbidden") return { status: "forbidden" };
 
@@ -1657,16 +1657,16 @@ export interface VisualDesignPresetDto {
   updatedAt: string;
 }
 
-export function listVisualDesignPresets(ownerId: string): VisualDesignPresetDto[] {
+export async function listVisualDesignPresets(ownerId: string): Promise<VisualDesignPresetDto[]> {
   const db = getDb();
-  const rows = db
+  const rows = (await db
     .prepare(
       `SELECT id, design_id, name, customization_json, created_at, updated_at
        FROM visual_design_presets
        WHERE owner_id = ?
        ORDER BY updated_at DESC`
     )
-    .all(ownerId) as Array<{
+    .all(ownerId)) as Array<{
     id: string;
     design_id: string;
     name: string;
@@ -1685,12 +1685,12 @@ export function listVisualDesignPresets(ownerId: string): VisualDesignPresetDto[
   }));
 }
 
-export function saveVisualDesignPreset(input: {
+export async function saveVisualDesignPreset(input: {
   ownerId: string;
   designId: string;
   name: string;
   customization: Partial<DesignCustomizationValues>;
-}): VisualDesignPresetDto {
+}): Promise<VisualDesignPresetDto> {
   const design = getVisualDesignById(input.designId);
   if (!design) throw new Error("Visual design template not found.");
 
@@ -1698,7 +1698,7 @@ export function saveVisualDesignPreset(input: {
   const id = `vpreset_${crypto.randomUUID().slice(0, 12)}`;
   const now = new Date().toISOString();
   const db = getDb();
-  db.prepare(
+  await db.prepare(
     `INSERT INTO visual_design_presets (id, owner_id, design_id, name, customization_json, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)`
   ).run(
@@ -1721,9 +1721,9 @@ export function saveVisualDesignPreset(input: {
   };
 }
 
-export function deleteVisualDesignPreset(presetId: string, ownerId: string): boolean {
+export async function deleteVisualDesignPreset(presetId: string, ownerId: string): Promise<boolean> {
   const db = getDb();
-  const res = db
+  const res = await db
     .prepare("DELETE FROM visual_design_presets WHERE id = ? AND owner_id = ?")
     .run(presetId, ownerId);
   return res.changes > 0;

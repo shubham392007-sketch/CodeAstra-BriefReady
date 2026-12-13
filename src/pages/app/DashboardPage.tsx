@@ -13,7 +13,10 @@ import { AppShell } from "@/components/app/AppShell";
 import { CreateProjectModal } from "@/components/app/real/CreateProjectModal";
 import { WoodenPencil } from "@/components/brand/FreelancerObjects";
 import { Sticker } from "@/components/brand/Sticker";
+import { useAuth } from "@/context/AuthContext";
 import { listProjects } from "@/lib/api";
+import { perfMark, perfMeasure } from "@/lib/perfInstrumentation";
+import { fetchWithDedupe, getCachedValue, invalidateUserCache } from "@/lib/swrCache";
 import type { RealProject } from "@/data/appTypes";
 import { cn } from "@/lib/utils";
 
@@ -21,19 +24,34 @@ type ModeFilter = "all" | "online" | "offline";
 
 export const DashboardPage: React.FC = () => {
   const navigate = useNavigate();
-  const [projects, setProjects] = useState<RealProject[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { user } = useAuth();
+  const initialCached = getCachedValue<RealProject[]>(user?.id, "projects");
+  const [projects, setProjects] = useState<RealProject[]>(initialCached ?? []);
+  const [loading, setLoading] = useState(!initialCached);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [modeFilter, setModeFilter] = useState<ModeFilter>("all");
   const [createOpen, setCreateOpen] = useState(false);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (force = false) => {
+    if (!force) {
+      const cached = getCachedValue<RealProject[]>(user?.id, "projects");
+      if (cached) {
+        setProjects(cached);
+        setLoading(false);
+      } else {
+        setLoading(true);
+      }
+    } else {
+      invalidateUserCache(user?.id);
+      setLoading(true);
+    }
     setError(null);
     try {
-      const data = await listProjects();
+      const data = await fetchWithDedupe(user?.id, "projects", listProjects);
       setProjects(data);
+      perfMark("dashboard:api_done");
+      perfMeasure("dashboard_load", "auth:profile_ready", "dashboard:api_done");
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Failed to load projects."
@@ -41,10 +59,11 @@ export const DashboardPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [user?.id]);
 
   useEffect(() => {
-    load();
+    perfMark("workspace:mount");
+    void load();
   }, [load]);
 
   const filteredProjects = useMemo(() => {
@@ -113,7 +132,7 @@ export const DashboardPage: React.FC = () => {
               Projects
             </span>
             <p className="mt-2 font-display text-4xl text-ink">
-              {projects.length}
+              {loading && projects.length === 0 ? "—" : projects.length}
             </p>
             <span className="mt-1 font-ui text-[11px] font-semibold text-ink/70">
               Owned by you
@@ -125,7 +144,7 @@ export const DashboardPage: React.FC = () => {
               Stored Sources
             </span>
             <p className="mt-2 font-display text-4xl text-ink">
-              {totalSources}
+              {loading && projects.length === 0 ? "—" : totalSources}
             </p>
             <span className="mt-1 font-ui text-[11px] font-semibold text-ink/70">
               Messages &amp; files
@@ -137,7 +156,7 @@ export const DashboardPage: React.FC = () => {
               Online Mode
             </span>
             <p className="mt-2 font-display text-4xl text-ink">
-              {onlineCount}
+              {loading && projects.length === 0 ? "—" : onlineCount}
             </p>
             <span className="mt-1 font-ui text-[11px] font-semibold text-ink/80">
               Sarvam AI
@@ -149,7 +168,7 @@ export const DashboardPage: React.FC = () => {
               Offline Mode
             </span>
             <p className="mt-2 font-display text-4xl text-ink">
-              {offlineCount}
+              {loading && projects.length === 0 ? "—" : offlineCount}
             </p>
             <span className="mt-1 font-ui text-[11px] font-semibold text-ink/80">
               Local Ollama

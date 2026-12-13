@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   ArrowLeft,
   Bookmark,
@@ -20,6 +20,7 @@ import {
   inviteFreelancerToOpportunity,
   listClientOpportunities,
   removeShortlistedFreelancerApi,
+  resolveConversationApi,
   shortlistFreelancerApi,
   type ClientOpportunity,
   type MarketplaceProfile,
@@ -37,6 +38,7 @@ function isSafeHttpUrl(raw: string): boolean {
 
 export const ClientFreelancerProfilePage: React.FC = () => {
   const { id = "" } = useParams();
+  const navigate = useNavigate();
   const [profile, setProfile] = useState<MarketplaceProfile | null>(null);
   const [isShortlisted, setIsShortlisted] = useState(false);
   const [existingApplications, setExistingApplications] = useState<
@@ -390,9 +392,34 @@ export const ClientFreelancerProfilePage: React.FC = () => {
                   ))}
                 </div>
               ) : (
-                <p className="mt-2 font-ui text-xs leading-relaxed text-ink/75">
-                  Private chat unlocks automatically when a freelancer applies to one of your opportunities. Invite them to an open opportunity below.
-                </p>
+                <div className="mt-2 space-y-2.5">
+                  <p className="font-ui text-xs leading-relaxed text-ink/75">
+                    Start a direct inquiry with {profile.displayName} or invite them to an open opportunity below.
+                  </p>
+                  {profile.allowClientViewProfile && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          const res = await resolveConversationApi({
+                            contextType: "direct_inquiry",
+                            freelancerId: profile.userId,
+                          });
+                          navigate(`/client/conversations/${encodeURIComponent(res.conversationId)}`);
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : "Could not start conversation.");
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      className="br-btn br-btn-haldi w-full justify-center px-4 py-2 text-xs"
+                    >
+                      <MessageCircle size={14} /> Send Direct Inquiry
+                    </button>
+                  )}
+                </div>
               )}
 
               {profile.allowClientViewProfile && (

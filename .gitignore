@@ -31,3 +31,4 @@ template-sources/*.fig
 
 # Supabase CLI local state
 supabase/.temp/
+.vercel

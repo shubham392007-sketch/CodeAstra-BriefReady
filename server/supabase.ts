@@ -18,6 +18,7 @@ const SUPABASE_SECRET_KEY = (
 export const BUCKET_ORIGINALS = "briefready-originals";
 export const BUCKET_GENERATED = "briefready-generated";
 export const BUCKET_CATALOG = "briefready-catalog";
+export const BUCKET_CHAT = "briefready-chat";
 
 export const BUCKET_LIMITS: Record<
   string,
@@ -46,6 +47,24 @@ export const BUCKET_LIMITS: Record<
       "image/jpeg",
       "image/webp",
       "image/svg+xml",
+    ]),
+  },
+  [BUCKET_CHAT]: {
+    maxBytes: 25 * 1024 * 1024,
+    allowedMimeTypes: new Set([
+      "application/pdf",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "text/plain",
+      "image/png",
+      "image/jpeg",
+      "image/webp",
+      "application/zip",
+      "application/x-zip-compressed",
+      "audio/webm",
+      "audio/ogg",
+      "audio/mp4",
+      "audio/mpeg",
+      "audio/wav",
     ]),
   },
 };
@@ -212,18 +231,23 @@ export function clearVerifiedTokenCacheForUser(userId: string): void {
   }
 }
 
-function getJwtExpMs(token: string): number {
+function getJwtSubAndExpMs(token: string): { sub: string | null; expMs: number } {
   try {
     const payload = JSON.parse(
       Buffer.from(token.split(".")[1] || "", "base64url").toString("utf8")
-    ) as { exp?: number };
-    if (typeof payload.exp === "number" && Number.isFinite(payload.exp)) {
-      return payload.exp * 1000;
-    }
+    ) as { sub?: unknown; exp?: unknown };
+    const sub =
+      typeof payload.sub === "string" && payload.sub.trim()
+        ? payload.sub.trim()
+        : null;
+    const expMs =
+      typeof payload.exp === "number" && Number.isFinite(payload.exp)
+        ? payload.exp * 1000
+        : 0;
+    return { sub, expMs };
   } catch {
-    // ignore malformed payload
+    return { sub: null, expMs: 0 };
   }
-  return 0;
 }
 
 let testTokenVerifierOverride:
@@ -244,7 +268,7 @@ export async function verifySupabaseAccessToken(
   }
   if (!isSupabaseConfigured() || !token) return null;
 
-  const expMs = getJwtExpMs(token);
+  const { sub: speculativeSub, expMs } = getJwtSubAndExpMs(token);
   if (expMs <= Date.now()) {
     return null;
   }
@@ -264,7 +288,23 @@ export async function verifySupabaseAccessToken(
     verifiedTokenCache.delete(cacheKey);
   }
   const client = createSupabaseUserClient(token);
-  const { data, error } = await client.auth.getUser(token);
+  const profileCols =
+    "id, email, full_name, avatar_url, role, auth_provider, onboarding_completed, account_status";
+
+  // Run JWT verification and RLS-scoped profile fetch in parallel when sub is present;
+  // never trust speculativeSub unless getUser() confirms authUser.id === speculativeSub.
+  const [userRes, speculativeProfileRes] = await Promise.all([
+    client.auth.getUser(token),
+    speculativeSub
+      ? client
+          .from("profiles")
+          .select(profileCols)
+          .eq("id", speculativeSub)
+          .maybeSingle()
+      : Promise.resolve(null),
+  ]);
+
+  const { data, error } = userRes;
   if (error || !data.user) return null;
 
   const authUser = data.user;
@@ -278,14 +318,16 @@ export async function verifySupabaseAccessToken(
   let onboardingCompleted = false;
   let accountStatus: "active" | "suspended" | "deleted" = "active";
 
-  // Hydrate canonical freelancer profile via user-scoped RLS client
-  const { data: profile, error: profileErr } = await client
-    .from("profiles")
-    .select(
-      "id, email, full_name, avatar_url, role, auth_provider, onboarding_completed, account_status"
-    )
-    .eq("id", authUser.id)
-    .maybeSingle();
+  const profileQueryRes =
+    speculativeProfileRes && speculativeSub === authUser.id
+      ? speculativeProfileRes
+      : await client
+          .from("profiles")
+          .select(profileCols)
+          .eq("id", authUser.id)
+          .maybeSingle();
+
+  const { data: profile, error: profileErr } = profileQueryRes;
 
   if (profileErr || !profile) {
     return null;
@@ -413,6 +455,22 @@ export function buildGeneratedObjectPath(
   return assertSafeStoragePath(
     `${safeUser}/${safeProj}/${safeDoc}/${sanitizeStorageFilename(
       versionOrFilename
+    )}`
+  );
+}
+
+export function buildChatObjectPath(
+  conversationId: string,
+  messageId: string,
+  attachmentId: string,
+  filename: string
+): string {
+  return assertSafeStoragePath(
+    `${assertSafePathSegment(conversationId, "conversationId")}/${assertSafePathSegment(
+      messageId,
+      "messageId"
+    )}/${assertSafePathSegment(attachmentId, "attachmentId")}/${sanitizeStorageFilename(
+      filename
     )}`
   );
 }

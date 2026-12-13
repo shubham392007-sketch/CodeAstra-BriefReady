@@ -208,30 +208,30 @@ function rowToTemplate(row: CustomTemplateRow): CustomVisualTemplate {
   return JSON.parse(row.template_json) as CustomVisualTemplate;
 }
 
-export function listCustomTemplates(ownerId: string): CustomVisualTemplate[] {
+export async function listCustomTemplates(ownerId: string): Promise<CustomVisualTemplate[]> {
   const db = getDb();
-  const rows = db
+  const rows = (await db
     .prepare(
       `SELECT * FROM custom_visual_templates WHERE owner_id = ? ORDER BY updated_at DESC`
     )
-    .all(ownerId) as unknown as CustomTemplateRow[];
+    .all(ownerId)) as unknown as CustomTemplateRow[];
   return rows.map(rowToTemplate);
 }
 
-export function getAuthorizedCustomTemplate(
+export async function getAuthorizedCustomTemplate(
   templateId: string,
   ownerId: string
-): CustomVisualTemplate | "forbidden" | null {
+): Promise<CustomVisualTemplate | "forbidden" | null> {
   const db = getDb();
-  const row = db
+  const row = (await db
     .prepare(`SELECT * FROM custom_visual_templates WHERE id = ? LIMIT 1`)
-    .get(templateId) as CustomTemplateRow | undefined;
+    .get(templateId)) as CustomTemplateRow | undefined;
   if (!row) return null;
   if (row.owner_id !== ownerId) return "forbidden";
   return rowToTemplate(row);
 }
 
-export function createCustomTemplate(
+export async function createCustomTemplate(
   ownerId: string,
   input: {
     name: string;
@@ -243,7 +243,7 @@ export function createCustomTemplate(
     layoutConfiguration?: Partial<TemplateLayoutConfiguration>;
     reusableAssetRefs?: string[];
   }
-): { status: "ok"; template: CustomVisualTemplate } | { status: "invalid_design"; error: string } {
+): Promise<{ status: "ok"; template: CustomVisualTemplate } | { status: "invalid_design"; error: string }> {
   const design = getVisualDesignById(input.baseDesignId);
   if (!design || !isVisualDesignCreationSupported(design.id)) {
     return {
@@ -324,7 +324,7 @@ export function createCustomTemplate(
   };
 
   const db = getDb();
-  db.prepare(
+  await db.prepare(
     `INSERT INTO custom_visual_templates
      (id, owner_id, name, description, schema_version, base_design_id, base_design_version, template_json, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -344,7 +344,7 @@ export function createCustomTemplate(
   return { status: "ok", template };
 }
 
-export function updateCustomTemplate(
+export async function updateCustomTemplate(
   templateId: string,
   ownerId: string,
   patch: {
@@ -355,8 +355,8 @@ export function updateCustomTemplate(
     appearance?: Partial<DesignCustomizationValues>;
     layoutConfiguration?: Partial<TemplateLayoutConfiguration>;
   }
-): CustomVisualTemplate | "forbidden" | null {
-  const existing = getAuthorizedCustomTemplate(templateId, ownerId);
+): Promise<CustomVisualTemplate | "forbidden" | null> {
+  const existing = await getAuthorizedCustomTemplate(templateId, ownerId);
   if (!existing || existing === "forbidden") return existing;
 
   const design = getVisualDesignById(existing.baseDesign.id);
@@ -392,7 +392,7 @@ export function updateCustomTemplate(
   };
 
   const db = getDb();
-  db.prepare(
+  await db.prepare(
     `UPDATE custom_visual_templates
      SET name = ?, description = ?, template_json = ?, updated_at = ?
      WHERE id = ? AND owner_id = ?`
@@ -408,11 +408,11 @@ export function updateCustomTemplate(
   return updated;
 }
 
-export function duplicateCustomTemplate(
+export async function duplicateCustomTemplate(
   templateId: string,
   ownerId: string
-): CustomVisualTemplate | "forbidden" | null {
-  const existing = getAuthorizedCustomTemplate(templateId, ownerId);
+): Promise<CustomVisualTemplate | "forbidden" | null> {
+  const existing = await getAuthorizedCustomTemplate(templateId, ownerId);
   if (!existing || existing === "forbidden") return existing;
 
   const now = new Date().toISOString();
@@ -426,7 +426,7 @@ export function duplicateCustomTemplate(
   };
 
   const db = getDb();
-  db.prepare(
+  await db.prepare(
     `INSERT INTO custom_visual_templates
      (id, owner_id, name, description, schema_version, base_design_id, base_design_version, template_json, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -446,15 +446,15 @@ export function duplicateCustomTemplate(
   return cloned;
 }
 
-export function deleteCustomTemplate(
+export async function deleteCustomTemplate(
   templateId: string,
   ownerId: string
-): "deleted" | "forbidden" | "not_found" {
-  const existing = getAuthorizedCustomTemplate(templateId, ownerId);
+): Promise<"deleted" | "forbidden" | "not_found"> {
+  const existing = await getAuthorizedCustomTemplate(templateId, ownerId);
   if (!existing) return "not_found";
   if (existing === "forbidden") return "forbidden";
   const db = getDb();
-  db.prepare(
+  await db.prepare(
     `DELETE FROM custom_visual_templates WHERE id = ? AND owner_id = ?`
   ).run(templateId, ownerId);
   return "deleted";

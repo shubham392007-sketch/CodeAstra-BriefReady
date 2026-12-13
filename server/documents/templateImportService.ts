@@ -228,7 +228,7 @@ export async function importDocxTemplate(input: {
     }
   }
 
-  const asset = saveFileAsset({
+  const asset = await saveFileAsset({
     ownerId: input.ownerId,
     projectId: null,
     buffer: input.buffer,
@@ -258,7 +258,7 @@ export async function importDocxTemplate(input: {
 
   const { tiptapJson, sections } = sanitizedHtmlToTiptap(clean);
 
-  const template = createCustomTemplate({
+  const template = await createCustomTemplate({
     ownerId: input.ownerId,
     createdBy: input.createdBy,
     name:
@@ -288,7 +288,7 @@ export async function importPdfTemplate(input: {
 }) {
   validatePdfBuffer(input.buffer);
 
-  const asset = saveFileAsset({
+  const asset = await saveFileAsset({
     ownerId: input.ownerId,
     projectId: null,
     buffer: input.buffer,
@@ -329,7 +329,7 @@ export async function importPdfTemplate(input: {
       `Fixed-layout PDF preserved (${pages.length} page(s)). ${mappings.length} existing AcroForm field(s) detected. Add or map regions in PDF coordinates.`,
     ];
 
-    const template = createCustomTemplate({
+    const template = await createCustomTemplate({
       ownerId: input.ownerId,
       createdBy: input.createdBy,
       name:
@@ -385,7 +385,7 @@ export async function importPdfTemplate(input: {
     ...extracted.warnings,
   ];
 
-  const template = createCustomTemplate({
+  const template = await createCustomTemplate({
     ownerId: input.ownerId,
     createdBy: input.createdBy,
     name:

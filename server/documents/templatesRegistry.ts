@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { getDb } from "../db.js";
+import { withTransaction } from "../db.js";
 import { DEFAULT_PAGE_CONFIG, getThemeConfig } from "./themes.js";
 import type {
   SemanticSectionDefinition,
@@ -725,37 +725,35 @@ export function buildStarterTiptapDoc(seed: StandardTemplateSeed): Record<string
 
 let seeded = false;
 
-export function ensureStandardTemplatesSeeded(): void {
+export async function ensureStandardTemplatesSeeded(): Promise<void> {
   if (seeded) return;
-  const db = getDb();
   const now = new Date().toISOString();
 
-  const existingStmt = db.prepare("SELECT id FROM templates WHERE id = ?");
-  const insertTplStmt = db.prepare(
-    `INSERT INTO templates (
-      id, owner_id, name, description, category, kind, representation,
-      current_version_id, archived, import_warnings_json, created_at, updated_at
-    ) VALUES (?, NULL, ?, ?, ?, 'standard', 'native', ?, 0, '[]', ?, ?)`
-  );
-  const insertVerStmt = db.prepare(
-    `INSERT INTO template_versions (
-      id, template_id, version_number, semantic_sections_json,
-      native_template_json, field_definitions_json, theme_configuration_json,
-      page_configuration_json, original_file_asset_id, fixed_pdf_field_mappings_json,
-      schema_version, created_by, created_at
-    ) VALUES (?, ?, 1, ?, ?, ?, ?, ?, NULL, '[]', ?, 'BriefReady System', ?)`
-  );
+  await withTransaction(async (tx) => {
+    const existingStmt = tx.prepare("SELECT id FROM templates WHERE id = ?");
+    const insertTplStmt = tx.prepare(
+      `INSERT INTO templates (
+        id, owner_id, name, description, category, kind, representation,
+        current_version_id, archived, import_warnings_json, created_at, updated_at
+      ) VALUES (?, NULL, ?, ?, ?, 'standard', 'native', ?, 0, '[]', ?, ?)`
+    );
+    const insertVerStmt = tx.prepare(
+      `INSERT INTO template_versions (
+        id, template_id, version_number, semantic_sections_json,
+        native_template_json, field_definitions_json, theme_configuration_json,
+        page_configuration_json, original_file_asset_id, fixed_pdf_field_mappings_json,
+        schema_version, created_by, created_at
+      ) VALUES (?, ?, 1, ?, ?, ?, ?, ?, NULL, '[]', ?, 'BriefReady System', ?)`
+    );
 
-  db.exec("BEGIN;");
-  try {
     for (const seed of STANDARD_TEMPLATES) {
-      const exists = existingStmt.get(seed.id) as { id: string } | undefined;
+      const exists = (await existingStmt.get(seed.id)) as { id: string } | undefined;
       if (exists) continue;
       const versionId = `tplv_${crypto.createHash("sha1").update(seed.id).digest("hex").slice(0, 12)}`;
       const themeCfg = getThemeConfig(seed.defaultTheme);
       const tiptapJson = buildStarterTiptapDoc(seed);
 
-      insertTplStmt.run(
+      await insertTplStmt.run(
         seed.id,
         seed.name,
         seed.description,
@@ -764,7 +762,7 @@ export function ensureStandardTemplatesSeeded(): void {
         now,
         now
       );
-      insertVerStmt.run(
+      await insertVerStmt.run(
         versionId,
         seed.id,
         JSON.stringify(seed.sections),
@@ -776,12 +774,8 @@ export function ensureStandardTemplatesSeeded(): void {
         now
       );
     }
-    db.exec("COMMIT;");
     seeded = true;
-  } catch (err) {
-    db.exec("ROLLBACK;");
-    throw err;
-  }
+  });
 }
 
 export function resetTemplateSeedFlagForTest(): void {

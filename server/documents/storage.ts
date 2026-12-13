@@ -100,13 +100,13 @@ function resolveAssetPath(storageKey: string): string {
   return resolved;
 }
 
-export function saveFileAsset(input: {
+export async function saveFileAsset(input: {
   ownerId: string;
   projectId?: string | null;
   buffer: Buffer;
   contentType: string;
   originalFilename: string;
-}): StoredFileAsset {
+}): Promise<StoredFileAsset> {
   const db = getDb();
   fs.mkdirSync(ASSETS_ROOT, { recursive: true });
 
@@ -123,7 +123,7 @@ export function saveFileAsset(input: {
   const sha256 = crypto.createHash("sha256").update(input.buffer).digest("hex");
   const now = new Date().toISOString();
 
-  db.prepare(
+  await db.prepare(
     `INSERT INTO file_assets (
       id, owner_id, project_id, storage_key, content_type,
       original_filename, byte_size, sha256, created_at
@@ -165,19 +165,19 @@ export function saveFileAsset(input: {
   };
 }
 
-export function getFileAssetMeta(assetId: string): StoredFileAsset | null {
+export async function getFileAssetMeta(assetId: string): Promise<StoredFileAsset | null> {
   const db = getDb();
-  const row = db
+  const row = (await db
     .prepare("SELECT * FROM file_assets WHERE id = ?")
-    .get(assetId) as StoredFileAsset | undefined;
+    .get(assetId)) as StoredFileAsset | undefined;
   return row ?? null;
 }
 
-export function readFileAssetBuffer(assetId: string): {
+export async function readFileAssetBuffer(assetId: string): Promise<{
   meta: StoredFileAsset;
   buffer: Buffer;
-} {
-  const meta = getFileAssetMeta(assetId);
+}> {
+  const meta = await getFileAssetMeta(assetId);
   if (!meta) {
     throw new Error("File asset not found.");
   }
@@ -195,7 +195,7 @@ export async function readFileAssetBufferAsync(assetId: string): Promise<{
   meta: StoredFileAsset;
   buffer: Buffer;
 }> {
-  const meta = getFileAssetMeta(assetId);
+  const meta = await getFileAssetMeta(assetId);
   if (!meta) {
     throw new Error("File asset not found.");
   }
@@ -234,11 +234,11 @@ export async function deleteUnreferencedFileAssets(assetIds: string[]): Promise<
   const remoteKeysToRemove: string[] = [];
 
   for (const id of uniqueIds) {
-    const row = db.prepare("SELECT * FROM file_assets WHERE id = ?").get(id) as StoredFileAsset | undefined;
+    const row = (await db.prepare("SELECT * FROM file_assets WHERE id = ?").get(id)) as StoredFileAsset | undefined;
     if (!row) continue;
 
     // Check if any document, draft, version, export, or template version still references this asset
-    const stillUsed = db.prepare(`
+    const stillUsed = await db.prepare(`
       SELECT 1 FROM documents WHERE original_file_asset_id = ?
       UNION ALL SELECT 1 FROM document_drafts WHERE draft_pdf_asset_id = ?
       UNION ALL SELECT 1 FROM document_versions WHERE pdf_asset_id = ?
@@ -248,7 +248,7 @@ export async function deleteUnreferencedFileAssets(assetIds: string[]): Promise<
     `).get(id, id, id, id, id);
     if (stillUsed) continue;
 
-    db.prepare("DELETE FROM file_assets WHERE id = ?").run(id);
+    await db.prepare("DELETE FROM file_assets WHERE id = ?").run(id);
     deletedCount++;
 
     const localPath = resolveAssetPath(row.storage_key);
@@ -256,7 +256,7 @@ export async function deleteUnreferencedFileAssets(assetIds: string[]): Promise<
       try { fs.unlinkSync(localPath); } catch { /* ignore */ }
     }
 
-    const otherSameSha = db.prepare("SELECT 1 FROM file_assets WHERE sha256 = ? LIMIT 1").get(row.sha256);
+    const otherSameSha = await db.prepare("SELECT 1 FROM file_assets WHERE sha256 = ? LIMIT 1").get(row.sha256);
     if (!otherSameSha) {
       const ext = path.extname(row.original_filename || row.storage_key) || "";
       remoteKeysToRemove.push(`assets/sha256/${row.sha256}${ext}`, `assets/${row.storage_key}`);

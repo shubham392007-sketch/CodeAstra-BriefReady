@@ -72,7 +72,7 @@ test(
     // Simulate an orphaned/stuck job left in 'analyzing' from an interrupted process
     const db = getDb();
     const now = new Date().toISOString();
-    db.prepare(
+    await db.prepare(
       `INSERT INTO analysis_jobs (
         id, project_id, analysis_id, provider, model_identifier, status,
         confirm_replace_approved, error_message, diagnostics_json,

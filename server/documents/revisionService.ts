@@ -66,7 +66,7 @@ export async function reviseNativeDocument(input: {
   selectedText?: string;
   aiCaller?: StructuredAiCaller;
 }) {
-  const found = getAuthorizedDocument(input.documentId, input.ownerId);
+  const found = await getAuthorizedDocument(input.documentId, input.ownerId);
   if (!found || found === "forbidden") return found;
   if (found.row.editor_type !== "native" || !found.draftRow?.native_json) {
     throw new Error("AI revision is only supported on native documents.");
@@ -77,12 +77,12 @@ export async function reviseNativeDocument(input: {
   const currentTiptap = JSON.parse(currentDraft.native_json!) as Record<string, unknown>;
   const currentPlain = tiptapJsonToPlainText(currentTiptap);
 
-  const resolved = resolveProjectProvider(found.row.project_id);
-  const ctx = buildAuthorizedProjectContext(found.row.project_id);
+  const resolved = await resolveProjectProvider(found.row.project_id);
+  const ctx = await buildAuthorizedProjectContext(found.row.project_id);
   const jobId = `djob_${crypto.randomUUID().slice(0, 12)}`;
   const now = new Date().toISOString();
 
-  db.prepare(
+  await db.prepare(
     `INSERT INTO document_generation_jobs (
       id, idempotency_key, project_id, owner_id, document_id, operation,
       selected_template_version_id, base_version_id, base_draft_revision,
@@ -107,9 +107,9 @@ export async function reviseNativeDocument(input: {
 
     const sectionDefs: SemanticSectionDefinition[] = [];
     if (found.row.template_version_id) {
-      const tv = db
+      const tv = (await db
         .prepare("SELECT semantic_sections_json FROM template_versions WHERE id = ?")
-        .get(found.row.template_version_id) as { semantic_sections_json: string } | undefined;
+        .get(found.row.template_version_id)) as { semantic_sections_json: string } | undefined;
       if (tv) {
         sectionDefs.push(
           ...(JSON.parse(tv.semantic_sections_json) as SemanticSectionDefinition[])
@@ -232,7 +232,7 @@ export async function reviseNativeDocument(input: {
       baseDraftRevision: currentDraft.revision_counter,
     };
 
-    db.prepare(
+    await db.prepare(
       `UPDATE document_generation_jobs SET
         status = 'completed',
         current_stage = 'awaiting_review',
@@ -256,22 +256,22 @@ export async function reviseNativeDocument(input: {
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : "AI revision failed.";
-    db.prepare(
+    await db.prepare(
       "UPDATE document_generation_jobs SET status = 'failed', current_stage = 'failed', sanitized_error = ?, completed_at = ? WHERE id = ?"
     ).run(msg.slice(0, 500), new Date().toISOString(), jobId);
     throw err;
   }
 }
 
-export function acceptRevisionJob(input: {
+export async function acceptRevisionJob(input: {
   jobId: string;
   ownerId: string;
   acceptedBy: string;
 }) {
   const db = getDb();
-  const job = db
+  const job = (await db
     .prepare("SELECT * FROM document_generation_jobs WHERE id = ? AND owner_id = ?")
-    .get(input.jobId, input.ownerId) as
+    .get(input.jobId, input.ownerId)) as
     | {
         id: string;
         document_id: string | null;
@@ -288,7 +288,7 @@ export function acceptRevisionJob(input: {
     throw new Error(`Job is in state '${job.status}' and cannot be accepted.`);
   }
 
-  const found = getAuthorizedDocument(job.document_id, input.ownerId);
+  const found = await getAuthorizedDocument(job.document_id, input.ownerId);
   if (!found || found === "forbidden" || !found.draftRow) {
     throw new Error("Target document not found.");
   }
@@ -311,7 +311,7 @@ export function acceptRevisionJob(input: {
   };
 
   const now = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     `UPDATE document_drafts SET
       native_json = ?,
       evidence_mappings_json = ?,
@@ -326,7 +326,7 @@ export function acceptRevisionJob(input: {
     found.row.id
   );
 
-  const doc = createDocumentVersionFromDraft({
+  const doc = await createDocumentVersionFromDraft({
     documentId: found.row.id,
     ownerId: input.ownerId,
     createdBy: input.acceptedBy,
@@ -335,16 +335,16 @@ export function acceptRevisionJob(input: {
     revisionInstruction: candidate.instruction,
   });
 
-  db.prepare(
+  await db.prepare(
     "UPDATE document_generation_jobs SET status = 'accepted', current_stage = 'accepted' WHERE id = ?"
   ).run(job.id);
 
   return { conflict: false as const, document: doc };
 }
 
-export function rejectRevisionJob(jobId: string, ownerId: string): boolean {
+export async function rejectRevisionJob(jobId: string, ownerId: string): Promise<boolean> {
   const db = getDb();
-  const res = db
+  const res = await db
     .prepare(
       "UPDATE document_generation_jobs SET status = 'rejected', current_stage = 'rejected' WHERE id = ? AND owner_id = ? AND status = 'completed'"
     )
@@ -359,7 +359,7 @@ export async function reconstructPdfAsNativeDocument(input: {
   instruction?: string;
   aiCaller?: StructuredAiCaller;
 }) {
-  const found = getAuthorizedDocument(input.documentId, input.ownerId);
+  const found = await getAuthorizedDocument(input.documentId, input.ownerId);
   if (!found || found === "forbidden") return found;
   if (found.row.editor_type !== "pdf") {
     throw new Error("Reconstruct is only applicable to PDF documents.");
@@ -371,7 +371,7 @@ export async function reconstructPdfAsNativeDocument(input: {
     throw new Error("No PDF file bytes found for this document.");
   }
 
-  const { buffer } = readFileAssetBuffer(assetId);
+  const { buffer } = await readFileAssetBuffer(assetId);
   const extracted = await extractPdfTextFromBuffer(buffer);
 
   const lines = (extracted.text || "")
@@ -409,7 +409,7 @@ export async function reconstructPdfAsNativeDocument(input: {
     });
   }
 
-  const nativeDoc = createDocumentWithInitialVersion({
+  const nativeDoc = await createDocumentWithInitialVersion({
     projectId: found.row.project_id,
     ownerId: input.ownerId,
     title: `${found.row.title} (Editable Native)`,

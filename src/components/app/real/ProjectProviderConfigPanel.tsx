@@ -34,6 +34,10 @@ export const ProjectProviderConfigPanel: React.FC<
   const [mode, setMode] = useState<ProcessingMode>(
     config?.processing_mode ?? "online"
   );
+  const [ollamaBaseUrl, setOllamaBaseUrl] = useState<string>(
+    config?.ollama_base_url ?? ""
+  );
+  const [ollamaApiKey, setOllamaApiKey] = useState<string>("");
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -44,6 +48,7 @@ export const ProjectProviderConfigPanel: React.FC<
   useEffect(() => {
     if (config) {
       setMode(config.processing_mode);
+      setOllamaBaseUrl(config.ollama_base_url ?? "");
     }
   }, [config]);
 
@@ -67,22 +72,64 @@ export const ProjectProviderConfigPanel: React.FC<
 
   const handleSaveMode = async (nextMode: ProcessingMode) => {
     setMode(nextMode);
+    setError(null);
+    setFeedback(null);
+    if (
+      nextMode === "offline" &&
+      cloudOfflineUnavailable &&
+      !ollamaBaseUrl.trim()
+    ) {
+      setFeedback(
+        "Enter your external authenticated HTTPS Ollama endpoint below and save to enable Offline Mode."
+      );
+      return;
+    }
+    setSaving(true);
+    try {
+      const updated = await updateProjectConfig(projectId, {
+        processing_mode: nextMode,
+        ...(nextMode === "offline" && ollamaBaseUrl.trim()
+          ? { ollama_base_url: ollamaBaseUrl.trim() }
+          : {}),
+        ...(nextMode === "offline" && ollamaApiKey.trim()
+          ? { ollama_api_key: ollamaApiKey.trim() }
+          : {}),
+      });
+      onConfigUpdated(updated);
+      setOllamaApiKey("");
+      setFeedback(
+        nextMode === "online"
+          ? "Switched to Online Processing (Powered by Sarvam AI)."
+          : "Switched to Offline Processing (Powered by Ollama)."
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to update processing mode."
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveOfflineEndpoint = async (e: React.FormEvent) => {
+    e.preventDefault();
     setSaving(true);
     setError(null);
     setFeedback(null);
     try {
       const updated = await updateProjectConfig(projectId, {
-        processing_mode: nextMode,
+        processing_mode: "offline",
+        ollama_base_url: ollamaBaseUrl.trim() || undefined,
+        ollama_api_key: ollamaApiKey.trim() || undefined,
       });
       onConfigUpdated(updated);
+      setOllamaApiKey("");
       setFeedback(
-        nextMode === "online"
-          ? "Switched to Online Processing (Powered by Sarvam AI)."
-          : "Switched to Offline Processing (Powered by Local AI — Ollama)."
+        "Saved Offline Mode endpoint settings. Click Check Availability to verify connection."
       );
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Failed to update processing mode."
+        err instanceof Error ? err.message : "Failed to save Ollama endpoint."
       );
     } finally {
       setSaving(false);
@@ -190,7 +237,7 @@ export const ProjectProviderConfigPanel: React.FC<
                   : capabilities?.worker?.state === "offline"
                     ? "Offline (Queues)"
                     : cloudOfflineUnavailable
-                      ? "Central Server Unavailable"
+                      ? "External URL"
                       : "Local"}
             </span>
           </div>
@@ -199,8 +246,10 @@ export const ProjectProviderConfigPanel: React.FC<
           </p>
           <p className="mt-1 font-ui text-[11px] text-ink/80">
             {capabilities?.worker?.detail ||
-              capabilities?.offline.detail ||
-              "Runs on BriefReady's central local AI server (qwen3:8b, glm-ocr, nomic-embed-text), not on your own device."}
+              (cloudOfflineUnavailable
+                ? "Connect an external authenticated HTTPS Ollama instance (qwen3:8b, glm-ocr:latest, nomic-embed-text) with pgvector retrieval."
+                : capabilities?.offline.detail ||
+                  "Runs on BriefReady's central local AI server (qwen3:8b, glm-ocr, nomic-embed-text), not on your own device.")}
           </p>
           {capabilities?.worker && (capabilities.worker.queued_source_jobs + capabilities.worker.queued_analysis_jobs > 0) && (
             <p className="mt-1 font-mono text-[10px] text-ink/70">
@@ -210,6 +259,60 @@ export const ProjectProviderConfigPanel: React.FC<
           )}
         </button>
       </div>
+
+      {mode === "offline" && (
+        <form
+          onSubmit={handleSaveOfflineEndpoint}
+          className="mt-3 space-y-2.5 rounded-md border-[1.5px] border-ink bg-cream-2/70 p-3"
+        >
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <label className="block">
+              <span className="block font-mono text-[10px] font-bold uppercase text-ink/75">
+                Ollama Endpoint URL
+              </span>
+              <input
+                type="url"
+                value={ollamaBaseUrl}
+                onChange={(e) => setOllamaBaseUrl(e.target.value)}
+                placeholder={
+                  capabilities?.cloud_deployment
+                    ? "https://ollama.your-domain.example"
+                    : "http://127.0.0.1:11434"
+                }
+                className="mt-1 w-full rounded border-[1.5px] border-ink bg-white px-2.5 py-1.5 font-mono text-xs text-ink"
+              />
+            </label>
+            <label className="block">
+              <span className="block font-mono text-[10px] font-bold uppercase text-ink/75">
+                Bearer API Key {config?.has_api_key ? "(Saved)" : "(Optional)"}
+              </span>
+              <input
+                type="password"
+                value={ollamaApiKey}
+                onChange={(e) => setOllamaApiKey(e.target.value)}
+                placeholder={
+                  config?.has_api_key
+                    ? "Leave blank to keep existing key"
+                    : "Optional Ollama proxy Bearer token"
+                }
+                className="mt-1 w-full rounded border-[1.5px] border-ink bg-white px-2.5 py-1.5 font-mono text-xs text-ink"
+              />
+            </label>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-ui text-[11px] text-ink/70">
+              Cloud deployments block localhost/private IPs and require HTTPS.
+            </span>
+            <button
+              type="submit"
+              disabled={saving}
+              className="br-btn br-btn-haldi px-3 py-1.5 text-xs disabled:opacity-50"
+            >
+              {saving ? "Saving..." : "Save Endpoint"}
+            </button>
+          </div>
+        </form>
+      )}
 
       {mode === "online" && (
         <div
@@ -221,7 +324,7 @@ export const ProjectProviderConfigPanel: React.FC<
           </span>
           <p className="mt-0.5 text-[11px] text-ink/80">
             {capabilities?.online.rag_detail ||
-              "Online Mode uses Sarvam AI generation with keyword-only SQLite evidence matching; cloud vector embeddings are not configured."}
+              "Online Mode uses Sarvam AI generation with keyword-only PostgreSQL/SQLite evidence matching; cloud vector embeddings are not configured."}
           </p>
         </div>
       )}

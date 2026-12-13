@@ -11,7 +11,15 @@ import {
   isCloudSyncEnabled,
   syncMarketplaceToCloud,
 } from "../cloudSync.js";
-import { getDb } from "../db.js";
+import { getDb, isPostgresAuthoritative, withTransaction } from "../db.js";
+import {
+  getConversationMessages,
+  listConversations,
+  markRead,
+  postSystemEventMessage,
+  resolveConversation,
+  sendMessage,
+} from "../services/messagingService.js";
 import {
   BUCKET_ORIGINALS,
   buildOriginalObjectPath,
@@ -22,9 +30,9 @@ import {
 import {
   appendStatusHistory,
   createMarketplaceUpload,
+  getMarketplaceUploadDir,
   jsonArray,
   listingById,
-  MARKETPLACE_UPLOAD_DIR,
   parseJson,
   profileForClient,
   resolveLifecycleStatus,
@@ -54,14 +62,16 @@ const VALID_PROJECT_STATUSES = new Set([
   "cancelled",
 ]);
 
-function ensureClientProfileRow(userId: string, fullName: string): void {
+async function ensureClientProfileRow(userId: string, fullName: string): Promise<void> {
   const db = getDb();
   const now = new Date().toISOString();
-  db.prepare(
-    `INSERT INTO client_profiles (user_id, full_name, created_at, updated_at)
-     VALUES (?, ?, ?, ?)
-     ON CONFLICT(user_id) DO NOTHING`
-  ).run(userId, fullName.trim(), now, now);
+  await db
+    .prepare(
+      `INSERT INTO client_profiles (user_id, full_name, created_at, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(user_id) DO NOTHING`
+    )
+    .run(userId, (fullName || "").trim(), now, now);
 }
 
 function formatBudgetDisplay(params: {
@@ -115,23 +125,25 @@ interface ClientProjectRow {
   updated_at: string;
 }
 
-function serializeClientProject(row: ClientProjectRow) {
+async function serializeClientProject(row: ClientProjectRow) {
   const db = getDb();
-  const freelancer = row.freelancer_id
-    ? (db
-        .prepare("SELECT display_name FROM marketplace_profiles WHERE user_id = ?")
-        .get(row.freelancer_id) as { display_name: string } | undefined)
-    : undefined;
-  const listing = row.listing_id
-    ? (db
-        .prepare("SELECT title, project_type FROM marketplace_listings WHERE id = ?")
-        .get(row.listing_id) as { title: string; project_type: string } | undefined)
-    : undefined;
-  const latestActivity = db
-    .prepare(
-      "SELECT title, created_at FROM client_project_activity WHERE client_project_id = ? ORDER BY created_at DESC LIMIT 1"
-    )
-    .get(row.id) as { title: string; created_at: string } | undefined;
+  const [freelancer, listing, latestActivity] = await Promise.all([
+    row.freelancer_id
+      ? db
+          .prepare("SELECT display_name FROM marketplace_profiles WHERE user_id = ?")
+          .get<{ display_name: string }>(row.freelancer_id)
+      : Promise.resolve(undefined),
+    row.listing_id
+      ? db
+          .prepare("SELECT title, project_type FROM marketplace_listings WHERE id = ?")
+          .get<{ title: string; project_type: string }>(row.listing_id)
+      : Promise.resolve(undefined),
+    db
+      .prepare(
+        "SELECT title, created_at FROM client_project_activity WHERE client_project_id = ? ORDER BY created_at DESC LIMIT 1"
+      )
+      .get<{ title: string; created_at: string }>(row.id),
+  ]);
 
   return {
     id: row.id,
@@ -156,7 +168,7 @@ function serializeClientProject(row: ClientProjectRow) {
   };
 }
 
-function logProjectActivity(params: {
+async function logProjectActivity(params: {
   projectId: string;
   actorId: string;
   actorName: string;
@@ -165,54 +177,71 @@ function logProjectActivity(params: {
   title: string;
   body?: string;
   createdAt?: string;
-}) {
+}): Promise<string> {
   const db = getDb();
   const id = `cpa_${crypto.randomUUID()}`;
   const createdAt = params.createdAt ?? new Date().toISOString();
-  db.prepare(
-    `INSERT INTO client_project_activity (id, client_project_id, actor_id, actor_name, actor_role, event_type, title, body, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    id,
-    params.projectId,
-    params.actorId,
-    params.actorName,
-    params.actorRole ?? "client",
-    params.eventType,
-    params.title,
-    params.body ?? "",
-    createdAt
-  );
+  await db
+    .prepare(
+      `INSERT INTO client_project_activity (id, client_project_id, actor_id, actor_name, actor_role, event_type, title, body, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      id,
+      params.projectId,
+      params.actorId,
+      params.actorName,
+      params.actorRole ?? "client",
+      params.eventType,
+      params.title,
+      params.body ?? "",
+      createdAt
+    );
   return id;
 }
 
-function countUnreadForApplication(applicationId: string, applicantId: string, clientLastReadAt: string | null | undefined): number {
+async function countUnreadForApplication(
+  applicationId: string,
+  applicantId: string,
+  clientLastReadAt: string | null | undefined
+): Promise<number> {
   const db = getDb();
-  const row = db
+  if (clientLastReadAt) {
+    const row = (await db
+      .prepare(
+        `SELECT COUNT(*) AS total
+         FROM marketplace_messages
+         WHERE application_id = ?
+           AND sender_id = ?
+           AND created_at > ?`
+      )
+      .get<{ total: number }>(applicationId, applicantId, clientLastReadAt))!;
+    return Number(row.total);
+  }
+  const row = (await db
     .prepare(
       `SELECT COUNT(*) AS total
        FROM marketplace_messages
        WHERE application_id = ?
-         AND sender_id = ?
-         AND (? IS NULL OR created_at > ?)`
+         AND sender_id = ?`
     )
-    .get(applicationId, applicantId, clientLastReadAt ?? null, clientLastReadAt ?? null) as { total: number };
-  return row.total;
+    .get<{ total: number }>(applicationId, applicantId))!;
+  return Number(row.total);
 }
 
-function isDiscoverableFreelancer(userId: string): boolean {
-  const row = getDb()
+async function isDiscoverableFreelancer(userId: string): Promise<boolean> {
+  const row = await getDb()
     .prepare(
       "SELECT user_id, allow_client_view_profile, COALESCE(account_role, 'freelancer') AS account_role FROM marketplace_profiles WHERE user_id = ?"
     )
-    .get(userId) as
-    | { user_id: string; allow_client_view_profile: number; account_role: string }
-    | undefined;
+    .get<{ user_id: string; allow_client_view_profile: number; account_role: string }>(
+      userId
+    );
   return Boolean(row && row.account_role === "freelancer" && row.allow_client_view_profile === 1);
 }
 
-function hasAppliedToClient(freelancerId: string, clientId: string): boolean {
-  const row = getDb()
+async function hasAppliedToClient(freelancerId: string, clientId: string): Promise<boolean> {
+  const row = await getDb()
     .prepare(
       `SELECT a.id FROM marketplace_applications a
        JOIN marketplace_listings l ON l.id = a.listing_id
@@ -222,8 +251,12 @@ function hasAppliedToClient(freelancerId: string, clientId: string): boolean {
   return Boolean(row);
 }
 
-function assertOwnedListing(listingId: string, clientId: string, res: Response): ListingRow | null {
-  const row = listingById(listingId);
+async function assertOwnedListing(
+  listingId: string,
+  clientId: string,
+  res: Response
+): Promise<ListingRow | null> {
+  const row = await listingById(listingId);
   if (!row) {
     res.status(404).json({ error: "Opportunity not found." });
     return null;
@@ -235,10 +268,14 @@ function assertOwnedListing(listingId: string, clientId: string, res: Response):
   return row;
 }
 
-function assertOwnedProject(projectId: string, clientId: string, res: Response): ClientProjectRow | null {
-  const row = getDb()
+async function assertOwnedProject(
+  projectId: string,
+  clientId: string,
+  res: Response
+): Promise<ClientProjectRow | null> {
+  const row = await getDb()
     .prepare("SELECT * FROM client_projects WHERE id = ?")
-    .get(projectId) as ClientProjectRow | undefined;
+    .get<ClientProjectRow>(projectId);
   if (!row) {
     res.status(404).json({ error: "Project not found." });
     return null;
@@ -253,8 +290,8 @@ function assertOwnedProject(projectId: string, clientId: string, res: Response):
 clientRouter.use(requireUser, requireClient, async (req, res, next) => {
   await hydrateMarketplaceFromCloud().catch(() => undefined);
 
-  syncMarketplaceIdentity(req.user!.id, req.user!.displayName, "client");
-  ensureClientProfileRow(req.user!.id, req.user!.displayName);
+  await syncMarketplaceIdentity(req.user!.id, req.user!.displayName, "client");
+  await ensureClientProfileRow(req.user!.id, req.user!.displayName);
 
   if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
     res.once("finish", () => {
@@ -267,13 +304,39 @@ clientRouter.use(requireUser, requireClient, async (req, res, next) => {
 });
 
 // 1. CLIENT DASHBOARD
-clientRouter.get("/dashboard", (req: Request, res: Response) => {
+clientRouter.get("/dashboard", async (req: Request, res: Response) => {
   const db = getDb();
   const clientId = req.user!.id;
 
-  const ownedListings = db
-    .prepare("SELECT * FROM marketplace_listings WHERE owner_id = ? ORDER BY updated_at DESC")
-    .all(clientId) as unknown as ListingRow[];
+  const [ownedListingsRaw, applicationsRaw, shortlistedRowRaw, projectsRaw] =
+    await Promise.all([
+      db
+        .prepare("SELECT * FROM marketplace_listings WHERE owner_id = ? ORDER BY updated_at DESC")
+        .all(clientId),
+      db
+        .prepare(
+          `SELECT a.*, l.title AS listing_title, l.skills_json AS listing_skills_json,
+                  COALESCE(NULLIF(mp.display_name, ''), 'BriefReady member') AS display_name
+           FROM marketplace_applications a
+           JOIN marketplace_listings l ON l.id = a.listing_id
+           LEFT JOIN marketplace_profiles mp ON mp.user_id = a.applicant_id
+           WHERE l.owner_id = ?
+           ORDER BY a.created_at DESC`
+        )
+        .all(clientId),
+      db
+        .prepare(
+          "SELECT COUNT(*) AS total FROM client_shortlisted_freelancers WHERE client_id = ?"
+        )
+        .get<{ total: number }>(clientId),
+      db
+        .prepare(
+          "SELECT * FROM client_projects WHERE client_id = ? ORDER BY updated_at DESC"
+        )
+        .all(clientId),
+    ]);
+
+  const ownedListings = ownedListingsRaw as unknown as ListingRow[];
 
   const totalOpportunities = ownedListings.length;
   const activeOpportunitiesList = ownedListings.filter(
@@ -289,17 +352,7 @@ clientRouter.get("/dashboard", (req: Request, res: Response) => {
     (l) => resolveLifecycleStatus(l) === "closed"
   ).length;
 
-  const applications = db
-    .prepare(
-      `SELECT a.*, l.title AS listing_title, l.skills_json AS listing_skills_json,
-              COALESCE(NULLIF(mp.display_name, ''), 'BriefReady member') AS display_name
-       FROM marketplace_applications a
-       JOIN marketplace_listings l ON l.id = a.listing_id
-       LEFT JOIN marketplace_profiles mp ON mp.user_id = a.applicant_id
-       WHERE l.owner_id = ?
-       ORDER BY a.created_at DESC`
-    )
-    .all(clientId) as unknown as Array<
+  const applications = applicationsRaw as unknown as Array<
     ApplicationRow & { listing_title: string; listing_skills_json: string }
   >;
 
@@ -307,75 +360,77 @@ clientRouter.get("/dashboard", (req: Request, res: Response) => {
     (a) => a.status === "submitted" || a.status === "changes_requested"
   ).length;
 
-  const shortlistedRow = db
-    .prepare(
-      "SELECT COUNT(*) AS total FROM client_shortlisted_freelancers WHERE client_id = ?"
-    )
-    .get(clientId) as { total: number };
+  const shortlistedRow = shortlistedRowRaw!;
 
-  const projects = db
-    .prepare(
-      "SELECT * FROM client_projects WHERE client_id = ? ORDER BY updated_at DESC"
-    )
-    .all(clientId) as unknown as ClientProjectRow[];
+  const projects = projectsRaw as unknown as ClientProjectRow[];
 
   const activeProjectsCount = projects.filter(
     (p) => p.status === "pending_start" || p.status === "active"
   ).length;
 
-  const conversations = applications.map((app) => {
-    const lastMsg = db
-      .prepare(
-        `SELECT m.body, m.created_at, m.sender_id
-         FROM marketplace_messages m
-         WHERE m.application_id = ?
-         ORDER BY m.created_at DESC LIMIT 1`
-      )
-      .get(app.id) as { body: string; created_at: string; sender_id: string } | undefined;
-    const unreadCount = countUnreadForApplication(
-      app.id,
-      app.applicant_id,
-      app.client_last_read_at
-    );
-    return {
-      applicationId: app.id,
-      listingId: app.listing_id,
-      listingTitle: app.listing_title,
-      freelancerId: app.applicant_id,
-      freelancerName: app.display_name || "BriefReady member",
-      applicationStatus: app.status,
-      lastMessage: lastMsg?.body ?? null,
-      lastMessageAt: lastMsg?.created_at ?? app.updated_at,
-      lastSenderId: lastMsg?.sender_id ?? null,
-      unreadCount,
-    };
-  });
+  const conversations = await Promise.all(
+    applications.map(async (app) => {
+      const [lastMsg, unreadCount] = await Promise.all([
+        db
+          .prepare(
+            `SELECT m.body, m.created_at, m.sender_id
+             FROM marketplace_messages m
+             WHERE m.application_id = ?
+             ORDER BY m.created_at DESC LIMIT 1`
+          )
+          .get<{ body: string; created_at: string; sender_id: string }>(app.id),
+        countUnreadForApplication(
+          app.id,
+          app.applicant_id,
+          app.client_last_read_at
+        ),
+      ]);
+      return {
+        applicationId: app.id,
+        listingId: app.listing_id,
+        listingTitle: app.listing_title,
+        freelancerId: app.applicant_id,
+        freelancerName: app.display_name || "BriefReady member",
+        applicationStatus: app.status,
+        lastMessage: lastMsg?.body ?? null,
+        lastMessageAt: lastMsg?.created_at ?? app.updated_at,
+        lastSenderId: lastMsg?.sender_id ?? null,
+        unreadCount,
+      };
+    })
+  );
 
   conversations.sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt));
   const unreadConversationsCount = conversations.filter((c) => c.unreadCount > 0).length;
 
-  const recentApplications = applications.slice(0, 6).map((app) => {
-    const profile = profileForClient(app.applicant_id);
-    const reqSkills = new Set(parseJson<string[]>(app.listing_skills_json, []).map((s) => s.toLowerCase()));
-    const matchedSkills = profile.skills.filter((s) => reqSkills.has(s.toLowerCase()));
-    return {
-      ...serializeApplication(app),
-      listingTitle: app.listing_title,
-      profile,
-      matchedSkills,
-      unreadCount: countUnreadForApplication(app.id, app.applicant_id, app.client_last_read_at),
-    };
-  });
+  const recentApplications = await Promise.all(
+    applications.slice(0, 6).map(async (app) => {
+      const profile = await profileForClient(app.applicant_id);
+      const reqSkills = new Set(parseJson<string[]>(app.listing_skills_json, []).map((s) => s.toLowerCase()));
+      const matchedSkills = profile.skills.filter((s) => reqSkills.has(s.toLowerCase()));
+      return {
+        ...serializeApplication(app),
+        listingTitle: app.listing_title,
+        profile,
+        matchedSkills,
+        unreadCount: await countUnreadForApplication(app.id, app.applicant_id, app.client_last_read_at),
+      };
+    })
+  );
 
-  const activeOpportunities = ownedListings
-    .filter((l) => ["open", "paused"].includes(resolveLifecycleStatus(l)))
-    .slice(0, 6)
-    .map(serializeListing);
+  const activeOpportunities = await Promise.all(
+    ownedListings
+      .filter((l) => ["open", "paused"].includes(resolveLifecycleStatus(l)))
+      .slice(0, 6)
+      .map(serializeListing)
+  );
 
-  const activeProjects = projects
-    .filter((p) => p.status !== "cancelled")
-    .slice(0, 6)
-    .map(serializeClientProject);
+  const activeProjects = await Promise.all(
+    projects
+      .filter((p) => p.status !== "cancelled")
+      .slice(0, 6)
+      .map(serializeClientProject)
+  );
 
   const nextActions: Array<{
     id: string;
@@ -454,7 +509,7 @@ clientRouter.get("/dashboard", (req: Request, res: Response) => {
 });
 
 // 2. CLIENT OPPORTUNITIES
-clientRouter.get("/opportunities", (req: Request, res: Response) => {
+clientRouter.get("/opportunities", async (req: Request, res: Response) => {
   const db = getDb();
   const clientId = req.user!.id;
   const q = typeof req.query.q === "string" ? req.query.q.trim().toLowerCase() : "";
@@ -464,9 +519,9 @@ clientRouter.get("/opportunities", (req: Request, res: Response) => {
   const page = Math.max(1, Number(req.query.page || 1) || 1);
   const limit = Math.min(50, Math.max(1, Number(req.query.limit || 12) || 12));
 
-  const allOwned = db
+  const allOwned = (await db
     .prepare("SELECT * FROM marketplace_listings WHERE owner_id = ?")
-    .all(clientId) as unknown as ListingRow[];
+    .all(clientId)) as unknown as ListingRow[];
 
   const countsByStatus = {
     all: allOwned.length,
@@ -480,7 +535,7 @@ clientRouter.get("/opportunities", (req: Request, res: Response) => {
     countsByStatus[lc] += 1;
   }
 
-  let items = allOwned.map(serializeListing);
+  let items = await Promise.all(allOwned.map(serializeListing));
   if (statusFilter !== "all" && VALID_OPPORTUNITY_STATUSES.has(statusFilter)) {
     items = items.filter((item) => item.lifecycleStatus === statusFilter);
   }
@@ -598,6 +653,13 @@ clientRouter.post(
         ? body.location.trim().slice(0, 120) || null
         : null;
     const skills = jsonArray(body.skills);
+    const scope = typeof body.scope === "string" ? body.scope.trim().slice(0, 4000) : "";
+    const deliverables = jsonArray(body.deliverables, 25);
+    const screeningQuestions = jsonArray(body.screeningQuestions ?? body.screening_questions, 15);
+    const idempotencyKey =
+      typeof (body.idempotencyKey ?? body.idempotency_key) === "string"
+        ? String(body.idempotencyKey ?? body.idempotency_key).trim().slice(0, 120) || null
+        : null;
     const rawLifecycle =
       typeof body.lifecycle_status === "string"
         ? body.lifecycle_status
@@ -607,11 +669,17 @@ clientRouter.post(
     const lifecycleStatus = rawLifecycle === "draft" ? "draft" : "open";
     const dbStatus = lifecycleStatus === "open" ? "open" : "closed";
 
-    if (!title) {
-      cleanupUploads();
-      res.status(400).json({ error: "Opportunity title is required." });
-      return;
+    if (idempotencyKey) {
+      const existingByKey = await getDb()
+        .prepare("SELECT * FROM marketplace_listings WHERE owner_id = ? AND idempotency_key = ?")
+        .get<ListingRow>(req.user!.id, idempotencyKey);
+      if (existingByKey) {
+        cleanupUploads();
+        res.status(200).json({ opportunity: await serializeListing(existingByKey), deduplicated: true });
+        return;
+      }
     }
+
     if (
       lifecycleStatus === "open" &&
       ![title, summary, description, projectType, budget, timeline].every(Boolean)
@@ -628,7 +696,7 @@ clientRouter.post(
       res.status(400).json({ error: "Some opportunity details exceed allowed lengths." });
       return;
     }
-    if (files.length > 0 && isCloudSyncEnabled() && !isSupabaseConfigured()) {
+    if (files.length > 0 && (isPostgresAuthoritative() || isCloudSyncEnabled()) && !isSupabaseConfigured()) {
       cleanupUploads();
       res.status(503).json({
         error: "Configure Supabase Storage to upload opportunity attachments.",
@@ -636,7 +704,6 @@ clientRouter.post(
       return;
     }
 
-    const db = getDb();
     const id = `mkt_${crypto.randomUUID()}`;
     const now = new Date().toISOString();
     const preparedFiles: Array<{
@@ -681,70 +748,79 @@ clientRouter.post(
       return;
     }
 
-    db.prepare(
-      `INSERT INTO marketplace_listings
-        (id, owner_id, title, summary, description, skills_json, project_type, budget, timeline, location,
-         status, lifecycle_status, category, budget_type, budget_min, budget_max, currency, deadline,
-         experience_level, work_mode, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      id,
-      req.user!.id,
-      title,
-      summary,
-      description,
-      JSON.stringify(skills),
-      projectType,
-      budget,
-      timeline,
-      location,
-      dbStatus,
-      lifecycleStatus,
-      category,
-      budgetType,
-      budgetMin,
-      budgetMax,
-      currency,
-      deadline,
-      experienceLevel,
-      workMode,
-      now,
-      now
-    );
+    await withTransaction(async (tx) => {
+      await tx
+        .prepare(
+          `INSERT INTO marketplace_listings
+            (id, owner_id, title, summary, description, skills_json, project_type, budget, timeline, location,
+             status, lifecycle_status, category, budget_type, budget_min, budget_max, currency, deadline,
+             experience_level, work_mode, revision, idempotency_key, scope, deliverables_json, screening_questions_json,
+             created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          id,
+          req.user!.id,
+          title,
+          summary,
+          description,
+          JSON.stringify(skills),
+          projectType,
+          budget,
+          timeline,
+          location,
+          dbStatus,
+          lifecycleStatus,
+          category,
+          budgetType,
+          budgetMin,
+          budgetMax,
+          currency,
+          deadline,
+          experienceLevel,
+          workMode,
+          idempotencyKey,
+          scope,
+          JSON.stringify(deliverables),
+          JSON.stringify(screeningQuestions),
+          now,
+          now
+        );
 
-    const insertFile = db.prepare(
-      `INSERT INTO marketplace_attachments
-        (id, listing_id, original_name, stored_name, mime_type, file_size, storage_bucket, storage_object_path, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-    for (const item of preparedFiles) {
-      const { file } = item;
-      insertFile.run(
-        item.id,
-        id,
-        path.basename(file.originalname),
-        file.filename,
-        file.mimetype,
-        file.size,
-        item.objectPath ? BUCKET_ORIGINALS : null,
-        item.objectPath,
-        now
+      const insertFile = tx.prepare(
+        `INSERT INTO marketplace_attachments
+          (id, listing_id, original_name, stored_name, mime_type, file_size, storage_bucket, storage_object_path, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
-      if (item.objectPath) {
-        fs.rmSync(file.path, { force: true });
+      for (const item of preparedFiles) {
+        const { file } = item;
+        await insertFile.run(
+          item.id,
+          id,
+          path.basename(file.originalname),
+          file.filename,
+          file.mimetype,
+          file.size,
+          item.objectPath ? BUCKET_ORIGINALS : null,
+          item.objectPath,
+          now
+        );
+        if (item.objectPath) {
+          fs.rmSync(file.path, { force: true });
+        }
       }
-    }
+    });
 
-    res.status(201).json({ opportunity: serializeListing(listingById(id)!) });
+    res.status(201).json({ opportunity: await serializeListing((await listingById(id))!) });
   }
 );
 
-clientRouter.get("/opportunities/:id", (req: Request, res: Response) => {
-  const row = assertOwnedListing(paramStr(req), req.user!.id, res);
+clientRouter.get("/opportunities/:id", async (req: Request, res: Response) => {
+  const row = await assertOwnedListing(paramStr(req), req.user!.id, res);
   if (!row) return;
 
   const db = getDb();
-  const apps = db
+  const apps = (await db
     .prepare(
       `SELECT a.*, COALESCE(NULLIF(mp.display_name, ''), 'BriefReady member') AS display_name
        FROM marketplace_applications a
@@ -752,17 +828,28 @@ clientRouter.get("/opportunities/:id", (req: Request, res: Response) => {
        WHERE a.listing_id = ?
        ORDER BY a.created_at DESC`
     )
-    .all(row.id) as unknown as ApplicationRow[];
+    .all(row.id)) as unknown as ApplicationRow[];
 
-  const applications = apps.map((app) => ({
-    ...serializeApplication(app),
-    profile: profileForClient(app.applicant_id),
-    unreadCount: countUnreadForApplication(
-      app.id,
-      app.applicant_id,
-      app.client_last_read_at
-    ),
-  }));
+  const applications = await Promise.all(
+    apps.map(async (app) => ({
+      ...serializeApplication(app),
+      profile: await profileForClient(app.applicant_id),
+      unreadCount: await countUnreadForApplication(
+        app.id,
+        app.applicant_id,
+        app.client_last_read_at
+      ),
+    }))
+  );
+
+  const convRow = (await db
+    .prepare(
+      `SELECT COUNT(DISTINCT m.application_id) AS total
+       FROM marketplace_messages m
+       JOIN marketplace_applications a ON a.id = m.application_id
+       WHERE a.listing_id = ?`
+    )
+    .get<{ total: number }>(row.id))!;
 
   const stats = {
     totalApplications: apps.length,
@@ -771,27 +858,18 @@ clientRouter.get("/opportunities/:id", (req: Request, res: Response) => {
     changesRequestedCount: apps.filter((a) => a.status === "changes_requested").length,
     acceptedCount: apps.filter((a) => a.status === "accepted").length,
     declinedCount: apps.filter((a) => a.status === "declined").length,
-    conversationCount: (
-      db
-        .prepare(
-          `SELECT COUNT(DISTINCT m.application_id) AS total
-           FROM marketplace_messages m
-           JOIN marketplace_applications a ON a.id = m.application_id
-           WHERE a.listing_id = ?`
-        )
-        .get(row.id) as { total: number }
-    ).total,
+    conversationCount: Number(convRow.total),
   };
 
   res.json({
-    opportunity: serializeListing(row),
+    opportunity: await serializeListing(row),
     applications,
     stats,
   });
 });
 
-clientRouter.patch("/opportunities/:id", (req: Request, res: Response) => {
-  const row = assertOwnedListing(paramStr(req), req.user!.id, res);
+clientRouter.patch("/opportunities/:id", async (req: Request, res: Response) => {
+  const row = await assertOwnedListing(paramStr(req), req.user!.id, res);
   if (!row) return;
 
   const body = req.body ?? {};
@@ -867,6 +945,31 @@ clientRouter.patch("/opportunities/:id", (req: Request, res: Response) => {
       : row.location;
   const nextSkills =
     body.skills !== undefined ? jsonArray(body.skills) : parseJson<string[]>(row.skills_json, []);
+  const nextScope =
+    typeof body.scope === "string" ? body.scope.trim().slice(0, 4000) : (row.scope ?? "");
+  const nextDeliverables =
+    body.deliverables !== undefined
+      ? jsonArray(body.deliverables, 25)
+      : parseJson<string[]>(row.deliverables_json, []);
+  const nextScreeningQuestions =
+    body.screeningQuestions !== undefined || body.screening_questions !== undefined
+      ? jsonArray(body.screeningQuestions ?? body.screening_questions, 15)
+      : parseJson<string[]>(row.screening_questions_json, []);
+
+  const expectedRevision =
+    body.expectedRevision !== undefined && body.expectedRevision !== null
+      ? Number(body.expectedRevision)
+      : undefined;
+  if (
+    expectedRevision !== undefined &&
+    Number.isFinite(expectedRevision) &&
+    Number(row.revision ?? 1) !== expectedRevision
+  ) {
+    res.status(409).json({
+      error: "This draft was updated elsewhere. Reload to get the latest version.",
+    });
+    return;
+  }
 
   const requestedLifecycle =
     typeof body.lifecycleStatus === "string"
@@ -886,10 +989,6 @@ clientRouter.patch("/opportunities/:id", (req: Request, res: Response) => {
     nextLifecycle = requestedLifecycle as "draft" | "open" | "paused" | "closed";
   }
 
-  if (!nextTitle) {
-    res.status(400).json({ error: "Opportunity title is required." });
-    return;
-  }
   if (
     nextLifecycle === "open" &&
     ![nextTitle, nextSummary, nextDescription, nextProjectType, nextBudget, nextTimeline].every(Boolean)
@@ -908,13 +1007,14 @@ clientRouter.patch("/opportunities/:id", (req: Request, res: Response) => {
   const nextDbStatus = nextLifecycle === "open" ? "open" : "closed";
   const now = new Date().toISOString();
 
-  getDb()
+  await getDb()
     .prepare(
       `UPDATE marketplace_listings
        SET title = ?, summary = ?, description = ?, skills_json = ?, project_type = ?, budget = ?,
            timeline = ?, location = ?, status = ?, lifecycle_status = ?, category = ?, budget_type = ?,
            budget_min = ?, budget_max = ?, currency = ?, deadline = ?, experience_level = ?,
-           work_mode = ?, updated_at = ?
+           work_mode = ?, scope = ?, deliverables_json = ?, screening_questions_json = ?,
+           revision = COALESCE(revision, 1) + 1, updated_at = ?
        WHERE id = ?`
     )
     .run(
@@ -936,18 +1036,21 @@ clientRouter.patch("/opportunities/:id", (req: Request, res: Response) => {
       nextDeadline,
       nextExperienceLevel,
       nextWorkMode,
+      nextScope,
+      JSON.stringify(nextDeliverables),
+      JSON.stringify(nextScreeningQuestions),
       now,
       row.id
     );
 
-  res.json({ opportunity: serializeListing(listingById(row.id)!) });
+  res.json({ opportunity: await serializeListing((await listingById(row.id))!) });
 });
 
 clientRouter.post(
   "/opportunities/:id/attachments",
   upload.array("attachments", 5),
   async (req: Request, res: Response) => {
-    const row = assertOwnedListing(paramStr(req), req.user!.id, res);
+    const row = await assertOwnedListing(paramStr(req), req.user!.id, res);
     const files = (req.files ?? []) as Express.Multer.File[];
     const cleanupUploads = () =>
       files.forEach((file) => fs.rmSync(file.path, { force: true }));
@@ -958,18 +1061,20 @@ clientRouter.post(
     }
 
     const db = getDb();
-    const existingCount = (
-      db
-        .prepare("SELECT COUNT(*) AS total FROM marketplace_attachments WHERE listing_id = ?")
-        .get(row.id) as { total: number }
-    ).total;
+    const existingCount = Number(
+      (
+        (await db
+          .prepare("SELECT COUNT(*) AS total FROM marketplace_attachments WHERE listing_id = ?")
+          .get<{ total: number }>(row.id))!
+      ).total
+    );
 
     if (existingCount + files.length > 5) {
       cleanupUploads();
       res.status(400).json({ error: "Opportunities can have at most 5 attachments." });
       return;
     }
-    if (files.length > 0 && isCloudSyncEnabled() && !isSupabaseConfigured()) {
+    if (files.length > 0 && (isPostgresAuthoritative() || isCloudSyncEnabled()) && !isSupabaseConfigured()) {
       cleanupUploads();
       res.status(503).json({
         error: "Configure Supabase Storage to upload opportunity attachments.",
@@ -1027,7 +1132,7 @@ clientRouter.post(
     );
     for (const item of preparedFiles) {
       const { file } = item;
-      insertFile.run(
+      await insertFile.run(
         item.id,
         row.id,
         path.basename(file.originalname),
@@ -1043,37 +1148,35 @@ clientRouter.post(
       }
     }
 
-    res.json({ opportunity: serializeListing(listingById(row.id)!) });
+    res.json({ opportunity: await serializeListing((await listingById(row.id))!) });
   }
 );
 
 clientRouter.delete(
   "/opportunities/:id/attachments/:attachmentId",
   async (req: Request, res: Response) => {
-    const row = assertOwnedListing(paramStr(req, "id"), req.user!.id, res);
+    const row = await assertOwnedListing(paramStr(req, "id"), req.user!.id, res);
     if (!row) return;
     const attachmentId = paramStr(req, "attachmentId");
     const db = getDb();
-    const att = db
+    const att = await db
       .prepare("SELECT * FROM marketplace_attachments WHERE id = ? AND listing_id = ?")
-      .get(attachmentId, row.id) as
-      | {
-          id: string;
-          stored_name: string;
-          storage_bucket: string | null;
-          storage_object_path: string | null;
-        }
-      | undefined;
+      .get<{
+        id: string;
+        stored_name: string;
+        storage_bucket: string | null;
+        storage_object_path: string | null;
+      }>(attachmentId, row.id);
 
     if (!att) {
       res.status(404).json({ error: "Attachment not found." });
       return;
     }
 
-    db.prepare("DELETE FROM marketplace_attachments WHERE id = ?").run(att.id);
+    await db.prepare("DELETE FROM marketplace_attachments WHERE id = ?").run(att.id);
     await deleteMarketplaceRowFromCloud("marketplace_attachments", att.id);
 
-    fs.rmSync(path.join(MARKETPLACE_UPLOAD_DIR, att.stored_name), { force: true });
+    fs.rmSync(path.join(getMarketplaceUploadDir(), att.stored_name), { force: true });
     if (isSupabaseConfigured() && att.storage_bucket && att.storage_object_path) {
       await deletePrivateStorageObjects({
         useAdmin: true,
@@ -1082,21 +1185,23 @@ clientRouter.delete(
       }).catch(() => undefined);
     }
 
-    res.json({ opportunity: serializeListing(listingById(row.id)!) });
+    res.json({ opportunity: await serializeListing((await listingById(row.id))!) });
   }
 );
 
 clientRouter.delete("/opportunities/:id", async (req: Request, res: Response) => {
-  const row = assertOwnedListing(paramStr(req), req.user!.id, res);
+  const row = await assertOwnedListing(paramStr(req), req.user!.id, res);
   if (!row) return;
 
   const lifecycle = resolveLifecycleStatus(row);
   const db = getDb();
-  const appCount = (
-    db
-      .prepare("SELECT COUNT(*) AS total FROM marketplace_applications WHERE listing_id = ?")
-      .get(row.id) as { total: number }
-  ).total;
+  const appCount = Number(
+    (
+      (await db
+        .prepare("SELECT COUNT(*) AS total FROM marketplace_applications WHERE listing_id = ?")
+        .get<{ total: number }>(row.id))!
+    ).total
+  );
 
   if (lifecycle !== "draft" || appCount > 0) {
     res.status(409).json({
@@ -1106,25 +1211,24 @@ clientRouter.delete("/opportunities/:id", async (req: Request, res: Response) =>
     return;
   }
 
-  const attachments = db
+  const attachments = await db
     .prepare(
       "SELECT id, stored_name, storage_bucket, storage_object_path FROM marketplace_attachments WHERE listing_id = ?"
     )
-    .all(row.id) as Array<{
-    id: string;
-    stored_name: string;
-    storage_bucket: string | null;
-    storage_object_path: string | null;
-  }>;
+    .all<{
+      id: string;
+      stored_name: string;
+      storage_bucket: string | null;
+      storage_object_path: string | null;
+    }>(row.id);
 
-  db.prepare("DELETE FROM marketplace_listings WHERE id = ? AND owner_id = ?").run(
-    row.id,
-    req.user!.id
-  );
+  await db
+    .prepare("DELETE FROM marketplace_listings WHERE id = ? AND owner_id = ?")
+    .run(row.id, req.user!.id);
   await deleteMarketplaceRowFromCloud("marketplace_listings", row.id);
 
   for (const att of attachments) {
-    fs.rmSync(path.join(MARKETPLACE_UPLOAD_DIR, att.stored_name), { force: true });
+    fs.rmSync(path.join(getMarketplaceUploadDir(), att.stored_name), { force: true });
     if (isSupabaseConfigured() && att.storage_bucket && att.storage_object_path) {
       await deletePrivateStorageObjects({
         useAdmin: true,
@@ -1138,7 +1242,7 @@ clientRouter.delete("/opportunities/:id", async (req: Request, res: Response) =>
 });
 
 // 3. FREELANCER DISCOVERY MARKETPLACE
-clientRouter.get("/freelancers", (req: Request, res: Response) => {
+clientRouter.get("/freelancers", async (req: Request, res: Response) => {
   const db = getDb();
   const clientId = req.user!.id;
   const q = typeof req.query.q === "string" ? req.query.q.trim().toLowerCase() : "";
@@ -1158,97 +1262,126 @@ clientRouter.get("/freelancers", (req: Request, res: Response) => {
   const location =
     typeof req.query.location === "string" ? req.query.location.trim().toLowerCase() : "";
   const hasSharedProjects = req.query.hasSharedProjects === "true";
+  const category = typeof req.query.category === "string" ? req.query.category.trim().toLowerCase() : "";
+  const hourlyRateMaxRaw = req.query.hourlyRateMax ? Number(req.query.hourlyRateMax) : null;
+  const hourlyRateMax =
+    hourlyRateMaxRaw !== null && Number.isFinite(hourlyRateMaxRaw) && hourlyRateMaxRaw > 0
+      ? hourlyRateMaxRaw
+      : null;
   const sort = typeof req.query.sort === "string" ? req.query.sort.trim() : "recent";
   const page = Math.max(1, Number(req.query.page || 1) || 1);
   const limit = Math.min(48, Math.max(1, Number(req.query.limit || 12) || 12));
 
-  const rows = db
+  const rows = (await db
     .prepare(
-      `SELECT mp.*
-       FROM marketplace_profiles mp
-       WHERE COALESCE(mp.account_role, 'freelancer') = 'freelancer'
-         AND mp.allow_client_view_profile = 1
-         AND mp.user_id != ?`
+      isPostgresAuthoritative()
+        ? `SELECT mp.*
+           FROM marketplace_profiles mp
+           JOIN profiles pr ON pr.id::text = mp.user_id::text
+           WHERE pr.account_status = 'active'
+             AND pr.role = 'freelancer'
+             AND COALESCE(mp.account_role, 'freelancer') = 'freelancer'
+             AND mp.allow_client_view_profile = 1
+             AND mp.user_id::text != ?`
+        : `SELECT mp.*
+           FROM marketplace_profiles mp
+           WHERE COALESCE(mp.account_role, 'freelancer') = 'freelancer'
+             AND mp.allow_client_view_profile = 1
+             AND mp.user_id != ?`
     )
-    .all(clientId) as unknown as MarketplaceProfileRow[];
+    .all(clientId)) as unknown as MarketplaceProfileRow[];
 
-  const shortlistedRows = db
+  const shortlistedRows = await db
     .prepare("SELECT freelancer_id FROM client_shortlisted_freelancers WHERE client_id = ?")
-    .all(clientId) as Array<{ freelancer_id: string }>;
+    .all<{ freelancer_id: string }>(clientId);
   const shortlistedSet = new Set(shortlistedRows.map((r) => r.freelancer_id));
 
-  const pool = rows.map((row) => {
-    const profile = profileForClient(row.user_id);
-    const existingApp = db
-      .prepare(
-        `SELECT a.id FROM marketplace_applications a
-         JOIN marketplace_listings l ON l.id = a.listing_id
-         WHERE a.applicant_id = ? AND l.owner_id = ?
-         ORDER BY a.updated_at DESC LIMIT 1`
-      )
-      .get(row.user_id, clientId) as { id: string } | undefined;
+  const livePool = await Promise.all(
+    rows.map(async (row) => {
+      const profile = await profileForClient(row.user_id);
+      const existingApp = await db
+        .prepare(
+          `SELECT a.id FROM marketplace_applications a
+           JOIN marketplace_listings l ON l.id = a.listing_id
+           WHERE a.applicant_id = ? AND l.owner_id = ?
+           ORDER BY a.updated_at DESC LIMIT 1`
+        )
+        .get<{ id: string }>(row.user_id, clientId);
 
-    return {
-      ...profile,
-      isShortlisted: shortlistedSet.has(row.user_id),
-      existingApplicationId: existingApp?.id ?? null,
-    };
-  });
+      return {
+        ...profile,
+        isShortlisted: shortlistedSet.has(row.user_id),
+        existingApplicationId: existingApp?.id ?? null,
+      };
+    })
+  );
+
+  const liveCount = livePool.length;
+
+  const filtered = livePool
+    .filter((item) => {
+      if (q) {
+        const hay = [
+          item.displayName,
+          item.headline,
+          item.role,
+          item.bio,
+          item.experience,
+          item.location,
+          item.skills.join(" "),
+          (item.categories ?? []).join(" "),
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (skill && !item.skills.some((s) => s.toLowerCase().includes(skill))) {
+        return false;
+      }
+      if (category && !(item.categories ?? []).some((c) => c.toLowerCase().includes(category))) {
+        return false;
+      }
+      if (specialization && !item.role.toLowerCase().includes(specialization)) {
+        return false;
+      }
+      if (experience && !item.experience.toLowerCase().includes(experience)) {
+        return false;
+      }
+      if (availability && !item.availability.toLowerCase().includes(availability)) {
+        return false;
+      }
+      if (location && !item.location.toLowerCase().includes(location)) {
+        return false;
+      }
+      if (hourlyRateMax !== null && (item.hourlyRate == null || item.hourlyRate > hourlyRateMax)) {
+        return false;
+      }
+      if (
+        hasSharedProjects &&
+        (!item.showBriefReadyProjects || item.briefReadyProjects.length === 0)
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      if (sort === "name") return a.displayName.localeCompare(b.displayName);
+      if (sort === "skills") return b.skills.length - a.skills.length;
+      return b.updatedAt.localeCompare(a.updatedAt);
+    });
 
   const specializations = Array.from(
-    new Set(pool.map((p) => p.role.trim()).filter(Boolean))
+    new Set(livePool.map((p) => p.role.trim()).filter(Boolean))
   ).sort();
   const availabilities = Array.from(
-    new Set(pool.map((p) => p.availability.trim()).filter(Boolean))
+    new Set(livePool.map((p) => p.availability.trim()).filter(Boolean))
   ).sort();
   const locations = Array.from(
-    new Set(pool.map((p) => p.location.trim()).filter(Boolean))
+    new Set(livePool.map((p) => p.location.trim()).filter(Boolean))
   ).sort();
   const skillsPool = Array.from(
-    new Set(pool.flatMap((p) => p.skills.map((s) => s.trim()).filter(Boolean)))
+    new Set(livePool.flatMap((p) => p.skills.map((s) => s.trim()).filter(Boolean)))
   ).sort();
-
-  let filtered = pool.filter((item) => {
-    if (q) {
-      const hay = [
-        item.displayName,
-        item.headline,
-        item.role,
-        item.bio,
-        item.experience,
-        item.location,
-        item.skills.join(" "),
-      ]
-        .join(" ")
-        .toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    if (skill && !item.skills.some((s) => s.toLowerCase().includes(skill))) {
-      return false;
-    }
-    if (specialization && !item.role.toLowerCase().includes(specialization)) {
-      return false;
-    }
-    if (experience && !item.experience.toLowerCase().includes(experience)) {
-      return false;
-    }
-    if (availability && !item.availability.toLowerCase().includes(availability)) {
-      return false;
-    }
-    if (location && !item.location.toLowerCase().includes(location)) {
-      return false;
-    }
-    if (hasSharedProjects && (!item.showBriefReadyProjects || item.briefReadyProjects.length === 0)) {
-      return false;
-    }
-    return true;
-  });
-
-  filtered.sort((a, b) => {
-    if (sort === "name") return a.displayName.localeCompare(b.displayName);
-    if (sort === "skills") return b.skills.length - a.skills.length;
-    return b.updatedAt.localeCompare(a.updatedAt);
-  });
 
   const total = filtered.length;
   const totalPages = Math.max(1, Math.ceil(total / limit));
@@ -1258,6 +1391,7 @@ clientRouter.get("/freelancers", (req: Request, res: Response) => {
   res.json({
     freelancers: filtered.slice(offset, offset + limit),
     total,
+    liveCount,
     page: safePage,
     limit,
     totalPages,
@@ -1270,7 +1404,7 @@ clientRouter.get("/freelancers", (req: Request, res: Response) => {
   });
 });
 
-clientRouter.get("/freelancers/:id", (req: Request, res: Response) => {
+clientRouter.get("/freelancers/:id", async (req: Request, res: Response) => {
   const freelancerId = paramStr(req);
   const clientId = req.user!.id;
   if (freelancerId === clientId) {
@@ -1278,22 +1412,22 @@ clientRouter.get("/freelancers/:id", (req: Request, res: Response) => {
     return;
   }
 
-  const discoverable = isDiscoverableFreelancer(freelancerId);
-  const applicantToClient = hasAppliedToClient(freelancerId, clientId);
+  const discoverable = await isDiscoverableFreelancer(freelancerId);
+  const applicantToClient = await hasAppliedToClient(freelancerId, clientId);
   if (!discoverable && !applicantToClient) {
     res.status(404).json({ error: "Freelancer profile not found or not shared." });
     return;
   }
 
   const db = getDb();
-  const profile = profileForClient(freelancerId);
-  const shortlistRow = db
+  const profile = await profileForClient(freelancerId);
+  const shortlistRow = await db
     .prepare(
       "SELECT id, note FROM client_shortlisted_freelancers WHERE client_id = ? AND freelancer_id = ?"
     )
-    .get(clientId, freelancerId) as { id: string; note: string } | undefined;
+    .get<{ id: string; note: string }>(clientId, freelancerId);
 
-  const existingApplications = db
+  const existingApplications = (await db
     .prepare(
       `SELECT a.id, a.listing_id, l.title AS listing_title, a.status, a.created_at
        FROM marketplace_applications a
@@ -1301,7 +1435,7 @@ clientRouter.get("/freelancers/:id", (req: Request, res: Response) => {
        WHERE a.applicant_id = ? AND l.owner_id = ?
        ORDER BY a.created_at DESC`
     )
-    .all(freelancerId, clientId) as Array<{
+    .all(freelancerId, clientId)) as Array<{
     id: string;
     listing_id: string;
     listing_title: string;
@@ -1309,7 +1443,7 @@ clientRouter.get("/freelancers/:id", (req: Request, res: Response) => {
     created_at: string;
   }>;
 
-  const invitations = db
+  const invitations = (await db
     .prepare(
       `SELECT oi.*, l.title AS listing_title
        FROM opportunity_invitations oi
@@ -1317,7 +1451,7 @@ clientRouter.get("/freelancers/:id", (req: Request, res: Response) => {
        WHERE oi.client_id = ? AND oi.freelancer_id = ?
        ORDER BY oi.created_at DESC`
     )
-    .all(clientId, freelancerId) as Array<{
+    .all(clientId, freelancerId)) as Array<{
     id: string;
     listing_id: string;
     listing_title: string;
@@ -1348,7 +1482,7 @@ clientRouter.get("/freelancers/:id", (req: Request, res: Response) => {
   });
 });
 
-clientRouter.post("/freelancers/:id/invite", (req: Request, res: Response) => {
+clientRouter.post("/freelancers/:id/invite", async (req: Request, res: Response) => {
   const freelancerId = paramStr(req);
   const clientId = req.user!.id;
   const listingId = typeof req.body?.listingId === "string" ? req.body.listingId.trim() : "";
@@ -1359,7 +1493,7 @@ clientRouter.post("/freelancers/:id/invite", (req: Request, res: Response) => {
     return;
   }
 
-  const listing = assertOwnedListing(listingId, clientId, res);
+  const listing = await assertOwnedListing(listingId, clientId, res);
   if (!listing) return;
 
   if (listing.status !== "open" || resolveLifecycleStatus(listing) !== "open") {
@@ -1367,13 +1501,13 @@ clientRouter.post("/freelancers/:id/invite", (req: Request, res: Response) => {
     return;
   }
 
-  if (freelancerId === clientId || !isDiscoverableFreelancer(freelancerId)) {
+  if (freelancerId === clientId || !(await isDiscoverableFreelancer(freelancerId))) {
     res.status(404).json({ error: "Freelancer profile not found or not available for discovery." });
     return;
   }
 
   const db = getDb();
-  const alreadyApplied = db
+  const alreadyApplied = await db
     .prepare("SELECT id FROM marketplace_applications WHERE listing_id = ? AND applicant_id = ?")
     .get(listingId, freelancerId);
   if (alreadyApplied) {
@@ -1384,10 +1518,12 @@ clientRouter.post("/freelancers/:id/invite", (req: Request, res: Response) => {
   const id = `inv_${crypto.randomUUID()}`;
   const now = new Date().toISOString();
   try {
-    db.prepare(
-      `INSERT INTO opportunity_invitations (id, listing_id, client_id, freelancer_id, message, status, created_at)
-       VALUES (?, ?, ?, ?, ?, 'sent', ?)`
-    ).run(id, listingId, clientId, freelancerId, message, now);
+    await db
+      .prepare(
+        `INSERT INTO opportunity_invitations (id, listing_id, client_id, freelancer_id, message, status, created_at)
+         VALUES (?, ?, ?, ?, ?, 'sent', ?)`
+      )
+      .run(id, listingId, clientId, freelancerId, message, now);
   } catch {
     res.status(409).json({ error: "You already invited this freelancer to that opportunity." });
     return;
@@ -1408,10 +1544,10 @@ clientRouter.post("/freelancers/:id/invite", (req: Request, res: Response) => {
 });
 
 // 4. SHORTLISTED FREELANCERS
-clientRouter.get("/shortlisted", (req: Request, res: Response) => {
+clientRouter.get("/shortlisted", async (req: Request, res: Response) => {
   const db = getDb();
   const clientId = req.user!.id;
-  const rows = db
+  const rows = (await db
     .prepare(
       `SELECT s.*, ml.title AS listing_title
        FROM client_shortlisted_freelancers s
@@ -1419,7 +1555,7 @@ clientRouter.get("/shortlisted", (req: Request, res: Response) => {
        WHERE s.client_id = ?
        ORDER BY s.created_at DESC`
     )
-    .all(clientId) as Array<{
+    .all(clientId)) as Array<{
     id: string;
     client_id: string;
     freelancer_id: string;
@@ -1430,37 +1566,39 @@ clientRouter.get("/shortlisted", (req: Request, res: Response) => {
     created_at: string;
   }>;
 
-  const items = rows.map((row) => {
-    const existingApp = row.application_id
-      ? (db
-          .prepare("SELECT id, status FROM marketplace_applications WHERE id = ?")
-          .get(row.application_id) as { id: string; status: string } | undefined)
-      : (db
-          .prepare(
-            `SELECT a.id, a.status FROM marketplace_applications a
-             JOIN marketplace_listings l ON l.id = a.listing_id
-             WHERE a.applicant_id = ? AND l.owner_id = ?
-             ORDER BY a.updated_at DESC LIMIT 1`
-          )
-          .get(row.freelancer_id, clientId) as { id: string; status: string } | undefined);
+  const items = await Promise.all(
+    rows.map(async (row) => {
+      const existingApp = row.application_id
+        ? await db
+            .prepare("SELECT id, status FROM marketplace_applications WHERE id = ?")
+            .get<{ id: string; status: string }>(row.application_id)
+        : await db
+            .prepare(
+              `SELECT a.id, a.status FROM marketplace_applications a
+               JOIN marketplace_listings l ON l.id = a.listing_id
+               WHERE a.applicant_id = ? AND l.owner_id = ?
+               ORDER BY a.updated_at DESC LIMIT 1`
+            )
+            .get<{ id: string; status: string }>(row.freelancer_id, clientId);
 
-    return {
-      id: row.id,
-      freelancerId: row.freelancer_id,
-      listingId: row.listing_id,
-      listingTitle: row.listing_title,
-      applicationId: existingApp?.id ?? null,
-      applicationStatus: existingApp?.status ?? null,
-      note: row.note,
-      createdAt: row.created_at,
-      profile: profileForClient(row.freelancer_id),
-    };
-  });
+      return {
+        id: row.id,
+        freelancerId: row.freelancer_id,
+        listingId: row.listing_id,
+        listingTitle: row.listing_title,
+        applicationId: existingApp?.id ?? null,
+        applicationStatus: existingApp?.status ?? null,
+        note: row.note,
+        createdAt: row.created_at,
+        profile: await profileForClient(row.freelancer_id),
+      };
+    })
+  );
 
   res.json({ shortlisted: items });
 });
 
-clientRouter.post("/shortlisted", (req: Request, res: Response) => {
+clientRouter.post("/shortlisted", async (req: Request, res: Response) => {
   const clientId = req.user!.id;
   const freelancerId =
     typeof req.body?.freelancerId === "string" ? req.body.freelancerId.trim() : "";
@@ -1480,7 +1618,8 @@ clientRouter.post("/shortlisted", (req: Request, res: Response) => {
   }
 
   const canSee =
-    isDiscoverableFreelancer(freelancerId) || hasAppliedToClient(freelancerId, clientId);
+    (await isDiscoverableFreelancer(freelancerId)) ||
+    (await hasAppliedToClient(freelancerId, clientId));
   if (!canSee) {
     res.status(404).json({ error: "Freelancer not found or not accessible." });
     return;
@@ -1488,11 +1627,11 @@ clientRouter.post("/shortlisted", (req: Request, res: Response) => {
 
   const db = getDb();
   if (listingId) {
-    const owned = assertOwnedListing(listingId, clientId, res);
+    const owned = await assertOwnedListing(listingId, clientId, res);
     if (!owned) return;
   }
   if (applicationId) {
-    const appRow = db
+    const appRow = await db
       .prepare(
         `SELECT a.id FROM marketplace_applications a
          JOIN marketplace_listings l ON l.id = a.listing_id
@@ -1507,19 +1646,23 @@ clientRouter.post("/shortlisted", (req: Request, res: Response) => {
 
   const id = `sh_${crypto.randomUUID()}`;
   const now = new Date().toISOString();
-  db.prepare(
-    `INSERT INTO client_shortlisted_freelancers (id, client_id, freelancer_id, listing_id, application_id, note, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(client_id, freelancer_id) DO UPDATE SET
-       listing_id = COALESCE(excluded.listing_id, client_shortlisted_freelancers.listing_id),
-       application_id = COALESCE(excluded.application_id, client_shortlisted_freelancers.application_id),
-       note = CASE WHEN excluded.note <> '' THEN excluded.note ELSE client_shortlisted_freelancers.note END`
-  ).run(id, clientId, freelancerId, listingId, applicationId, note, now);
+  await db
+    .prepare(
+      `INSERT INTO client_shortlisted_freelancers (id, client_id, freelancer_id, listing_id, application_id, note, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(client_id, freelancer_id) DO UPDATE SET
+         listing_id = COALESCE(excluded.listing_id, client_shortlisted_freelancers.listing_id),
+         application_id = COALESCE(excluded.application_id, client_shortlisted_freelancers.application_id),
+         note = CASE WHEN excluded.note <> '' THEN excluded.note ELSE client_shortlisted_freelancers.note END`
+    )
+    .run(id, clientId, freelancerId, listingId, applicationId, note, now);
 
   if (applicationId) {
-    db.prepare(
-      "UPDATE marketplace_applications SET is_shortlisted = 1, shortlisted_at = ? WHERE id = ?"
-    ).run(now, applicationId);
+    await db
+      .prepare(
+        "UPDATE marketplace_applications SET is_shortlisted = 1, shortlisted_at = ? WHERE id = ?"
+      )
+      .run(now, applicationId);
   }
 
   res.status(201).json({ shortlisted: true, freelancerId });
@@ -1530,23 +1673,27 @@ clientRouter.delete("/shortlisted/:freelancerId", async (req: Request, res: Resp
   const freelancerId = paramStr(req, "freelancerId");
   const db = getDb();
 
-  db.prepare(
-    "DELETE FROM client_shortlisted_freelancers WHERE client_id = ? AND freelancer_id = ?"
-  ).run(clientId, freelancerId);
+  await db
+    .prepare(
+      "DELETE FROM client_shortlisted_freelancers WHERE client_id = ? AND freelancer_id = ?"
+    )
+    .run(clientId, freelancerId);
 
-  db.prepare(
-    `UPDATE marketplace_applications
-     SET is_shortlisted = 0, shortlisted_at = NULL
-     WHERE applicant_id = ?
-       AND listing_id IN (SELECT id FROM marketplace_listings WHERE owner_id = ?)`
-  ).run(freelancerId, clientId);
+  await db
+    .prepare(
+      `UPDATE marketplace_applications
+       SET is_shortlisted = 0, shortlisted_at = NULL
+       WHERE applicant_id = ?
+         AND listing_id IN (SELECT id FROM marketplace_listings WHERE owner_id = ?)`
+    )
+    .run(freelancerId, clientId);
 
   await deleteShortlistFromCloud(clientId, freelancerId);
   res.json({ removed: true, freelancerId });
 });
 
 // 5. APPLICATIONS REVIEW & EVALUATION
-clientRouter.get("/applications", (req: Request, res: Response) => {
+clientRouter.get("/applications", async (req: Request, res: Response) => {
   const db = getDb();
   const clientId = req.user!.id;
   const statusFilter = typeof req.query.status === "string" ? req.query.status.trim() : "all";
@@ -1554,7 +1701,7 @@ clientRouter.get("/applications", (req: Request, res: Response) => {
   const q = typeof req.query.q === "string" ? req.query.q.trim().toLowerCase() : "";
   const sort = typeof req.query.sort === "string" ? req.query.sort.trim() : "newest";
 
-  const rows = db
+  const rows = (await db
     .prepare(
       `SELECT a.*, l.title AS listing_title, l.skills_json AS listing_skills_json,
               COALESCE(NULLIF(mp.display_name, ''), 'BriefReady member') AS display_name
@@ -1563,7 +1710,7 @@ clientRouter.get("/applications", (req: Request, res: Response) => {
        LEFT JOIN marketplace_profiles mp ON mp.user_id = a.applicant_id
        WHERE l.owner_id = ?`
     )
-    .all(clientId) as unknown as Array<
+    .all(clientId)) as unknown as Array<
     ApplicationRow & { listing_title: string; listing_skills_json: string }
   >;
 
@@ -1576,22 +1723,24 @@ clientRouter.get("/applications", (req: Request, res: Response) => {
     declined: rows.filter((a) => a.status === "declined").length,
   };
 
-  let items = rows.map((row) => {
-    const profile = profileForClient(row.applicant_id);
-    const reqSkills = new Set(parseJson<string[]>(row.listing_skills_json, []).map((s) => s.toLowerCase()));
-    const matchedSkills = profile.skills.filter((s) => reqSkills.has(s.toLowerCase()));
-    const linkedProject = db
-      .prepare("SELECT id FROM client_projects WHERE application_id = ?")
-      .get(row.id) as { id: string } | undefined;
-    return {
-      ...serializeApplication(row),
-      listingTitle: row.listing_title,
-      profile,
-      matchedSkills,
-      linkedProjectId: linkedProject?.id ?? null,
-      unreadCount: countUnreadForApplication(row.id, row.applicant_id, row.client_last_read_at),
-    };
-  });
+  let items = await Promise.all(
+    rows.map(async (row) => {
+      const profile = await profileForClient(row.applicant_id);
+      const reqSkills = new Set(parseJson<string[]>(row.listing_skills_json, []).map((s) => s.toLowerCase()));
+      const matchedSkills = profile.skills.filter((s) => reqSkills.has(s.toLowerCase()));
+      const linkedProject = await db
+        .prepare("SELECT id FROM client_projects WHERE application_id = ?")
+        .get<{ id: string }>(row.id);
+      return {
+        ...serializeApplication(row),
+        listingTitle: row.listing_title,
+        profile,
+        matchedSkills,
+        linkedProjectId: linkedProject?.id ?? null,
+        unreadCount: await countUnreadForApplication(row.id, row.applicant_id, row.client_last_read_at),
+      };
+    })
+  );
 
   if (listingId) {
     items = items.filter((item) => item.listingId === listingId);
@@ -1629,10 +1778,10 @@ clientRouter.get("/applications", (req: Request, res: Response) => {
   res.json({ applications: items, counts });
 });
 
-clientRouter.get("/applications/:id", (req: Request, res: Response) => {
+clientRouter.get("/applications/:id", async (req: Request, res: Response) => {
   const db = getDb();
   const appId = paramStr(req);
-  const row = db
+  const row = await db
     .prepare(
       `SELECT a.*, l.owner_id, COALESCE(NULLIF(mp.display_name, ''), 'BriefReady member') AS display_name
        FROM marketplace_applications a
@@ -1640,7 +1789,7 @@ clientRouter.get("/applications/:id", (req: Request, res: Response) => {
        LEFT JOIN marketplace_profiles mp ON mp.user_id = a.applicant_id
        WHERE a.id = ?`
     )
-    .get(appId) as (ApplicationRow & { owner_id: string }) | undefined;
+    .get<ApplicationRow & { owner_id: string }>(appId);
 
   if (!row) {
     res.status(404).json({ error: "Application not found." });
@@ -1651,13 +1800,13 @@ clientRouter.get("/applications/:id", (req: Request, res: Response) => {
     return;
   }
 
-  const listing = listingById(row.listing_id)!;
-  const serializedListing = serializeListing(listing);
-  const profile = profileForClient(row.applicant_id);
+  const listing = (await listingById(row.listing_id))!;
+  const serializedListing = await serializeListing(listing);
+  const profile = await profileForClient(row.applicant_id);
   const reqSkills = new Set(serializedListing.skills.map((s) => s.toLowerCase()));
   const matchedSkills = profile.skills.filter((s) => reqSkills.has(s.toLowerCase()));
 
-  const messages = db
+  const messages = await db
     .prepare(
       `SELECT m.*, COALESCE(NULLIF(mp.display_name, ''), 'BriefReady member') AS display_name
        FROM marketplace_messages m
@@ -1665,18 +1814,18 @@ clientRouter.get("/applications/:id", (req: Request, res: Response) => {
        WHERE m.application_id = ?
        ORDER BY m.created_at ASC`
     )
-    .all(row.id) as Array<{
-    id: string;
-    application_id: string;
-    sender_id: string;
-    body: string;
-    created_at: string;
-    display_name: string;
-  }>;
+    .all<{
+      id: string;
+      application_id: string;
+      sender_id: string;
+      body: string;
+      created_at: string;
+      display_name: string;
+    }>(row.id);
 
-  const linkedProjectRow = db
+  const linkedProjectRow = await db
     .prepare("SELECT * FROM client_projects WHERE application_id = ?")
-    .get(row.id) as ClientProjectRow | undefined;
+    .get<ClientProjectRow>(row.id);
 
   res.json({
     application: serializeApplication(row),
@@ -1691,15 +1840,15 @@ clientRouter.get("/applications/:id", (req: Request, res: Response) => {
       body: m.body,
       createdAt: m.created_at,
     })),
-    linkedProject: linkedProjectRow ? serializeClientProject(linkedProjectRow) : null,
+    linkedProject: linkedProjectRow ? await serializeClientProject(linkedProjectRow) : null,
   });
 });
 
-clientRouter.patch("/applications/:id", (req: Request, res: Response) => {
+clientRouter.patch("/applications/:id", async (req: Request, res: Response) => {
   const db = getDb();
   const appId = paramStr(req);
   const clientId = req.user!.id;
-  const row = db
+  const row = await db
     .prepare(
       `SELECT a.*, l.owner_id, COALESCE(NULLIF(mp.display_name, ''), 'BriefReady member') AS display_name
        FROM marketplace_applications a
@@ -1707,7 +1856,7 @@ clientRouter.patch("/applications/:id", (req: Request, res: Response) => {
        LEFT JOIN marketplace_profiles mp ON mp.user_id = a.applicant_id
        WHERE a.id = ?`
     )
-    .get(appId) as (ApplicationRow & { owner_id: string }) | undefined;
+    .get<ApplicationRow & { owner_id: string }>(appId);
 
   if (!row) {
     res.status(404).json({ error: "Application not found." });
@@ -1727,26 +1876,32 @@ clientRouter.patch("/applications/:id", (req: Request, res: Response) => {
       res.status(400).json({ error: "Declined applications cannot be shortlisted." });
       return;
     }
-    db.prepare(
-      "UPDATE marketplace_applications SET is_shortlisted = ?, shortlisted_at = ?, updated_at = ? WHERE id = ?"
-    ).run(isShortlisted ? 1 : 0, isShortlisted ? now : null, now, row.id);
+    await db
+      .prepare(
+        "UPDATE marketplace_applications SET is_shortlisted = ?, shortlisted_at = ?, updated_at = ? WHERE id = ?"
+      )
+      .run(isShortlisted ? 1 : 0, isShortlisted ? now : null, now, row.id);
 
     if (isShortlisted) {
-      db.prepare(
-        `INSERT INTO client_shortlisted_freelancers (id, client_id, freelancer_id, listing_id, application_id, note, created_at)
-         VALUES (?, ?, ?, ?, ?, '', ?)
-         ON CONFLICT(client_id, freelancer_id) DO UPDATE SET
-           listing_id = excluded.listing_id,
-           application_id = excluded.application_id`
-      ).run(`sh_${crypto.randomUUID()}`, clientId, row.applicant_id, row.listing_id, row.id, now);
+      await db
+        .prepare(
+          `INSERT INTO client_shortlisted_freelancers (id, client_id, freelancer_id, listing_id, application_id, note, created_at)
+           VALUES (?, ?, ?, ?, ?, '', ?)
+           ON CONFLICT(client_id, freelancer_id) DO UPDATE SET
+             listing_id = excluded.listing_id,
+             application_id = excluded.application_id`
+        )
+        .run(`sh_${crypto.randomUUID()}`, clientId, row.applicant_id, row.listing_id, row.id, now);
     } else {
-      db.prepare(
-        "DELETE FROM client_shortlisted_freelancers WHERE client_id = ? AND freelancer_id = ?"
-      ).run(clientId, row.applicant_id);
+      await db
+        .prepare(
+          "DELETE FROM client_shortlisted_freelancers WHERE client_id = ? AND freelancer_id = ?"
+        )
+        .run(clientId, row.applicant_id);
     }
   }
 
-  let createdOrLinkedProject: ReturnType<typeof serializeClientProject> | null = null;
+  let createdOrLinkedProject: Awaited<ReturnType<typeof serializeClientProject>> | null = null;
 
   if (status !== undefined) {
     if (typeof status !== "string" || !["changes_requested", "accepted", "declined"].includes(status)) {
@@ -1769,44 +1924,48 @@ clientRouter.patch("/applications/:id", (req: Request, res: Response) => {
       note: cleanFeedback,
     });
 
-    db.prepare(
-      `UPDATE marketplace_applications
-       SET status = ?,
-           client_feedback = COALESCE(?, client_feedback),
-           status_history_json = ?,
-           updated_at = ?
-       WHERE id = ?`
-    ).run(status, cleanFeedback ?? null, nextHistory, now, row.id);
+    await db
+      .prepare(
+        `UPDATE marketplace_applications
+         SET status = ?,
+             client_feedback = COALESCE(?, client_feedback),
+             status_history_json = ?,
+             updated_at = ?
+         WHERE id = ?`
+      )
+      .run(status, cleanFeedback ?? null, nextHistory, now, row.id);
 
     if (status === "accepted" && createProject !== false) {
-      const existingProject = db
+      const existingProject = await db
         .prepare("SELECT * FROM client_projects WHERE application_id = ?")
-        .get(row.id) as ClientProjectRow | undefined;
+        .get<ClientProjectRow>(row.id);
       if (existingProject) {
-        createdOrLinkedProject = serializeClientProject(existingProject);
+        createdOrLinkedProject = await serializeClientProject(existingProject);
       } else {
-        const listing = listingById(row.listing_id)!;
+        const listing = (await listingById(row.listing_id))!;
         const projId = `cprj_${crypto.randomUUID()}`;
-        db.prepare(
-          `INSERT INTO client_projects
-            (id, client_id, freelancer_id, listing_id, application_id, title, summary, requirements, status, expected_deadline, budget, timeline, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending_start', ?, ?, ?, ?, ?)`
-        ).run(
-          projId,
-          clientId,
-          row.applicant_id,
-          listing.id,
-          row.id,
-          listing.title,
-          listing.summary,
-          listing.description,
-          listing.deadline ?? null,
-          listing.budget,
-          listing.timeline,
-          now,
-          now
-        );
-        logProjectActivity({
+        await db
+          .prepare(
+            `INSERT INTO client_projects
+              (id, client_id, freelancer_id, listing_id, application_id, title, summary, requirements, status, expected_deadline, budget, timeline, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending_start', ?, ?, ?, ?, ?)`
+          )
+          .run(
+            projId,
+            clientId,
+            row.applicant_id,
+            listing.id,
+            row.id,
+            listing.title,
+            listing.summary,
+            listing.description,
+            listing.deadline ?? null,
+            listing.budget,
+            listing.timeline,
+            now,
+            now
+          );
+        await logProjectActivity({
           projectId: projId,
           actorId: clientId,
           actorName: req.user!.displayName,
@@ -1815,35 +1974,76 @@ clientRouter.patch("/applications/:id", (req: Request, res: Response) => {
           body: `Accepted application from ${row.display_name || "freelancer"} for "${listing.title}".`,
           createdAt: now,
         });
-        const created = db
+        const created = (await db
           .prepare("SELECT * FROM client_projects WHERE id = ?")
-          .get(projId) as unknown as ClientProjectRow;
-        createdOrLinkedProject = serializeClientProject(created);
+          .get(projId)) as unknown as ClientProjectRow;
+        createdOrLinkedProject = await serializeClientProject(created);
+      }
+    }
+
+    if (isPostgresAuthoritative()) {
+      try {
+        const { conversationId } = await resolveConversation({
+          actorId: clientId,
+          contextType: "application",
+          applicationId: row.id,
+        });
+        if (createdOrLinkedProject) {
+          await db
+            .prepare(
+              `UPDATE conversations
+               SET context_type = 'client_project', client_project_id = ?, updated_at = NOW()
+               WHERE id = ?`
+            )
+            .run(createdOrLinkedProject.id, conversationId);
+        }
+        const label =
+          status === "accepted"
+            ? "accepted the application and created a project"
+            : status === "declined"
+              ? "declined the application"
+              : "requested changes to the proposal";
+        await postSystemEventMessage({
+          conversationId,
+          actorId: clientId,
+          body: `${req.user!.displayName || "Client"} ${label}.`,
+          metadata: {
+            event: "application_status_changed",
+            application_id: row.id,
+            status,
+            client_project_id: createdOrLinkedProject?.id ?? null,
+          },
+          clientMessageId: `sys_app_status_${row.id}_${status}`,
+        });
+      } catch {
+        // Non-fatal system event hook
       }
     }
   } else if (cleanFeedback !== undefined) {
-    db.prepare(
-      "UPDATE marketplace_applications SET client_feedback = ?, updated_at = ? WHERE id = ?"
-    ).run(cleanFeedback, now, row.id);
+    await db
+      .prepare(
+        "UPDATE marketplace_applications SET client_feedback = ?, updated_at = ? WHERE id = ?"
+      )
+      .run(cleanFeedback, now, row.id);
   }
 
-  const updated = db
+  const updated = (await db
     .prepare(
       `SELECT a.*, COALESCE(NULLIF(mp.display_name, ''), 'BriefReady member') AS display_name
        FROM marketplace_applications a
        LEFT JOIN marketplace_profiles mp ON mp.user_id = a.applicant_id
        WHERE a.id = ?`
     )
-    .get(row.id) as unknown as ApplicationRow;
+    .get(row.id)) as unknown as ApplicationRow;
 
   const existingProject =
     createdOrLinkedProject ??
-    (() => {
-      const proj = db
+    (await (async () => {
+      const proj = await db
         .prepare("SELECT * FROM client_projects WHERE application_id = ?")
-        .get(row.id) as ClientProjectRow | undefined;
+        .get<ClientProjectRow>(row.id);
       return proj ? serializeClientProject(proj) : null;
-    })();
+    })());
 
   res.json({
     application: serializeApplication(updated),
@@ -1852,15 +2052,15 @@ clientRouter.patch("/applications/:id", (req: Request, res: Response) => {
 });
 
 // 6. CLIENT PROJECTS
-clientRouter.get("/projects", (req: Request, res: Response) => {
+clientRouter.get("/projects", async (req: Request, res: Response) => {
   const db = getDb();
   const clientId = req.user!.id;
   const statusFilter = typeof req.query.status === "string" ? req.query.status.trim() : "all";
   const q = typeof req.query.q === "string" ? req.query.q.trim().toLowerCase() : "";
 
-  const rows = db
+  const rows = (await db
     .prepare("SELECT * FROM client_projects WHERE client_id = ? ORDER BY updated_at DESC")
-    .all(clientId) as unknown as ClientProjectRow[];
+    .all(clientId)) as unknown as ClientProjectRow[];
 
   const counts = {
     all: rows.length,
@@ -1871,7 +2071,7 @@ clientRouter.get("/projects", (req: Request, res: Response) => {
     cancelled: rows.filter((r) => r.status === "cancelled").length,
   };
 
-  let items = rows.map(serializeClientProject);
+  let items = await Promise.all(rows.map(serializeClientProject));
   if (statusFilter !== "all" && VALID_PROJECT_STATUSES.has(statusFilter)) {
     items = items.filter((item) => item.status === statusFilter);
   }
@@ -1887,7 +2087,7 @@ clientRouter.get("/projects", (req: Request, res: Response) => {
   res.json({ projects: items, counts });
 });
 
-clientRouter.post("/projects", (req: Request, res: Response) => {
+clientRouter.post("/projects", async (req: Request, res: Response) => {
   const clientId = req.user!.id;
   const body = req.body ?? {};
   const title = typeof body.title === "string" ? body.title.trim() : "";
@@ -1928,16 +2128,16 @@ clientRouter.post("/projects", (req: Request, res: Response) => {
 
   const db = getDb();
   if (listingId) {
-    const owned = assertOwnedListing(listingId, clientId, res);
+    const owned = await assertOwnedListing(listingId, clientId, res);
     if (!owned) return;
   }
   if (applicationId) {
-    const appRow = db
+    const appRow = await db
       .prepare(
         `SELECT a.*, l.owner_id FROM marketplace_applications a
          JOIN marketplace_listings l ON l.id = a.listing_id WHERE a.id = ?`
       )
-      .get(applicationId) as (ApplicationRow & { owner_id: string }) | undefined;
+      .get<ApplicationRow & { owner_id: string }>(applicationId);
     if (!appRow || appRow.owner_id !== clientId) {
       res.status(404).json({ error: "Referenced application not found." });
       return;
@@ -1946,7 +2146,8 @@ clientRouter.post("/projects", (req: Request, res: Response) => {
   }
   if (freelancerId) {
     const canAssign =
-      isDiscoverableFreelancer(freelancerId) || hasAppliedToClient(freelancerId, clientId);
+      (await isDiscoverableFreelancer(freelancerId)) ||
+      (await hasAppliedToClient(freelancerId, clientId));
     if (!canAssign || freelancerId === clientId) {
       res.status(400).json({ error: "Selected freelancer cannot be assigned to this project." });
       return;
@@ -1956,33 +2157,35 @@ clientRouter.post("/projects", (req: Request, res: Response) => {
   const id = `cprj_${crypto.randomUUID()}`;
   const now = new Date().toISOString();
   try {
-    db.prepare(
-      `INSERT INTO client_projects
-        (id, client_id, freelancer_id, listing_id, application_id, title, summary, requirements, status, start_date, expected_deadline, budget, timeline, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      id,
-      clientId,
-      freelancerId,
-      listingId,
-      applicationId,
-      title,
-      summary,
-      requirements,
-      status,
-      startDate,
-      expectedDeadline,
-      budget,
-      timeline,
-      now,
-      now
-    );
+    await db
+      .prepare(
+        `INSERT INTO client_projects
+          (id, client_id, freelancer_id, listing_id, application_id, title, summary, requirements, status, start_date, expected_deadline, budget, timeline, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        clientId,
+        freelancerId,
+        listingId,
+        applicationId,
+        title,
+        summary,
+        requirements,
+        status,
+        startDate,
+        expectedDeadline,
+        budget,
+        timeline,
+        now,
+        now
+      );
   } catch {
     res.status(409).json({ error: "A project already exists for this application." });
     return;
   }
 
-  logProjectActivity({
+  await logProjectActivity({
     projectId: id,
     actorId: clientId,
     actorName: req.user!.displayName,
@@ -1992,48 +2195,48 @@ clientRouter.post("/projects", (req: Request, res: Response) => {
     createdAt: now,
   });
 
-  const created = db
+  const created = (await db
     .prepare("SELECT * FROM client_projects WHERE id = ?")
-    .get(id) as unknown as ClientProjectRow;
-  res.status(201).json({ project: serializeClientProject(created) });
+    .get(id)) as unknown as ClientProjectRow;
+  res.status(201).json({ project: await serializeClientProject(created) });
 });
 
-clientRouter.get("/projects/:id", (req: Request, res: Response) => {
-  const row = assertOwnedProject(paramStr(req), req.user!.id, res);
+clientRouter.get("/projects/:id", async (req: Request, res: Response) => {
+  const row = await assertOwnedProject(paramStr(req), req.user!.id, res);
   if (!row) return;
 
   const db = getDb();
-  const freelancerProfile = row.freelancer_id ? profileForClient(row.freelancer_id) : null;
-  const listingRow = row.listing_id ? listingById(row.listing_id) : undefined;
-  const listing = listingRow ? serializeListing(listingRow) : null;
+  const freelancerProfile = row.freelancer_id ? await profileForClient(row.freelancer_id) : null;
+  const listingRow = row.listing_id ? await listingById(row.listing_id) : undefined;
+  const listing = listingRow ? await serializeListing(listingRow) : null;
   const applicationRow = row.application_id
-    ? (db
+    ? await db
         .prepare(
           `SELECT a.*, COALESCE(NULLIF(mp.display_name, ''), 'BriefReady member') AS display_name
            FROM marketplace_applications a
            LEFT JOIN marketplace_profiles mp ON mp.user_id = a.applicant_id
            WHERE a.id = ?`
         )
-        .get(row.application_id) as ApplicationRow | undefined)
+        .get<ApplicationRow>(row.application_id)
     : undefined;
-  const activity = db
+  const activity = await db
     .prepare(
       "SELECT * FROM client_project_activity WHERE client_project_id = ? ORDER BY created_at DESC"
     )
-    .all(row.id) as Array<{
-    id: string;
-    client_project_id: string;
-    actor_id: string;
-    actor_name: string;
-    actor_role: string;
-    event_type: string;
-    title: string;
-    body: string;
-    created_at: string;
-  }>;
+    .all<{
+      id: string;
+      client_project_id: string;
+      actor_id: string;
+      actor_name: string;
+      actor_role: string;
+      event_type: string;
+      title: string;
+      body: string;
+      created_at: string;
+    }>(row.id);
 
   res.json({
-    project: serializeClientProject(row),
+    project: await serializeClientProject(row),
     freelancerProfile,
     listing,
     application: applicationRow ? serializeApplication(applicationRow) : null,
@@ -2052,8 +2255,8 @@ clientRouter.get("/projects/:id", (req: Request, res: Response) => {
   });
 });
 
-clientRouter.patch("/projects/:id", (req: Request, res: Response) => {
-  const row = assertOwnedProject(paramStr(req), req.user!.id, res);
+clientRouter.patch("/projects/:id", async (req: Request, res: Response) => {
+  const row = await assertOwnedProject(paramStr(req), req.user!.id, res);
   if (!row) return;
 
   const body = req.body ?? {};
@@ -2109,25 +2312,27 @@ clientRouter.patch("/projects/:id", (req: Request, res: Response) => {
 
   const now = new Date().toISOString();
   const db = getDb();
-  db.prepare(
-    `UPDATE client_projects
-     SET title = ?, summary = ?, requirements = ?, status = ?, start_date = ?, expected_deadline = ?, budget = ?, timeline = ?, updated_at = ?
-     WHERE id = ?`
-  ).run(
-    nextTitle,
-    nextSummary,
-    nextRequirements,
-    nextStatus,
-    nextStartDate,
-    nextExpectedDeadline,
-    nextBudget,
-    nextTimeline,
-    now,
-    row.id
-  );
+  await db
+    .prepare(
+      `UPDATE client_projects
+       SET title = ?, summary = ?, requirements = ?, status = ?, start_date = ?, expected_deadline = ?, budget = ?, timeline = ?, updated_at = ?
+       WHERE id = ?`
+    )
+    .run(
+      nextTitle,
+      nextSummary,
+      nextRequirements,
+      nextStatus,
+      nextStartDate,
+      nextExpectedDeadline,
+      nextBudget,
+      nextTimeline,
+      now,
+      row.id
+    );
 
   if (nextStatus !== row.status) {
-    logProjectActivity({
+    await logProjectActivity({
       projectId: row.id,
       actorId: req.user!.id,
       actorName: req.user!.displayName,
@@ -2140,7 +2345,7 @@ clientRouter.patch("/projects/:id", (req: Request, res: Response) => {
       createdAt: now,
     });
   } else {
-    logProjectActivity({
+    await logProjectActivity({
       projectId: row.id,
       actorId: req.user!.id,
       actorName: req.user!.displayName,
@@ -2151,14 +2356,14 @@ clientRouter.patch("/projects/:id", (req: Request, res: Response) => {
     });
   }
 
-  const updated = db
+  const updated = (await db
     .prepare("SELECT * FROM client_projects WHERE id = ?")
-    .get(row.id) as unknown as ClientProjectRow;
-  res.json({ project: serializeClientProject(updated) });
+    .get(row.id)) as unknown as ClientProjectRow;
+  res.json({ project: await serializeClientProject(updated) });
 });
 
-clientRouter.post("/projects/:id/activity", (req: Request, res: Response) => {
-  const row = assertOwnedProject(paramStr(req), req.user!.id, res);
+clientRouter.post("/projects/:id/activity", async (req: Request, res: Response) => {
+  const row = await assertOwnedProject(paramStr(req), req.user!.id, res);
   if (!row) return;
 
   const title =
@@ -2173,7 +2378,7 @@ clientRouter.post("/projects/:id/activity", (req: Request, res: Response) => {
   }
 
   const now = new Date().toISOString();
-  const id = logProjectActivity({
+  const id = await logProjectActivity({
     projectId: row.id,
     actorId: req.user!.id,
     actorName: req.user!.displayName,
@@ -2183,7 +2388,7 @@ clientRouter.post("/projects/:id/activity", (req: Request, res: Response) => {
     body,
     createdAt: now,
   });
-  getDb().prepare("UPDATE client_projects SET updated_at = ? WHERE id = ?").run(now, row.id);
+  await getDb().prepare("UPDATE client_projects SET updated_at = ? WHERE id = ?").run(now, row.id);
 
   res.status(201).json({
     activityItem: {
@@ -2201,10 +2406,33 @@ clientRouter.post("/projects/:id/activity", (req: Request, res: Response) => {
 });
 
 // 7. CLIENT CONVERSATIONS
-clientRouter.get("/conversations", (req: Request, res: Response) => {
+clientRouter.get("/conversations", async (req: Request, res: Response) => {
   const db = getDb();
   const clientId = req.user!.id;
-  const rows = db
+  if (isPostgresAuthoritative()) {
+    const unified = await listConversations({ userId: clientId, filter: "all", limit: 100 });
+    res.json({
+      conversations: unified.map((c) => ({
+        conversationId: c.id,
+        applicationId: c.applicationId ?? c.id,
+        listingId: c.listingId,
+        listingTitle: c.title,
+        freelancerId: c.otherParticipant.userId,
+        freelancerName: c.otherParticipant.displayName,
+        applicationStatus: c.applicationStatus ?? "active",
+        isShortlisted: false,
+        lastMessage: c.lastMessagePreview,
+        lastMessageAt: c.lastMessageAt ?? c.updatedAt,
+        lastSenderId: c.lastSenderId,
+        messageCount: c.revision,
+        unreadCount: c.unreadCount,
+        contextType: c.contextType,
+        clientProjectId: c.clientProjectId,
+      })),
+    });
+    return;
+  }
+  const rows = (await db
     .prepare(
       `SELECT a.*, l.title AS listing_title,
               COALESCE(NULLIF(mp.display_name, ''), 'BriefReady member') AS display_name
@@ -2213,46 +2441,50 @@ clientRouter.get("/conversations", (req: Request, res: Response) => {
        LEFT JOIN marketplace_profiles mp ON mp.user_id = a.applicant_id
        WHERE l.owner_id = ?`
     )
-    .all(clientId) as unknown as Array<ApplicationRow & { listing_title: string }>;
+    .all(clientId)) as unknown as Array<ApplicationRow & { listing_title: string }>;
 
-  const conversations = rows.map((app) => {
-    const lastMsg = db
-      .prepare(
-        `SELECT body, created_at, sender_id
-         FROM marketplace_messages
-         WHERE application_id = ?
-         ORDER BY created_at DESC LIMIT 1`
-      )
-      .get(app.id) as { body: string; created_at: string; sender_id: string } | undefined;
-    const msgCount = (
-      db
-        .prepare("SELECT COUNT(*) AS total FROM marketplace_messages WHERE application_id = ?")
-        .get(app.id) as { total: number }
-    ).total;
-    return {
-      applicationId: app.id,
-      listingId: app.listing_id,
-      listingTitle: app.listing_title,
-      freelancerId: app.applicant_id,
-      freelancerName: app.display_name || "BriefReady member",
-      applicationStatus: app.status,
-      isShortlisted: Boolean(app.is_shortlisted),
-      lastMessage: lastMsg?.body ?? null,
-      lastMessageAt: lastMsg?.created_at ?? app.updated_at,
-      lastSenderId: lastMsg?.sender_id ?? null,
-      messageCount: msgCount,
-      unreadCount: countUnreadForApplication(app.id, app.applicant_id, app.client_last_read_at),
-    };
-  });
+  const conversations = await Promise.all(
+    rows.map(async (app) => {
+      const lastMsg = await db
+        .prepare(
+          `SELECT body, created_at, sender_id
+           FROM marketplace_messages
+           WHERE application_id = ?
+           ORDER BY created_at DESC LIMIT 1`
+        )
+        .get<{ body: string; created_at: string; sender_id: string }>(app.id);
+      const msgCount = Number(
+        (
+          (await db
+            .prepare("SELECT COUNT(*) AS total FROM marketplace_messages WHERE application_id = ?")
+            .get<{ total: number }>(app.id))!
+        ).total
+      );
+      return {
+        applicationId: app.id,
+        listingId: app.listing_id,
+        listingTitle: app.listing_title,
+        freelancerId: app.applicant_id,
+        freelancerName: app.display_name || "BriefReady member",
+        applicationStatus: app.status,
+        isShortlisted: Boolean(app.is_shortlisted),
+        lastMessage: lastMsg?.body ?? null,
+        lastMessageAt: lastMsg?.created_at ?? app.updated_at,
+        lastSenderId: lastMsg?.sender_id ?? null,
+        messageCount: msgCount,
+        unreadCount: await countUnreadForApplication(app.id, app.applicant_id, app.client_last_read_at),
+      };
+    })
+  );
 
   conversations.sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt));
   res.json({ conversations });
 });
 
-clientRouter.get("/conversations/:applicationId/messages", (req: Request, res: Response) => {
+clientRouter.get("/conversations/:applicationId/messages", async (req: Request, res: Response) => {
   const db = getDb();
   const applicationId = paramStr(req, "applicationId");
-  const app = db
+  const app = await db
     .prepare(
       `SELECT a.*, l.owner_id, COALESCE(NULLIF(mp.display_name, ''), 'BriefReady member') AS display_name
        FROM marketplace_applications a
@@ -2260,20 +2492,52 @@ clientRouter.get("/conversations/:applicationId/messages", (req: Request, res: R
        LEFT JOIN marketplace_profiles mp ON mp.user_id = a.applicant_id
        WHERE a.id = ?`
     )
-    .get(applicationId) as (ApplicationRow & { owner_id: string }) | undefined;
+    .get<ApplicationRow & { owner_id: string }>(applicationId);
 
   if (!app || app.owner_id !== req.user!.id) {
     res.status(404).json({ error: "Conversation not found." });
     return;
   }
 
-  const now = new Date().toISOString();
-  db.prepare("UPDATE marketplace_applications SET client_last_read_at = ? WHERE id = ?").run(
-    now,
-    app.id
-  );
+  if (isPostgresAuthoritative()) {
+    const { conversationId } = await resolveConversation({
+      actorId: req.user!.id,
+      contextType: "application",
+      applicationId: app.id,
+    });
+    const { messages } = await getConversationMessages({
+      conversationId,
+      userId: req.user!.id,
+      limit: 100,
+    });
+    await markRead({ conversationId, userId: req.user!.id });
+    const linkedProject = await db
+      .prepare("SELECT id FROM client_projects WHERE application_id = ?")
+      .get<{ id: string }>(app.id);
+    res.json({
+      conversationId,
+      application: serializeApplication(app),
+      listing: await serializeListing((await listingById(app.listing_id))!),
+      profile: await profileForClient(app.applicant_id),
+      linkedProjectId: linkedProject?.id ?? null,
+      messages: messages.map((m) => ({
+        id: m.id,
+        applicationId: app.id,
+        senderId: m.senderId,
+        senderName: m.senderName,
+        body: m.isDeleted ? "" : m.body,
+        createdAt: m.createdAt,
+      })),
+    });
+    return;
+  }
 
-  const messages = db
+  const now = new Date().toISOString();
+  await db
+    .prepare("UPDATE marketplace_applications SET client_last_read_at = ? WHERE id = ?")
+    .run(now, app.id);
+
+  const messages = await db
     .prepare(
       `SELECT m.*, COALESCE(NULLIF(mp.display_name, ''), 'BriefReady member') AS display_name
        FROM marketplace_messages m
@@ -2281,23 +2545,23 @@ clientRouter.get("/conversations/:applicationId/messages", (req: Request, res: R
        WHERE m.application_id = ?
        ORDER BY m.created_at ASC`
     )
-    .all(app.id) as Array<{
-    id: string;
-    application_id: string;
-    sender_id: string;
-    body: string;
-    created_at: string;
-    display_name: string;
-  }>;
+    .all<{
+      id: string;
+      application_id: string;
+      sender_id: string;
+      body: string;
+      created_at: string;
+      display_name: string;
+    }>(app.id);
 
-  const linkedProject = db
+  const linkedProject = await db
     .prepare("SELECT id FROM client_projects WHERE application_id = ?")
-    .get(app.id) as { id: string } | undefined;
+    .get<{ id: string }>(app.id);
 
   res.json({
     application: serializeApplication(app),
-    listing: serializeListing(listingById(app.listing_id)!),
-    profile: profileForClient(app.applicant_id),
+    listing: await serializeListing((await listingById(app.listing_id))!),
+    profile: await profileForClient(app.applicant_id),
     linkedProjectId: linkedProject?.id ?? null,
     messages: messages.map((m) => ({
       id: m.id,
@@ -2310,16 +2574,16 @@ clientRouter.get("/conversations/:applicationId/messages", (req: Request, res: R
   });
 });
 
-clientRouter.post("/conversations/:applicationId/messages", (req: Request, res: Response) => {
+clientRouter.post("/conversations/:applicationId/messages", async (req: Request, res: Response) => {
   const db = getDb();
   const applicationId = paramStr(req, "applicationId");
-  const app = db
+  const app = await db
     .prepare(
       `SELECT a.*, l.owner_id FROM marketplace_applications a
        JOIN marketplace_listings l ON l.id = a.listing_id
        WHERE a.id = ?`
     )
-    .get(applicationId) as (ApplicationRow & { owner_id: string }) | undefined;
+    .get<ApplicationRow & { owner_id: string }>(applicationId);
 
   if (!app || app.owner_id !== req.user!.id) {
     res.status(404).json({ error: "Conversation not found." });
@@ -2332,15 +2596,42 @@ clientRouter.post("/conversations/:applicationId/messages", (req: Request, res: 
     return;
   }
 
+  if (isPostgresAuthoritative()) {
+    const { conversationId } = await resolveConversation({
+      actorId: req.user!.id,
+      contextType: "application",
+      applicationId: app.id,
+    });
+    const { message } = await sendMessage({
+      conversationId,
+      senderId: req.user!.id,
+      clientMessageId:
+        typeof req.body?.clientMessageId === "string" ? req.body.clientMessageId : null,
+      body,
+    });
+    res.status(201).json({
+      message: {
+        id: message.id,
+        applicationId: app.id,
+        senderId: message.senderId,
+        senderName: message.senderName,
+        body: message.body,
+        createdAt: message.createdAt,
+      },
+    });
+    return;
+  }
+
   const id = `msg_${crypto.randomUUID()}`;
   const createdAt = new Date().toISOString();
-  db.prepare(
-    "INSERT INTO marketplace_messages (id, application_id, sender_id, body, created_at) VALUES (?, ?, ?, ?, ?)"
-  ).run(id, app.id, req.user!.id, body, createdAt);
-  db.prepare("UPDATE marketplace_applications SET client_last_read_at = ? WHERE id = ?").run(
-    createdAt,
-    app.id
-  );
+  await db
+    .prepare(
+      "INSERT INTO marketplace_messages (id, application_id, sender_id, body, created_at) VALUES (?, ?, ?, ?, ?)"
+    )
+    .run(id, app.id, req.user!.id, body, createdAt);
+  await db
+    .prepare("UPDATE marketplace_applications SET client_last_read_at = ? WHERE id = ?")
+    .run(createdAt, app.id);
 
   const senderName = (req.user!.displayName || "").trim() || "Client";
   res.status(201).json({
@@ -2356,26 +2647,24 @@ clientRouter.post("/conversations/:applicationId/messages", (req: Request, res: 
 });
 
 // 8. CLIENT PROFILE
-clientRouter.get("/profile", (req: Request, res: Response) => {
+clientRouter.get("/profile", async (req: Request, res: Response) => {
   const db = getDb();
   const userId = req.user!.id;
-  const row = db
+  const row = await db
     .prepare("SELECT * FROM client_profiles WHERE user_id = ?")
-    .get(userId) as
-    | {
-        user_id: string;
-        full_name: string;
-        organization_name: string;
-        client_type: string;
-        industry: string;
-        location: string;
-        description: string;
-        website: string;
-        contact_preferences_json: string;
-        created_at: string;
-        updated_at: string;
-      }
-    | undefined;
+    .get<{
+      user_id: string;
+      full_name: string;
+      organization_name: string;
+      client_type: string;
+      industry: string;
+      location: string;
+      description: string;
+      website: string;
+      contact_preferences_json: string;
+      created_at: string;
+      updated_at: string;
+    }>(userId);
 
   const prefs = parseJson<{
     preferredChannel?: string;
@@ -2410,13 +2699,13 @@ clientRouter.get("/profile", (req: Request, res: Response) => {
   });
 });
 
-clientRouter.put("/profile", (req: Request, res: Response) => {
+clientRouter.put("/profile", async (req: Request, res: Response) => {
   const db = getDb();
   const userId = req.user!.id;
   const body = req.body ?? {};
-  const existing = db
+  const existing = await db
     .prepare("SELECT created_at FROM client_profiles WHERE user_id = ?")
-    .get(userId) as { created_at: string } | undefined;
+    .get<{ created_at: string }>(userId);
 
   const fullName =
     typeof body.fullName === "string" && body.fullName.trim()
@@ -2451,35 +2740,37 @@ clientRouter.put("/profile", (req: Request, res: Response) => {
   const now = new Date().toISOString();
   const createdAt = existing?.created_at || now;
 
-  db.prepare(
-    `INSERT INTO client_profiles
-      (user_id, full_name, organization_name, client_type, industry, location, description, website, contact_preferences_json, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(user_id) DO UPDATE SET
-       full_name = excluded.full_name,
-       organization_name = excluded.organization_name,
-       client_type = excluded.client_type,
-       industry = excluded.industry,
-       location = excluded.location,
-       description = excluded.description,
-       website = excluded.website,
-       contact_preferences_json = excluded.contact_preferences_json,
-       updated_at = excluded.updated_at`
-  ).run(
-    userId,
-    fullName,
-    organizationName,
-    clientType,
-    industry,
-    location,
-    description,
-    website,
-    JSON.stringify(contactPreferences),
-    createdAt,
-    now
-  );
+  await db
+    .prepare(
+      `INSERT INTO client_profiles
+        (user_id, full_name, organization_name, client_type, industry, location, description, website, contact_preferences_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         full_name = excluded.full_name,
+         organization_name = excluded.organization_name,
+         client_type = excluded.client_type,
+         industry = excluded.industry,
+         location = excluded.location,
+         description = excluded.description,
+         website = excluded.website,
+         contact_preferences_json = excluded.contact_preferences_json,
+         updated_at = excluded.updated_at`
+    )
+    .run(
+      userId,
+      fullName,
+      organizationName,
+      clientType,
+      industry,
+      location,
+      description,
+      website,
+      JSON.stringify(contactPreferences),
+      createdAt,
+      now
+    );
 
-  syncMarketplaceIdentity(userId, organizationName || fullName, "client");
+  await syncMarketplaceIdentity(userId, organizationName || fullName, "client");
 
   res.json({
     profile: {
@@ -2516,5 +2807,9 @@ clientRouter.use((err: unknown, _req: Request, res: Response, _next: NextFunctio
     res.status(400).json({ error: err.message });
     return;
   }
+  console.error(
+    "[BriefReady:ClientError]",
+    err instanceof Error ? err.stack || err.message : String(err)
+  );
   res.status(500).json({ error: "Client workspace request failed." });
 });

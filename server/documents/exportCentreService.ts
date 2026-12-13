@@ -337,11 +337,11 @@ function parseTableHtmlToDocx(
   });
 }
 
-function parseElementToDocxBlocks(
+async function parseElementToDocxBlocks(
   el: VisualEditableElement,
   rep: VisualDocumentRepresentationV1,
   warnings: Set<string>
-): Array<Paragraph | Table> {
+): Promise<Array<Paragraph | Table>> {
   const out: Array<Paragraph | Table> = [];
   const app = rep.appearance;
   const primaryHex = cleanDocxHex(app?.primaryColor, "FE695A");
@@ -401,7 +401,7 @@ function parseElementToDocxBlocks(
 
     if (el.assetId) {
       try {
-        const asset = readFileAssetBuffer(el.assetId);
+        const asset = await readFileAssetBuffer(el.assetId);
         imgBuf = asset.buffer;
         if (asset.meta.content_type.includes("jpeg") || asset.meta.content_type.includes("jpg")) {
           imgType = "jpg";
@@ -530,7 +530,7 @@ function parseElementToDocxBlocks(
     const inner = m[3] || "";
     // Skip nested block wrappers that only wrap inner <div/p> blocks
     if (tag === "div" && /<(h[1-4]|p|blockquote|li|table)\b/i.test(inner)) {
-      const nested = parseElementToDocxBlocks(
+      const nested = await parseElementToDocxBlocks(
         { ...el, html: inner },
         rep,
         warnings
@@ -665,8 +665,8 @@ async function _legacyRenderVisualDocToDocx(
         const sameRow = Math.abs(cCur.y - cNext.y) < 22;
         const nonOverlapping = cCur.x + cCur.w <= cNext.x + 12;
         if (sameRow && nonOverlapping) {
-          const leftBlocks = parseElementToDocxBlocks(cur, rep, warnings);
-          const rightBlocks = parseElementToDocxBlocks(next, rep, warnings);
+          const leftBlocks = await parseElementToDocxBlocks(cur, rep, warnings);
+          const rightBlocks = await parseElementToDocxBlocks(next, rep, warnings);
           if (leftBlocks.length > 0 || rightBlocks.length > 0) {
             children.push(
               new Table({
@@ -706,7 +706,7 @@ async function _legacyRenderVisualDocToDocx(
           }
         }
       }
-      children.push(...parseElementToDocxBlocks(cur, rep, warnings));
+      children.push(...(await parseElementToDocxBlocks(cur, rep, warnings)));
       i += 1;
     }
   }
@@ -1082,7 +1082,7 @@ export async function exportVisualOrPdfDocument(input: {
   imageDpi?: 96 | 150 | 200;
   flattenAnnotations?: boolean;
 }): Promise<ExportCentreResult> {
-  const auth = getAuthorizedDocument(input.documentId, input.ownerId);
+  const auth = await getAuthorizedDocument(input.documentId, input.ownerId);
   if (!auth) {
     throw new ExportCentreError(404, "Document not found.");
   }
@@ -1100,7 +1100,7 @@ export async function exportVisualOrPdfDocument(input: {
     if (!pdfAssetId) {
       throw new ExportCentreError(404, "PDF file asset not found.");
     }
-    const { buffer: rawPdf } = readFileAssetBuffer(pdfAssetId);
+    const { buffer: rawPdf } = await readFileAssetBuffer(pdfAssetId);
 
     if (input.format === "pdf") {
       const srcDoc = await PDFDocument.load(rawPdf);
@@ -1121,7 +1121,7 @@ export async function exportVisualOrPdfDocument(input: {
         }
       }
       const fname = sanitizeExportFilename(input.filename, baseName, "pdf");
-      const asset = saveFileAsset({
+      const asset = await saveFileAsset({
         ownerId: input.ownerId,
         projectId: doc.projectId,
         buffer: outPdf,
@@ -1154,7 +1154,7 @@ export async function exportVisualOrPdfDocument(input: {
   let effectiveTitle = doc.title;
 
   if (input.documentVersionId) {
-    const ver = getDocumentVersion(doc.id, input.documentVersionId, input.ownerId);
+    const ver = await getDocumentVersion(doc.id, input.documentVersionId, input.ownerId);
     if (!ver || ver === "forbidden") {
       throw new ExportCentreError(404, "Historical version not found.");
     }
@@ -1194,7 +1194,7 @@ export async function exportVisualOrPdfDocument(input: {
     if (input.documentVersionId || !nativeJson.pdfNeedsSync) {
       if (sourcePdfAssetId) {
         try {
-          pdfBuffer = readFileAssetBuffer(sourcePdfAssetId).buffer;
+          pdfBuffer = (await readFileAssetBuffer(sourcePdfAssetId)).buffer;
         } catch {
           pdfBuffer = null;
         }
@@ -1265,7 +1265,7 @@ export async function exportVisualOrPdfDocument(input: {
     throw new ExportCentreError(400, `Unsupported export format: ${input.format}`);
   }
 
-  const asset = saveFileAsset({
+  const asset = await saveFileAsset({
     ownerId: input.ownerId,
     projectId: doc.projectId,
     buffer: outBuffer,
@@ -1664,7 +1664,7 @@ export async function exportProjectStructuredData(input: {
   worksheets?: ProjectWorksheetKey[];
   csvCollections?: CsvCollectionKey[];
 }): Promise<ExportCentreResult> {
-  const data = ProjectDocumentDataService.getProjectDocumentData(
+  const data = await ProjectDocumentDataService.getProjectDocumentData(
     input.projectId,
     input.ownerId
   );
@@ -1721,7 +1721,7 @@ export async function exportProjectStructuredData(input: {
     throw new ExportCentreError(400, `Unsupported data export format: ${input.format}`);
   }
 
-  const asset = saveFileAsset({
+  const asset = await saveFileAsset({
     ownerId: input.ownerId,
     projectId: input.projectId,
     buffer: outBuffer,
@@ -1793,7 +1793,7 @@ export async function exportCentreBundle(input: {
         pageRange: input.pageRange,
         imageDpi: input.imageDpi,
       });
-      const { buffer } = readFileAssetBuffer(res.assetId);
+      const { buffer } = await readFileAssetBuffer(res.assetId);
       zip.file(`document/${res.filename}`, buffer);
       docRevision = res.draftRevision;
       res.warnings.forEach((w) => allWarnings.add(w));
@@ -1816,7 +1816,7 @@ export async function exportCentreBundle(input: {
       worksheets: input.worksheets,
       csvCollections: input.csvCollections,
     });
-    const { buffer } = readFileAssetBuffer(res.assetId);
+    const { buffer } = await readFileAssetBuffer(res.assetId);
     zip.file(`project-data/${res.filename}`, buffer);
     manifestItems.push({
       category: "project_data",
@@ -1845,7 +1845,7 @@ export async function exportCentreBundle(input: {
     "briefready-export-bundle",
     "zip"
   );
-  const asset = saveFileAsset({
+  const asset = await saveFileAsset({
     ownerId: input.ownerId,
     projectId: input.projectId,
     buffer: zipBuf,
@@ -1867,9 +1867,9 @@ export async function exportCentreBundle(input: {
   };
 }
 
-export function getAuthorizedExportAsset(assetId: string, ownerId: string) {
+export async function getAuthorizedExportAsset(assetId: string, ownerId: string) {
   try {
-    const { meta, buffer } = readFileAssetBuffer(assetId);
+    const { meta, buffer } = await readFileAssetBuffer(assetId);
     if (meta.owner_id !== ownerId) {
       return "forbidden" as const;
     }

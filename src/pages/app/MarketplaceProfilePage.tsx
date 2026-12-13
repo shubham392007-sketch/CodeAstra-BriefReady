@@ -40,10 +40,14 @@ export const MarketplaceProfilePage: React.FC = () => {
   const { isAuthenticated, loading: authLoading } = useAuth();
   const [profile, setProfile] = useState(blankProfile);
   const [skillsText, setSkillsText] = useState("");
+  const [categoriesText, setCategoriesText] = useState("");
+  const [languagesText, setLanguagesText] = useState("");
+  const [hourlyRateText, setHourlyRateText] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
+  const [statusMessage, setStatusMessage] = useState("");
 
   useEffect(() => {
     if (authLoading) return;
@@ -56,6 +60,9 @@ export const MarketplaceProfilePage: React.FC = () => {
       .then((data) => {
         setProfile(data);
         setSkillsText(data.skills.join(", "));
+        setCategoriesText((data.categories ?? []).join(", "));
+        setLanguagesText((data.languages ?? []).join(", "));
+        setHourlyRateText(data.hourlyRate ? String(data.hourlyRate) : "");
       })
       .catch((err) => setError(err instanceof Error ? err.message : "Could not load your profile."))
       .finally(() => setLoading(false));
@@ -68,24 +75,45 @@ export const MarketplaceProfilePage: React.FC = () => {
     }));
   };
 
-  const save = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const saveWithVisibility = async (nextVisible?: boolean) => {
     setSaving(true);
     setError("");
     setSaved(false);
+    setStatusMessage("");
+    const targetVisible =
+      nextVisible !== undefined ? nextVisible : profile.allowClientViewProfile;
     try {
       const next = await saveMarketplaceProfile({
         ...profile,
+        allowClientViewProfile: targetVisible,
+        hourlyRate: hourlyRateText.trim() ? Number(hourlyRateText) : null,
+        categories: categoriesText.split(",").map((item) => item.trim()).filter(Boolean),
+        languages: languagesText.split(",").map((item) => item.trim()).filter(Boolean),
         skills: skillsText.split(",").map((item) => item.trim()).filter(Boolean),
       });
       setProfile(next);
       setSkillsText(next.skills.join(", "));
+      setCategoriesText((next.categories ?? []).join(", "));
+      setLanguagesText((next.languages ?? []).join(", "));
+      setHourlyRateText(next.hourlyRate ? String(next.hourlyRate) : "");
       setSaved(true);
+      setStatusMessage(
+        nextVisible === true
+          ? "Profile published! Clients can now discover you in the Freelancer Marketplace."
+          : nextVisible === false
+            ? "Profile unpublished. It is now hidden from client discovery."
+            : "Profile saved. Your sharing preferences are updated."
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save your profile.");
     } finally {
       setSaving(false);
     }
+  };
+
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    await saveWithVisibility();
   };
 
   return (
@@ -106,15 +134,32 @@ export const MarketplaceProfilePage: React.FC = () => {
       ) : (
         <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
           <form onSubmit={save} className="rounded-xl border-2 border-ink bg-cream-2 p-5 shadow-sticker sm:p-7">
-            <div className="flex items-center gap-3">
-              <span className="inline-flex h-11 w-11 items-center justify-center rounded-full border-2 border-ink bg-haldi"><Sparkles size={19} /></span>
-              <div>
-                <p className="font-mono text-[9px] font-bold uppercase tracking-widest text-ink/55">Marketplace identity</p>
-                <h2 className="font-display text-2xl uppercase">{profile.displayName}</h2>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <span className="inline-flex h-11 w-11 items-center justify-center rounded-full border-2 border-ink bg-haldi"><Sparkles size={19} /></span>
+                <div>
+                  <p className="font-mono text-[9px] font-bold uppercase tracking-widest text-ink/55">Marketplace identity</p>
+                  <h2 className="font-display text-2xl uppercase">{profile.displayName}</h2>
+                </div>
               </div>
+              <span
+                className={`rounded-full border-[1.5px] border-ink px-3 py-1 font-mono text-[10px] font-bold uppercase ${
+                  profile.allowClientViewProfile
+                    ? "bg-tint-confirmed text-ink"
+                    : "bg-white text-ink/70"
+                }`}
+              >
+                {profile.allowClientViewProfile ? "Published · Discoverable" : "Private · Not Listed"}
+              </span>
             </div>
 
             <div className="mt-5 grid gap-4 sm:grid-cols-2">
+              <Field label="Display name">
+                <input maxLength={100} value={profile.displayName} onChange={(e) => setProfile((old) => ({ ...old, displayName: e.target.value }))} placeholder="Your public display name" />
+              </Field>
+              <Field label="Hourly rate (INR) · optional">
+                <input type="number" min={0} value={hourlyRateText} onChange={(e) => setHourlyRateText(e.target.value)} placeholder="e.g. 1800" />
+              </Field>
               <Field label="Professional headline">
                 <input maxLength={120} value={profile.headline} onChange={(e) => setProfile((old) => ({ ...old, headline: e.target.value }))} placeholder="e.g. Product designer building useful tools" />
               </Field>
@@ -132,6 +177,12 @@ export const MarketplaceProfilePage: React.FC = () => {
               </Field>
               <Field label="Skills · comma separated">
                 <input value={skillsText} onChange={(e) => setSkillsText(e.target.value)} placeholder="React, product design, copywriting" />
+              </Field>
+              <Field label="Categories · comma separated">
+                <input value={categoriesText} onChange={(e) => setCategoriesText(e.target.value)} placeholder="Web Development, UI/UX Design" />
+              </Field>
+              <Field label="Languages · comma separated">
+                <input value={languagesText} onChange={(e) => setLanguagesText(e.target.value)} placeholder="English, Hindi" />
               </Field>
               <div className="sm:col-span-2">
                 <Field label="Bio">
@@ -189,8 +240,29 @@ export const MarketplaceProfilePage: React.FC = () => {
             </div>
 
             {error && <p role="alert" className="mt-4 rounded-md border border-ink bg-tint-conflicting p-3 font-ui text-xs font-semibold">{error}</p>}
-            {saved && <p role="status" className="mt-4 rounded-md border border-ink bg-tint-confirmed p-3 font-ui text-xs font-semibold">Profile saved. Your sharing preferences are updated.</p>}
-            <div className="mt-5 flex justify-end"><button disabled={saving} className="br-btn br-btn-haldi px-5 py-2.5">{saving ? "Saving…" : "Save profile"}</button></div>
+            {saved && <p role="status" className="mt-4 rounded-md border border-ink bg-tint-confirmed p-3 font-ui text-xs font-semibold">{statusMessage || "Profile saved."}</p>}
+            <div className="mt-5 flex flex-wrap justify-end gap-2.5">
+              {profile.allowClientViewProfile ? (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void saveWithVisibility(false)}
+                  className="br-btn bg-white px-4 py-2.5 text-xs"
+                >
+                  Unpublish Profile
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void saveWithVisibility(true)}
+                  className="br-btn br-btn-mor px-4 py-2.5 text-xs"
+                >
+                  Publish to Client Marketplace
+                </button>
+              )}
+              <button disabled={saving} className="br-btn br-btn-haldi px-5 py-2.5">{saving ? "Saving…" : "Save profile"}</button>
+            </div>
           </form>
 
           <aside className="rounded-xl border-2 border-ink bg-cream p-5 shadow-sticker">

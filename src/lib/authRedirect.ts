@@ -38,6 +38,18 @@ function normalizeOrigin(raw: string | undefined): string | null {
  */
 export function getFrontendOrigin(options?: RedirectOriginOptions): string {
   const metaEnv = (import.meta as { env?: Record<string, unknown> }).env;
+  const browserOrigin = normalizeOrigin(
+    options?.windowOrigin ??
+      (typeof window !== "undefined" ? window.location.origin : undefined)
+  );
+  // Keep local development isolated from any deployed VITE_APP_ORIGIN
+  if (
+    browserOrigin &&
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(browserOrigin)
+  ) {
+    return browserOrigin;
+  }
+
   const configured = normalizeOrigin(
     options?.configuredOrigin ??
       (typeof metaEnv?.VITE_APP_ORIGIN === "string"
@@ -46,10 +58,6 @@ export function getFrontendOrigin(options?: RedirectOriginOptions): string {
   );
   if (configured) return configured;
 
-  const browserOrigin = normalizeOrigin(
-    options?.windowOrigin ??
-      (typeof window !== "undefined" ? window.location.origin : undefined)
-  );
   if (browserOrigin) return browserOrigin;
 
   const isDev =

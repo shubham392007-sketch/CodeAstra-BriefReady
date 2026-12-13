@@ -13,12 +13,12 @@ import {
   X,
 } from "lucide-react";
 import { AppSidebar } from "@/components/app/AppSidebar";
+import { NotificationBell } from "@/components/messaging/NotificationBell";
 import type { AppSectionId } from "@/components/app/navigationConfig";
 import { PaperClipObj } from "@/components/brand/FreelancerObjects";
-import { fetchSessionUser } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { POST_AUTH_NEXT_STORAGE_KEY } from "@/lib/routeGuardHelpers";
-import type { RealProject, WorkspaceUser } from "@/data/appTypes";
+import type { RealProject } from "@/data/appTypes";
 import { cn } from "@/lib/utils";
 
 export type { AppSectionId };
@@ -111,22 +111,9 @@ const StandaloneAppShell: React.FC<AppShellProps> = ({
   const [helpOpen, setHelpOpen] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const { user: authUser, profile, signOut } = useAuth();
-  const [user, setUser] = useState<WorkspaceUser | null>(null);
 
   const { pathname } = useLocation();
   const navigate = useNavigate();
-
-  useEffect(() => {
-    let mounted = true;
-    fetchSessionUser()
-      .then((u) => {
-        if (mounted) setUser(u);
-      })
-      .catch(() => {});
-    return () => {
-      mounted = false;
-    };
-  }, [pathname, authUser?.id]);
 
   const [rememberedProjectId, setRememberedProjectId] = useState<string | null>(
     () => {
@@ -161,7 +148,6 @@ const StandaloneAppShell: React.FC<AppShellProps> = ({
       } catch {
         // ignore storage errors
       }
-      setUser(null);
       setProfileOpen(false);
       navigate("/login", { replace: true });
     } catch (err) {
@@ -175,14 +161,13 @@ const StandaloneAppShell: React.FC<AppShellProps> = ({
 
   const effectiveDisplayName =
     profile?.full_name ||
-    user?.displayName ||
     (typeof authUser?.user_metadata?.full_name === "string" &&
     authUser.user_metadata.full_name.trim()
       ? authUser.user_metadata.full_name.trim()
       : authUser?.email?.split("@")[0]) ||
     undefined;
 
-  const effectiveEmail = user?.email || authUser?.email || undefined;
+  const effectiveEmail = profile?.email || authUser?.email || undefined;
 
   const initials =
     effectiveDisplayName
@@ -312,6 +297,7 @@ const StandaloneAppShell: React.FC<AppShellProps> = ({
               FREELANCER ACCOUNT
             </span>
 
+            <NotificationBell />
             <button
               type="button"
               onClick={() => setHelpOpen(true)}
@@ -358,7 +344,7 @@ const StandaloneAppShell: React.FC<AppShellProps> = ({
                       </p>
                     </div>
                     <div className="mt-2 space-y-1">
-                      {Boolean(authUser || user) && (
+                      {Boolean(authUser) && (
                         <Link
                           to="/app/profile"
                           onClick={() => setProfileOpen(false)}

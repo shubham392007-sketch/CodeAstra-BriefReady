@@ -39,13 +39,16 @@ export class OllamaReasoningAdapter implements AIReasoningProvider {
   readonly providerName = "ollama" as const;
   readonly modelIdentifier: string;
   private readonly baseUrl: string;
+  private readonly apiKey?: string;
 
   constructor(
     baseUrl = DEFAULT_OLLAMA_BASE_URL,
-    modelIdentifier = "qwen3:8b"
+    modelIdentifier = "qwen3:8b",
+    apiKey?: string
   ) {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
     this.modelIdentifier = modelIdentifier;
+    this.apiKey = apiKey?.trim() || undefined;
   }
 
   /**
@@ -131,6 +134,7 @@ export class OllamaReasoningAdapter implements AIReasoningProvider {
           headers: {
             "Content-Type": "application/json",
             "Content-Length": Buffer.byteLength(payload),
+            ...(this.apiKey ? { Authorization: `Bearer ${this.apiKey}` } : {}),
           },
         },
         (res) => {

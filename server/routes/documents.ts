@@ -150,7 +150,7 @@ documentsRouter.get("/themes", (_req: Request, res: Response) => {
 
 // ---------- Authorized File Asset Download (for EmbedPDF / Template PDF Designer) ----------
 documentsRouter.get("/assets/:assetId", async (req: Request, res: Response) => {
-  const meta = getFileAssetMeta(paramStr(req.params.assetId));
+  const meta = await getFileAssetMeta(paramStr(req.params.assetId));
   if (!meta) {
     res.status(404).json({ error: "Asset not found." });
     return;
@@ -171,13 +171,13 @@ documentsRouter.get("/assets/:assetId", async (req: Request, res: Response) => {
 });
 
 // ---------- Templates ----------
-documentsRouter.get("/templates", (req: Request, res: Response) => {
+documentsRouter.get("/templates", async (req: Request, res: Response) => {
   const kind = (req.query.kind as "standard" | "custom" | "all" | undefined) ?? "all";
   const category = req.query.category as string | undefined;
   const search = req.query.search as string | undefined;
   const includeArchived = req.query.includeArchived === "true";
 
-  const templates = listTemplates({
+  const templates = await listTemplates({
     ownerId: req.user!.id,
     kind,
     category,
@@ -188,8 +188,8 @@ documentsRouter.get("/templates", (req: Request, res: Response) => {
 });
 
 // ---------- Level 2: Sourced Visual Document Designs & Appearance Presets ----------
-documentsRouter.get("/visual-designs", (req: Request, res: Response) => {
-  const presets = listVisualDesignPresets(req.user!.id);
+documentsRouter.get("/visual-designs", async (req: Request, res: Response) => {
+  const presets = await listVisualDesignPresets(req.user!.id);
   const designs = getAllVisualDesignTemplates().map((design) => ({
     ...design,
     creationSupported: isVisualDesignCreationSupported(design.id),
@@ -623,7 +623,7 @@ documentsRouter.post(
   upload.single("file"),
   async (req: Request, res: Response) => {
     try {
-      const found = getAuthorizedDocument(paramStr(req.params.id), req.user!.id);
+      const found = await getAuthorizedDocument(paramStr(req.params.id), req.user!.id);
       if (!found) {
         res.status(404).json({ error: "Document not found." });
         return;
@@ -648,7 +648,7 @@ documentsRouter.post(
         });
         return;
       }
-      const asset = saveFileAsset({
+      const asset = await saveFileAsset({
         ownerId: req.user!.id,
         projectId: found.row.project_id,
         buffer: file.buffer,
@@ -670,14 +670,14 @@ documentsRouter.post(
   }
 );
 
-documentsRouter.post("/visual-design-presets", (req: Request, res: Response) => {
+documentsRouter.post("/visual-design-presets", async (req: Request, res: Response) => {
   const { designId, name, customization } = req.body ?? {};
   if (typeof designId !== "string" || !designId) {
     res.status(422).json({ error: "designId is required." });
     return;
   }
   try {
-    const preset = saveVisualDesignPreset({
+    const preset = await saveVisualDesignPreset({
       ownerId: req.user!.id,
       designId,
       name: typeof name === "string" ? name : "",
@@ -691,8 +691,8 @@ documentsRouter.post("/visual-design-presets", (req: Request, res: Response) => 
   }
 });
 
-documentsRouter.delete("/visual-design-presets/:presetId", (req: Request, res: Response) => {
-  const ok = deleteVisualDesignPreset(paramStr(req.params.presetId), req.user!.id);
+documentsRouter.delete("/visual-design-presets/:presetId", async (req: Request, res: Response) => {
+  const ok = await deleteVisualDesignPreset(paramStr(req.params.presetId), req.user!.id);
   if (!ok) {
     res.status(404).json({ error: "Preset not found." });
     return;
@@ -702,13 +702,13 @@ documentsRouter.delete("/visual-design-presets/:presetId", (req: Request, res: R
 
 // ---------- Level 6: Custom Visual Templates ----------
 
-documentsRouter.get("/custom-templates", (req: Request, res: Response) => {
-  const templates = listCustomTemplates(req.user!.id);
+documentsRouter.get("/custom-templates", async (req: Request, res: Response) => {
+  const templates = await listCustomTemplates(req.user!.id);
   res.json({ templates, defaultSelectors: getDefaultSelectors() });
 });
 
-documentsRouter.get("/custom-templates/:id", (req: Request, res: Response) => {
-  const found = getAuthorizedCustomTemplate(paramStr(req.params.id), req.user!.id);
+documentsRouter.get("/custom-templates/:id", async (req: Request, res: Response) => {
+  const found = await getAuthorizedCustomTemplate(paramStr(req.params.id), req.user!.id);
   if (!found) {
     res.status(404).json({ error: "Custom template not found." });
     return;
@@ -720,7 +720,7 @@ documentsRouter.get("/custom-templates/:id", (req: Request, res: Response) => {
   res.json({ template: found });
 });
 
-documentsRouter.post("/custom-templates", (req: Request, res: Response) => {
+documentsRouter.post("/custom-templates", async (req: Request, res: Response) => {
   try {
     const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
     const baseDesignId =
@@ -739,7 +739,7 @@ documentsRouter.post("/custom-templates", (req: Request, res: Response) => {
       typeof req.body.extractFromProject.projectId === "string" &&
       req.body.extractFromProject.arrangement
     ) {
-      const projData = ProjectDocumentDataService.getProjectDocumentData(
+      const projData = await ProjectDocumentDataService.getProjectDocumentData(
         req.body.extractFromProject.projectId,
         req.user!.id
       );
@@ -760,7 +760,7 @@ documentsRouter.post("/custom-templates", (req: Request, res: Response) => {
       layoutConfiguration = extracted.layoutConfiguration;
     }
 
-    const result = createCustomVisualTemplate(req.user!.id, {
+    const result = await createCustomVisualTemplate(req.user!.id, {
       name,
       description:
         typeof req.body?.description === "string" ? req.body.description : undefined,
@@ -785,8 +785,8 @@ documentsRouter.post("/custom-templates", (req: Request, res: Response) => {
   }
 });
 
-documentsRouter.put("/custom-templates/:id", (req: Request, res: Response) => {
-  const updated = updateCustomTemplate(paramStr(req.params.id), req.user!.id, {
+documentsRouter.put("/custom-templates/:id", async (req: Request, res: Response) => {
+  const updated = await updateCustomTemplate(paramStr(req.params.id), req.user!.id, {
     name: typeof req.body?.name === "string" ? req.body.name : undefined,
     description:
       typeof req.body?.description === "string" ? req.body.description : undefined,
@@ -808,8 +808,8 @@ documentsRouter.put("/custom-templates/:id", (req: Request, res: Response) => {
 
 documentsRouter.post(
   "/custom-templates/:id/duplicate",
-  (req: Request, res: Response) => {
-    const cloned = duplicateCustomTemplate(paramStr(req.params.id), req.user!.id);
+  async (req: Request, res: Response) => {
+    const cloned = await duplicateCustomTemplate(paramStr(req.params.id), req.user!.id);
     if (!cloned) {
       res.status(404).json({ error: "Custom template not found." });
       return;
@@ -822,8 +822,8 @@ documentsRouter.post(
   }
 );
 
-documentsRouter.delete("/custom-templates/:id", (req: Request, res: Response) => {
-  const status = deleteCustomTemplate(paramStr(req.params.id), req.user!.id);
+documentsRouter.delete("/custom-templates/:id", async (req: Request, res: Response) => {
+  const status = await deleteCustomTemplate(paramStr(req.params.id), req.user!.id);
   if (status === "not_found") {
     res.status(404).json({ error: "Custom template not found." });
     return;
@@ -837,8 +837,8 @@ documentsRouter.delete("/custom-templates/:id", (req: Request, res: Response) =>
 
 documentsRouter.post(
   "/custom-templates/:id/resolve-project",
-  (req: Request, res: Response) => {
-    const template = getAuthorizedCustomTemplate(paramStr(req.params.id), req.user!.id);
+  async (req: Request, res: Response) => {
+    const template = await getAuthorizedCustomTemplate(paramStr(req.params.id), req.user!.id);
     if (!template) {
       res.status(404).json({ error: "Custom template not found." });
       return;
@@ -853,7 +853,7 @@ documentsRouter.post(
       res.status(400).json({ error: "projectId is required." });
       return;
     }
-    const data = ProjectDocumentDataService.getProjectDocumentData(
+    const data = await ProjectDocumentDataService.getProjectDocumentData(
       projectId,
       req.user!.id
     );
@@ -875,8 +875,8 @@ documentsRouter.post(
   }
 );
 
-documentsRouter.get("/templates/:templateId", (req: Request, res: Response) => {
-  const found = getAuthorizedTemplate(paramStr(req.params.templateId), req.user!.id);
+documentsRouter.get("/templates/:templateId", async (req: Request, res: Response) => {
+  const found = await getAuthorizedTemplate(paramStr(req.params.templateId), req.user!.id);
   if (!found) {
     res.status(404).json({ error: "Template not found." });
     return;
@@ -888,7 +888,7 @@ documentsRouter.get("/templates/:templateId", (req: Request, res: Response) => {
   res.json({ template: found.template, versions: found.versions });
 });
 
-documentsRouter.post("/templates", (req: Request, res: Response) => {
+documentsRouter.post("/templates", async (req: Request, res: Response) => {
   const {
     name,
     description,
@@ -904,7 +904,7 @@ documentsRouter.post("/templates", (req: Request, res: Response) => {
     res.status(422).json({ error: "Template name is required." });
     return;
   }
-  const template = createCustomTemplate({
+  const template = await createCustomTemplate({
     ownerId: req.user!.id,
     createdBy: actorName(req),
     name,
@@ -920,8 +920,8 @@ documentsRouter.post("/templates", (req: Request, res: Response) => {
   res.status(201).json({ template });
 });
 
-documentsRouter.patch("/templates/:templateId", (req: Request, res: Response) => {
-  const result = updateCustomTemplateMeta({
+documentsRouter.patch("/templates/:templateId", async (req: Request, res: Response) => {
+  const result = await updateCustomTemplateMeta({
     templateId: paramStr(req.params.templateId),
     ownerId: req.user!.id,
     name: req.body?.name,
@@ -946,8 +946,8 @@ documentsRouter.patch("/templates/:templateId", (req: Request, res: Response) =>
   res.json({ template: result });
 });
 
-documentsRouter.post("/templates/:templateId/duplicate", (req: Request, res: Response) => {
-  const result = duplicateTemplate({
+documentsRouter.post("/templates/:templateId/duplicate", async (req: Request, res: Response) => {
+  const result = await duplicateTemplate({
     sourceTemplateId: paramStr(req.params.templateId),
     ownerId: req.user!.id,
     createdBy: actorName(req),
@@ -964,8 +964,8 @@ documentsRouter.post("/templates/:templateId/duplicate", (req: Request, res: Res
   res.status(201).json({ template: result });
 });
 
-documentsRouter.get("/templates/:templateId/versions", (req: Request, res: Response) => {
-  const found = getAuthorizedTemplate(paramStr(req.params.templateId), req.user!.id);
+documentsRouter.get("/templates/:templateId/versions", async (req: Request, res: Response) => {
+  const found = await getAuthorizedTemplate(paramStr(req.params.templateId), req.user!.id);
   if (!found) {
     res.status(404).json({ error: "Template not found." });
     return;
@@ -977,8 +977,8 @@ documentsRouter.get("/templates/:templateId/versions", (req: Request, res: Respo
   res.json({ versions: found.versions });
 });
 
-documentsRouter.post("/templates/:templateId/versions", (req: Request, res: Response) => {
-  const result = publishTemplateVersion({
+documentsRouter.post("/templates/:templateId/versions", async (req: Request, res: Response) => {
+  const result = await publishTemplateVersion({
     templateId: paramStr(req.params.templateId),
     ownerId: req.user!.id,
     createdBy: actorName(req),
@@ -1052,9 +1052,9 @@ documentsRouter.post(
 
 documentsRouter.get(
   "/templates/versions/:versionId/preview",
-  (req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     const themeId = req.query.themeId as string | undefined;
-    const preview = renderTemplateVersionPreviewHtml({
+    const preview = await renderTemplateVersionPreviewHtml({
       versionId: paramStr(req.params.versionId),
       ownerId: req.user!.id,
       themeId,
@@ -1139,17 +1139,17 @@ documentsRouter.get(
 );
 
 // ---------- Project Documents ----------
-documentsRouter.get("/projects/:projectId/documents", (req: Request, res: Response) => {
-  const project = assertProjectOwnership(paramStr(req.params.projectId), req.user!.id, res);
+documentsRouter.get("/projects/:projectId/documents", async (req: Request, res: Response) => {
+  const project = await assertProjectOwnership(paramStr(req.params.projectId), req.user!.id, res);
   if (!project) return;
-  const documents = listProjectDocuments(project.id, req.user!.id);
+  const documents = await listProjectDocuments(project.id, req.user!.id);
   res.json({ documents });
 });
 
 documentsRouter.post(
   "/projects/:projectId/documents/generate",
   async (req: Request, res: Response) => {
-    const project = assertProjectOwnership(paramStr(req.params.projectId), req.user!.id, res);
+    const project = await assertProjectOwnership(paramStr(req.params.projectId), req.user!.id, res);
     if (!project) return;
 
     const {
@@ -1204,8 +1204,8 @@ documentsRouter.post(
 documentsRouter.post(
   "/projects/:projectId/documents/import-pdf",
   upload.single("file"),
-  (req: Request, res: Response) => {
-    const project = assertProjectOwnership(paramStr(req.params.projectId), req.user!.id, res);
+  async (req: Request, res: Response) => {
+    const project = await assertProjectOwnership(paramStr(req.params.projectId), req.user!.id, res);
     if (!project) return;
     if (!req.file) {
       res.status(422).json({ error: "No PDF file uploaded." });
@@ -1213,7 +1213,7 @@ documentsRouter.post(
     }
     try {
       const origName = decodeUploadedFilename(req.file.originalname);
-      const document = importPdfIntoProject({
+      const document = await importPdfIntoProject({
         projectId: project.id,
         ownerId: req.user!.id,
         createdBy: actorName(req),
@@ -1231,8 +1231,8 @@ documentsRouter.post(
 );
 
 // ---------- Individual Documents & Drafts ----------
-documentsRouter.get("/documents/:documentId", (req: Request, res: Response) => {
-  const found = getAuthorizedDocument(paramStr(req.params.documentId), req.user!.id);
+documentsRouter.get("/documents/:documentId", async (req: Request, res: Response) => {
+  const found = await getAuthorizedDocument(paramStr(req.params.documentId), req.user!.id);
   if (!found) {
     res.status(404).json({ error: "Document not found." });
     return;
@@ -1244,8 +1244,8 @@ documentsRouter.get("/documents/:documentId", (req: Request, res: Response) => {
   res.json({ document: found.document });
 });
 
-documentsRouter.patch("/documents/:documentId", (req: Request, res: Response) => {
-  const updated = updateDocumentMetadata({
+documentsRouter.patch("/documents/:documentId", async (req: Request, res: Response) => {
+  const updated = await updateDocumentMetadata({
     documentId: paramStr(req.params.documentId),
     ownerId: req.user!.id,
     title: req.body?.title,
@@ -1262,8 +1262,8 @@ documentsRouter.patch("/documents/:documentId", (req: Request, res: Response) =>
   res.json({ document: updated });
 });
 
-documentsRouter.get("/documents/:documentId/draft", (req: Request, res: Response) => {
-  const found = getAuthorizedDocument(paramStr(req.params.documentId), req.user!.id);
+documentsRouter.get("/documents/:documentId/draft", async (req: Request, res: Response) => {
+  const found = await getAuthorizedDocument(paramStr(req.params.documentId), req.user!.id);
   if (!found) {
     res.status(404).json({ error: "Document not found." });
     return;
@@ -1275,13 +1275,13 @@ documentsRouter.get("/documents/:documentId/draft", (req: Request, res: Response
   res.json({ draft: found.document.draft });
 });
 
-documentsRouter.put("/documents/:documentId/draft", (req: Request, res: Response) => {
+documentsRouter.put("/documents/:documentId/draft", async (req: Request, res: Response) => {
   const baseDraftRevision = Number(req.body?.baseDraftRevision);
   if (!Number.isInteger(baseDraftRevision) || baseDraftRevision < 1) {
     res.status(422).json({ error: "Valid baseDraftRevision is required." });
     return;
   }
-  const result = saveDocumentDraft({
+  const result = await saveDocumentDraft({
     documentId: paramStr(req.params.documentId),
     ownerId: req.user!.id,
     updatedBy: actorName(req),
@@ -1311,8 +1311,8 @@ documentsRouter.put("/documents/:documentId/draft", (req: Request, res: Response
   res.json({ document: result.document });
 });
 
-documentsRouter.post("/documents/:documentId/save-version", (req: Request, res: Response) => {
-  const doc = createDocumentVersionFromDraft({
+documentsRouter.post("/documents/:documentId/save-version", async (req: Request, res: Response) => {
+  const doc = await createDocumentVersionFromDraft({
     documentId: paramStr(req.params.documentId),
     ownerId: req.user!.id,
     createdBy: actorName(req),
@@ -1334,8 +1334,8 @@ documentsRouter.post("/documents/:documentId/save-version", (req: Request, res: 
 });
 
 // ---------- AI Jobs & Revisions ----------
-documentsRouter.get("/document-jobs/:jobId", (req: Request, res: Response) => {
-  const job = getDocumentJob(paramStr(req.params.jobId), req.user!.id);
+documentsRouter.get("/document-jobs/:jobId", async (req: Request, res: Response) => {
+  const job = await getDocumentJob(paramStr(req.params.jobId), req.user!.id);
   if (!job) {
     res.status(404).json({ error: "Job not found." });
     return;
@@ -1343,8 +1343,8 @@ documentsRouter.get("/document-jobs/:jobId", (req: Request, res: Response) => {
   res.json({ job });
 });
 
-documentsRouter.post("/document-jobs/:jobId/cancel", (req: Request, res: Response) => {
-  const ok = cancelDocumentJob(paramStr(req.params.jobId), req.user!.id);
+documentsRouter.post("/document-jobs/:jobId/cancel", async (req: Request, res: Response) => {
+  const ok = await cancelDocumentJob(paramStr(req.params.jobId), req.user!.id);
   if (!ok) {
     res.status(404).json({ error: "Job not found." });
     return;
@@ -1425,9 +1425,9 @@ documentsRouter.post(
   }
 );
 
-documentsRouter.post("/document-jobs/:jobId/accept", (req: Request, res: Response) => {
+documentsRouter.post("/document-jobs/:jobId/accept", async (req: Request, res: Response) => {
   try {
-    const out = acceptRevisionJob({
+    const out = await acceptRevisionJob({
       jobId: paramStr(req.params.jobId),
       ownerId: req.user!.id,
       acceptedBy: actorName(req),
@@ -1452,8 +1452,8 @@ documentsRouter.post("/document-jobs/:jobId/accept", (req: Request, res: Respons
   }
 });
 
-documentsRouter.post("/document-jobs/:jobId/reject", (req: Request, res: Response) => {
-  const ok = rejectRevisionJob(paramStr(req.params.jobId), req.user!.id);
+documentsRouter.post("/document-jobs/:jobId/reject", async (req: Request, res: Response) => {
+  const ok = await rejectRevisionJob(paramStr(req.params.jobId), req.user!.id);
   if (!ok) {
     res.status(404).json({ error: "Revision job not found or not pending." });
     return;
@@ -1462,8 +1462,8 @@ documentsRouter.post("/document-jobs/:jobId/reject", (req: Request, res: Respons
 });
 
 // ---------- PDF Bytes, Save, Capabilities & Native-to-PDF Derivative ----------
-documentsRouter.get("/documents/:documentId/pdf", (req: Request, res: Response) => {
-  const found = getAuthorizedDocument(paramStr(req.params.documentId), req.user!.id);
+documentsRouter.get("/documents/:documentId/pdf", async (req: Request, res: Response) => {
+  const found = await getAuthorizedDocument(paramStr(req.params.documentId), req.user!.id);
   if (!found) {
     res.status(404).json({ error: "Document not found." });
     return;
@@ -1478,7 +1478,7 @@ documentsRouter.get("/documents/:documentId/pdf", (req: Request, res: Response) 
     res.status(404).json({ error: "No PDF bytes stored for this document." });
     return;
   }
-  const { meta, buffer } = readFileAssetBuffer(assetId);
+  const { meta, buffer } = await readFileAssetBuffer(assetId);
   res.setHeader("Content-Type", "application/pdf");
   res.setHeader(
     "Content-Disposition",
@@ -1490,13 +1490,13 @@ documentsRouter.get("/documents/:documentId/pdf", (req: Request, res: Response) 
 documentsRouter.post(
   "/documents/:documentId/pdf/save",
   upload.single("file"),
-  (req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     if (!req.file) {
       res.status(422).json({ error: "PDF file payload is required." });
       return;
     }
     try {
-      const doc = savePdfBytesVersion({
+      const doc = await savePdfBytesVersion({
         documentId: paramStr(req.params.documentId),
         ownerId: req.user!.id,
         createdBy: actorName(req),
@@ -1524,13 +1524,13 @@ documentsRouter.post(
 documentsRouter.post(
   "/documents/:documentId/pdf/save-as",
   upload.single("file"),
-  (req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     if (!req.file) {
       res.status(422).json({ error: "PDF file payload is required." });
       return;
     }
     try {
-      const doc = saveAsNewPdfDocument({
+      const doc = await saveAsNewPdfDocument({
         sourceDocumentId: paramStr(req.params.documentId),
         ownerId: req.user!.id,
         createdBy: actorName(req),
@@ -1557,7 +1557,7 @@ documentsRouter.post(
 documentsRouter.post(
   "/documents/:documentId/open-as-pdf",
   async (req: Request, res: Response) => {
-    const found = getAuthorizedDocument(paramStr(req.params.documentId), req.user!.id);
+    const found = await getAuthorizedDocument(paramStr(req.params.documentId), req.user!.id);
     if (!found) {
       res.status(404).json({ error: "Document not found." });
       return;
@@ -1585,7 +1585,7 @@ documentsRouter.post(
         pageConfig: pageCfg,
         title: found.row.title,
       });
-      const pdfDoc = importPdfIntoProject({
+      const pdfDoc = await importPdfIntoProject({
         projectId: found.row.project_id,
         ownerId: req.user!.id,
         createdBy: actorName(req),
@@ -1604,8 +1604,8 @@ documentsRouter.post(
   }
 );
 
-documentsRouter.get("/documents/:documentId/capabilities", (req: Request, res: Response) => {
-  const found = getAuthorizedDocument(paramStr(req.params.documentId), req.user!.id);
+documentsRouter.get("/documents/:documentId/capabilities", async (req: Request, res: Response) => {
+  const found = await getAuthorizedDocument(paramStr(req.params.documentId), req.user!.id);
   if (!found) {
     res.status(404).json({ error: "Document not found." });
     return;
@@ -1618,8 +1618,8 @@ documentsRouter.get("/documents/:documentId/capabilities", (req: Request, res: R
 });
 
 // ---------- Versions ----------
-documentsRouter.get("/documents/:documentId/versions", (req: Request, res: Response) => {
-  const versions = listDocumentVersions(paramStr(req.params.documentId), req.user!.id);
+documentsRouter.get("/documents/:documentId/versions", async (req: Request, res: Response) => {
+  const versions = await listDocumentVersions(paramStr(req.params.documentId), req.user!.id);
   if (!versions) {
     res.status(404).json({ error: "Document not found." });
     return;
@@ -1694,8 +1694,8 @@ documentsRouter.get(
 
 documentsRouter.get(
   "/documents/:documentId/versions/:versionId",
-  (req: Request, res: Response) => {
-    const ver = getDocumentVersion(
+  async (req: Request, res: Response) => {
+    const ver = await getDocumentVersion(
       paramStr(req.params.documentId),
       paramStr(req.params.versionId),
       req.user!.id
@@ -1714,8 +1714,8 @@ documentsRouter.get(
 
 documentsRouter.get(
   "/documents/:documentId/versions/:versionId/preview",
-  (req: Request, res: Response) => {
-    const found = getAuthorizedDocument(paramStr(req.params.documentId), req.user!.id);
+  async (req: Request, res: Response) => {
+    const found = await getAuthorizedDocument(paramStr(req.params.documentId), req.user!.id);
     if (!found) {
       res.status(404).json({ error: "Document not found." });
       return;
@@ -1724,7 +1724,7 @@ documentsRouter.get(
       res.status(403).json({ error: "Access denied." });
       return;
     }
-    const ver = getDocumentVersion(
+    const ver = await getDocumentVersion(
       paramStr(req.params.documentId),
       paramStr(req.params.versionId),
       req.user!.id
@@ -1765,7 +1765,7 @@ documentsRouter.post(
       return;
     }
     try {
-      const found = getAuthorizedDocument(paramStr(req.params.documentId), req.user!.id);
+      const found = await getAuthorizedDocument(paramStr(req.params.documentId), req.user!.id);
       if (!found) {
         res.status(404).json({ error: "Document not found." });
         return;
@@ -1776,7 +1776,7 @@ documentsRouter.post(
       }
       const nj = found.document.draft?.nativeJson as { format?: string } | undefined;
       if (found.row.editor_type === "native" && nj?.format === "briefready_visual_document") {
-        const diff = compareVisualDocumentVersions({
+        const diff = await compareVisualDocumentVersions({
           documentId: paramStr(req.params.documentId),
           ownerId: req.user!.id,
           leftVersionId,
@@ -1817,7 +1817,7 @@ documentsRouter.post(
   "/documents/:documentId/versions/:versionId/restore",
   async (req: Request, res: Response) => {
     try {
-      const found = getAuthorizedDocument(paramStr(req.params.documentId), req.user!.id);
+      const found = await getAuthorizedDocument(paramStr(req.params.documentId), req.user!.id);
       if (!found) {
         res.status(404).json({ error: "Document not found." });
         return;
@@ -1846,7 +1846,7 @@ documentsRouter.post(
         return;
       }
 
-      const doc = restoreDocumentVersion({
+      const doc = await restoreDocumentVersion({
         documentId: paramStr(req.params.documentId),
         versionId: paramStr(req.params.versionId),
         ownerId: req.user!.id,
@@ -1918,8 +1918,8 @@ documentsRouter.post(
   }
 );
 
-documentsRouter.get("/documents/:documentId/exports", (req: Request, res: Response) => {
-  const exportsList = listDocumentExports(paramStr(req.params.documentId), req.user!.id);
+documentsRouter.get("/documents/:documentId/exports", async (req: Request, res: Response) => {
+  const exportsList = await listDocumentExports(paramStr(req.params.documentId), req.user!.id);
   if (!exportsList) {
     res.status(404).json({ error: "Document not found." });
     return;
@@ -1931,8 +1931,8 @@ documentsRouter.get("/documents/:documentId/exports", (req: Request, res: Respon
   res.json({ exports: exportsList });
 });
 
-documentsRouter.get("/exports/:exportId/download", (req: Request, res: Response) => {
-  const found = getAuthorizedExportDownload(paramStr(req.params.exportId), req.user!.id);
+documentsRouter.get("/exports/:exportId/download", async (req: Request, res: Response) => {
+  const found = await getAuthorizedExportDownload(paramStr(req.params.exportId), req.user!.id);
   if (!found) {
     res.status(404).json({ error: "Export not found." });
     return;
@@ -2089,8 +2089,8 @@ documentsRouter.post(
 
 documentsRouter.get(
   "/export-centre/downloads/:assetId",
-  (req: Request, res: Response) => {
-    const found = getAuthorizedExportAsset(paramStr(req.params.assetId), req.user!.id);
+  async (req: Request, res: Response) => {
+    const found = await getAuthorizedExportAsset(paramStr(req.params.assetId), req.user!.id);
     if (!found) {
       res.status(404).json({ error: "Export file not found." });
       return;
@@ -2129,11 +2129,11 @@ documentsRouter.delete("/documents/:id", async (req: Request, res: Response) => 
 });
 
 // ---------- User Editor Preferences ----------
-documentsRouter.get("/editor-preferences", (req: Request, res: Response) => {
+documentsRouter.get("/editor-preferences", async (req: Request, res: Response) => {
   const db = getDb();
-  const row = db
+  const row = (await db
     .prepare("SELECT * FROM user_editor_preferences WHERE user_id = ?")
-    .get(req.user!.id) as {
+    .get(req.user!.id)) as {
     favourites_json: string;
     recent_assets_json: string;
     font_preferences_json: string;
@@ -2149,18 +2149,18 @@ documentsRouter.get("/editor-preferences", (req: Request, res: Response) => {
   });
 });
 
-documentsRouter.put("/editor-preferences", (req: Request, res: Response) => {
+documentsRouter.put("/editor-preferences", async (req: Request, res: Response) => {
   const db = getDb();
   const now = new Date().toISOString();
-  const existing = db
+  const existing = (await db
     .prepare("SELECT * FROM user_editor_preferences WHERE user_id = ?")
-    .get(req.user!.id) as Record<string, string> | undefined;
+    .get(req.user!.id)) as Record<string, string> | undefined;
   const fav = req.body?.favourites !== undefined ? JSON.stringify(req.body.favourites) : (existing?.favourites_json ?? "[]");
   const rec = req.body?.recentAssets !== undefined ? JSON.stringify(req.body.recentAssets) : (existing?.recent_assets_json ?? "[]");
   const fnt = req.body?.fontPreferences !== undefined ? JSON.stringify(req.body.fontPreferences) : (existing?.font_preferences_json ?? "{}");
   const edp = req.body?.editorPreferences !== undefined ? JSON.stringify(req.body.editorPreferences) : (existing?.editor_preferences_json ?? "{}");
 
-  db.prepare(
+  await db.prepare(
     `INSERT INTO user_editor_preferences (user_id, favourites_json, recent_assets_json, font_preferences_json, editor_preferences_json, updated_at)
      VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT(user_id) DO UPDATE SET
@@ -2176,11 +2176,11 @@ documentsRouter.put("/editor-preferences", (req: Request, res: Response) => {
 });
 
 // ---------- Storage Usage Monitoring ----------
-documentsRouter.get("/storage/usage", (req: Request, res: Response) => {
+documentsRouter.get("/storage/usage", async (req: Request, res: Response) => {
   const db = getDb();
-  const row = db
+  const row = (await db
     .prepare("SELECT COUNT(*) AS count, COALESCE(SUM(byte_size), 0) AS bytes FROM file_assets WHERE owner_id = ?")
-    .get(req.user!.id) as { count?: number; bytes?: number } | undefined;
+    .get(req.user!.id)) as { count?: number; bytes?: number } | undefined;
   res.json({
     userAssetCount: Number(row?.count ?? 0),
     userAssetBytes: Number(row?.bytes ?? 0),

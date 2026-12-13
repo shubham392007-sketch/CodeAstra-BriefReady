@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import multer from "multer";
 import { Router, type Request, type Response } from "express";
@@ -11,10 +12,17 @@ import {
   syncProjectToCloud,
   triggerProjectCloudSync,
 } from "../cloudSync.js";
-import { getDb, STORAGE_DIR } from "../db.js";
+import {
+  getDb,
+  isPostgresAuthoritative,
+  STORAGE_DIR,
+  withTransaction,
+} from "../db.js";
+import { countProjectIndexedChunks } from "../intelligence/embeddings.js";
 import {
   deleteSourceFromVectorIndex,
   enqueueSourcePipeline,
+  reindexSourceVectors,
   shouldUseRemoteLocalWorker,
 } from "../intelligence/pipeline.js";
 import {
@@ -62,7 +70,10 @@ function classifyFileType(
 
 const storage = multer.diskStorage({
   destination: (req, _file, cb) => {
-    const projectDir = path.join(STORAGE_DIR, paramStr(req.params.id));
+    const baseDir = isPostgresAuthoritative()
+      ? path.join(os.tmpdir(), "briefready-upload-staging")
+      : STORAGE_DIR;
+    const projectDir = path.join(baseDir, paramStr(req.params.id));
     fs.mkdirSync(projectDir, { recursive: true });
     cb(null, projectDir);
   },
@@ -149,23 +160,21 @@ function sanitizeSource(row: SourceRow) {
   };
 }
 
-function getProjectMode(projectId: string): {
+async function getProjectMode(projectId: string): Promise<{
   mode: "online" | "offline";
   provider: "sarvam" | "ollama";
   model: string;
-} {
+}> {
   const db = getDb();
-  const cfg = db
+  const cfg = await db
     .prepare(
       "SELECT processing_mode, provider, model_identifier FROM project_processing_config WHERE project_id = ?"
     )
-    .get(projectId) as
-    | {
-        processing_mode: "online" | "offline";
-        provider: "sarvam" | "ollama";
-        model_identifier: string;
-      }
-    | undefined;
+    .get<{
+      processing_mode: "online" | "offline";
+      provider: "sarvam" | "ollama";
+      model_identifier: string;
+    }>(projectId);
 
   return {
     mode: cfg?.processing_mode ?? "offline",
@@ -175,16 +184,16 @@ function getProjectMode(projectId: string): {
 }
 
 sourcesRouter.get("/", async (req: Request, res: Response) => {
-  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
+  const access = await assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
   if (!access) return;
   const project = access.project;
 
   const db = getDb();
-  let rows = db
+  let rows = (await db
     .prepare(
       "SELECT * FROM source_documents WHERE project_id = ? ORDER BY uploaded_at DESC"
     )
-    .all(project.id) as unknown as SourceRow[];
+    .all(project.id)) as unknown as SourceRow[];
 
   const hasPendingRemoteSource =
     shouldUseRemoteLocalWorker("offline") &&
@@ -199,18 +208,18 @@ sourcesRouter.get("/", async (req: Request, res: Response) => {
     await hydrateSingleProjectFromCloud(project.id, req.user!.id).catch(
       () => undefined
     );
-    rows = db
+    rows = (await db
       .prepare(
         "SELECT * FROM source_documents WHERE project_id = ? ORDER BY uploaded_at DESC"
       )
-      .all(project.id) as unknown as SourceRow[];
+      .all(project.id)) as unknown as SourceRow[];
   }
 
   res.json({ sources: rows.map(sanitizeSource) });
 });
 
 sourcesRouter.post("/message", async (req: Request, res: Response) => {
-  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+  const access = await assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
   if (!access) return;
   const project = access.project;
 
@@ -224,7 +233,7 @@ sourcesRouter.post("/message", async (req: Request, res: Response) => {
   const now = new Date().toISOString();
   const sourceId = `src_${crypto.randomUUID().slice(0, 12)}`;
   const jobId = `job_${crypto.randomUUID().slice(0, 12)}`;
-  const cfg = getProjectMode(project.id);
+  const cfg = await getProjectMode(project.id);
   const label =
     typeof source_label === "string" && source_label.trim()
       ? source_label.trim()
@@ -234,56 +243,57 @@ sourcesRouter.post("/message", async (req: Request, res: Response) => {
       ? sender_name.trim()
       : null;
 
-  db.exec("BEGIN");
-  try {
-    db.prepare(
-      `INSERT INTO source_documents (
-        id, project_id, owner_id, source_label, original_filename, sender_name,
-        source_type, mime_type, storage_path, raw_text, file_size,
-        processing_status, extraction_status, error_status, processing_mode_used,
-        uploaded_at, updated_at
-      ) VALUES (?, ?, ?, ?, NULL, ?, 'message', 'text/plain', NULL, ?, ?, 'Queued', 'Queued', NULL, ?, ?, ?)`
-    ).run(
-      sourceId,
-      project.id,
-      req.user!.id,
-      label,
-      sender,
-      content.trim(),
-      Buffer.byteLength(content.trim(), "utf8"),
-      cfg.mode,
-      now,
-      now
-    );
+  await withTransaction(async (tx) => {
+    await tx
+      .prepare(
+        `INSERT INTO source_documents (
+          id, project_id, owner_id, source_label, original_filename, sender_name,
+          source_type, mime_type, storage_path, raw_text, file_size,
+          processing_status, extraction_status, error_status, processing_mode_used,
+          uploaded_at, updated_at
+        ) VALUES (?, ?, ?, ?, NULL, ?, 'message', 'text/plain', NULL, ?, ?, 'Queued', 'Queued', NULL, ?, ?, ?)`
+      )
+      .run(
+        sourceId,
+        project.id,
+        req.user!.id,
+        label,
+        sender,
+        content.trim(),
+        Buffer.byteLength(content.trim(), "utf8"),
+        cfg.mode,
+        now,
+        now
+      );
 
-    db.prepare(
-      `INSERT INTO source_extractions (id, source_id, project_id, extracted_text, extraction_method, status, error_message, created_at, updated_at)
-       VALUES (?, ?, ?, NULL, 'direct_message_preserve', 'Queued', NULL, ?, ?)`
-    ).run(`ext_${crypto.randomUUID().slice(0, 12)}`, sourceId, project.id, now, now);
+    await tx
+      .prepare(
+        `INSERT INTO source_extractions (id, source_id, project_id, extracted_text, extraction_method, status, error_message, created_at, updated_at)
+         VALUES (?, ?, ?, NULL, 'direct_message_preserve', 'Queued', NULL, ?, ?)`
+      )
+      .run(`ext_${crypto.randomUUID().slice(0, 12)}`, sourceId, project.id, now, now);
 
-    db.prepare(
-      `INSERT INTO processing_jobs (id, project_id, source_id, processing_mode, provider, model_identifier, status, error_message, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'Queued', NULL, ?, ?)`
-    ).run(
-      jobId,
-      project.id,
-      sourceId,
-      cfg.mode,
-      cfg.provider,
-      cfg.model,
-      now,
-      now
-    );
+    await tx
+      .prepare(
+        `INSERT INTO processing_jobs (id, project_id, source_id, owner_id, processing_mode, provider, model_identifier, status, progress_pct, current_stage, attempt_count, max_attempts, error_message, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'Queued', 0, 'Queued', 0, 3, NULL, ?, ?)`
+      )
+      .run(
+        jobId,
+        project.id,
+        sourceId,
+        req.user!.id,
+        cfg.mode,
+        cfg.provider,
+        cfg.model,
+        now,
+        now
+      );
 
-    db.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").run(
-      now,
-      project.id
-    );
-    db.exec("COMMIT");
-  } catch (err) {
-    db.exec("ROLLBACK");
-    throw err;
-  }
+    await tx
+      .prepare("UPDATE projects SET updated_at = ? WHERE id = ?")
+      .run(now, project.id);
+  });
 
   enqueueSourcePipeline(sourceId, jobId);
   if (shouldUseRemoteLocalWorker(cfg.mode) && isCloudSyncEnabled()) {
@@ -292,15 +302,15 @@ sourcesRouter.post("/message", async (req: Request, res: Response) => {
     triggerProjectCloudSync(project.id);
   }
 
-  const created = db
+  const created = (await db
     .prepare("SELECT * FROM source_documents WHERE id = ?")
-    .get(sourceId) as unknown as SourceRow;
+    .get(sourceId)) as unknown as SourceRow;
 
   res.status(201).json({ source: sanitizeSource(created) });
 });
 
-sourcesRouter.post("/upload", (req: Request, res: Response) => {
-  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+sourcesRouter.post("/upload", async (req: Request, res: Response) => {
+  const access = await assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
   if (!access) return;
   const project = access.project;
 
@@ -318,11 +328,22 @@ sourcesRouter.post("/upload", (req: Request, res: Response) => {
 
     const db = getDb();
     const now = new Date().toISOString();
-    const cfg = getProjectMode(project.id);
+    const cfg = await getProjectMode(project.id);
     const createdJobs: Array<{ sourceId: string; jobId: string }> = [];
     const uploadedStoragePaths: string[] = [];
     const useSupabaseStorage = isSupabaseConfigured();
+    const pgAuth = isPostgresAuthoritative();
     const storageAuth = resolveProjectStorageAuth(project.owner_id, req.user);
+
+    if (pgAuth && !useSupabaseStorage) {
+      for (const file of files) {
+        if (fs.existsSync(file.path)) fs.unlinkSync(file.path);
+      }
+      res.status(503).json({
+        error: "Supabase Storage is required in production to persist uploaded files.",
+      });
+      return;
+    }
 
     try {
       const prepared = await Promise.all(
@@ -363,74 +384,79 @@ sourcesRouter.post("/upload", (req: Request, res: Response) => {
         })
       );
 
-      db.exec("BEGIN");
       try {
-        for (const item of prepared) {
-          const { file, sourceType, sourceId, jobId, storageBucket, storageObjectPath } = item;
-          let rawText: string | null = null;
-          if (sourceType === "txt") {
-            rawText = fs.readFileSync(file.path, "utf8");
+        await withTransaction(async (tx) => {
+          for (const item of prepared) {
+            const { file, sourceType, sourceId, jobId, storageBucket, storageObjectPath } = item;
+            let rawText: string | null = null;
+            if (sourceType === "txt") {
+              rawText = fs.readFileSync(file.path, "utf8");
+            }
+
+            await tx
+              .prepare(
+                `INSERT INTO source_documents (
+                  id, project_id, owner_id, source_label, original_filename, sender_name,
+                  source_type, mime_type, storage_path, storage_bucket, storage_object_path, raw_text, file_size,
+                  processing_status, extraction_status, error_status, processing_mode_used,
+                  uploaded_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 'Queued', 'Queued', NULL, ?, ?, ?)`
+              )
+              .run(
+                sourceId,
+                project.id,
+                req.user!.id,
+                file.originalname,
+                file.originalname,
+                sourceType,
+                file.mimetype || "application/octet-stream",
+                pgAuth ? null : file.path,
+                storageBucket,
+                storageObjectPath,
+                rawText,
+                file.size,
+                cfg.mode,
+                now,
+                now
+              );
+
+            await tx
+              .prepare(
+                `INSERT INTO source_extractions (id, source_id, project_id, extracted_text, extraction_method, status, error_message, created_at, updated_at)
+                 VALUES (?, ?, ?, NULL, 'queued', 'Queued', NULL, ?, ?)`
+              )
+              .run(
+                `ext_${crypto.randomUUID().slice(0, 12)}`,
+                sourceId,
+                project.id,
+                now,
+                now
+              );
+
+            await tx
+              .prepare(
+                `INSERT INTO processing_jobs (id, project_id, source_id, owner_id, processing_mode, provider, model_identifier, status, progress_pct, current_stage, attempt_count, max_attempts, error_message, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, 'Queued', 0, 'Queued', 0, 3, NULL, ?, ?)`
+              )
+              .run(
+                jobId,
+                project.id,
+                sourceId,
+                req.user!.id,
+                cfg.mode,
+                cfg.provider,
+                cfg.model,
+                now,
+                now
+              );
+
+            createdJobs.push({ sourceId, jobId });
           }
-
-          db.prepare(
-            `INSERT INTO source_documents (
-              id, project_id, owner_id, source_label, original_filename, sender_name,
-              source_type, mime_type, storage_path, storage_bucket, storage_object_path, raw_text, file_size,
-              processing_status, extraction_status, error_status, processing_mode_used,
-              uploaded_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 'Queued', 'Queued', NULL, ?, ?, ?)`
-          ).run(
-            sourceId,
-            project.id,
-            req.user!.id,
-            file.originalname,
-            file.originalname,
-            sourceType,
-            file.mimetype || "application/octet-stream",
-            file.path,
-            storageBucket,
-            storageObjectPath,
-            rawText,
-            file.size,
-            cfg.mode,
-            now,
-            now
-          );
-
-          db.prepare(
-            `INSERT INTO source_extractions (id, source_id, project_id, extracted_text, extraction_method, status, error_message, created_at, updated_at)
-             VALUES (?, ?, ?, NULL, 'queued', 'Queued', NULL, ?, ?)`
-          ).run(
-            `ext_${crypto.randomUUID().slice(0, 12)}`,
-            sourceId,
-            project.id,
-            now,
-            now
-          );
-
-          db.prepare(
-            `INSERT INTO processing_jobs (id, project_id, source_id, processing_mode, provider, model_identifier, status, error_message, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, 'Queued', NULL, ?, ?)`
-          ).run(
-            jobId,
-            project.id,
-            sourceId,
-            cfg.mode,
-            cfg.provider,
-            cfg.model,
-            now,
-            now
-          );
-
-          createdJobs.push({ sourceId, jobId });
-        }
-        db.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").run(
-          now,
-          project.id
-        );
-        db.exec("COMMIT");
+          await tx
+            .prepare("UPDATE projects SET updated_at = ? WHERE id = ?")
+            .run(now, project.id);
+        });
       } catch (dbErr) {
-        db.exec("ROLLBACK");
         if (uploadedStoragePaths.length > 0) {
           await deletePrivateStorageObjects({
             ...storageAuth,
@@ -463,6 +489,14 @@ sourcesRouter.post("/upload", (req: Request, res: Response) => {
       return;
     }
 
+    if (pgAuth && useSupabaseStorage) {
+      for (const file of files) {
+        if (fs.existsSync(file.path)) {
+          fs.unlinkSync(file.path);
+        }
+      }
+    }
+
     for (const item of createdJobs) {
       enqueueSourcePipeline(item.sourceId, item.jobId);
     }
@@ -472,11 +506,13 @@ sourcesRouter.post("/upload", (req: Request, res: Response) => {
       triggerProjectCloudSync(project.id);
     }
 
-    const createdRows = createdJobs.map(({ sourceId }) =>
-      sanitizeSource(
-        db
-          .prepare("SELECT * FROM source_documents WHERE id = ?")
-          .get(sourceId) as unknown as SourceRow
+    const createdRows = await Promise.all(
+      createdJobs.map(async ({ sourceId }) =>
+        sanitizeSource(
+          (await db
+            .prepare("SELECT * FROM source_documents WHERE id = ?")
+            .get(sourceId)) as unknown as SourceRow
+        )
       )
     );
 
@@ -485,16 +521,16 @@ sourcesRouter.post("/upload", (req: Request, res: Response) => {
 });
 
 sourcesRouter.get("/:sourceId/file", async (req: Request, res: Response) => {
-  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
+  const access = await assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
   if (!access) return;
   const project = access.project;
 
   const db = getDb();
-  const row = db
+  const row = (await db
     .prepare(
       "SELECT * FROM source_documents WHERE id = ? AND project_id = ?"
     )
-    .get(paramStr(req.params.sourceId), project.id) as SourceRow | undefined;
+    .get(paramStr(req.params.sourceId), project.id)) as SourceRow | undefined;
 
   if (!row) {
     res.status(404).json({ error: "Source not found." });
@@ -540,16 +576,16 @@ sourcesRouter.get("/:sourceId/file", async (req: Request, res: Response) => {
 });
 
 sourcesRouter.post("/:sourceId/retry", async (req: Request, res: Response) => {
-  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+  const access = await assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
   if (!access) return;
   const project = access.project;
 
   const db = getDb();
-  const row = db
+  const row = (await db
     .prepare(
       "SELECT * FROM source_documents WHERE id = ? AND project_id = ?"
     )
-    .get(paramStr(req.params.sourceId), project.id) as SourceRow | undefined;
+    .get(paramStr(req.params.sourceId), project.id)) as SourceRow | undefined;
 
   if (!row) {
     res.status(404).json({ error: "Source not found." });
@@ -557,28 +593,35 @@ sourcesRouter.post("/:sourceId/retry", async (req: Request, res: Response) => {
   }
 
   const now = new Date().toISOString();
-  const cfg = getProjectMode(project.id);
+  const cfg = await getProjectMode(project.id);
   const jobId = `job_${crypto.randomUUID().slice(0, 12)}`;
 
-  db.prepare(
-    `UPDATE source_documents
-     SET processing_status = 'Queued', extraction_status = 'Queued', error_status = NULL, processing_mode_used = ?, updated_at = ?
-     WHERE id = ?`
-  ).run(cfg.mode, now, row.id);
+  await withTransaction(async (tx) => {
+    await tx
+      .prepare(
+        `UPDATE source_documents
+         SET processing_status = 'Queued', extraction_status = 'Queued', error_status = NULL, processing_mode_used = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(cfg.mode, now, row.id);
 
-  db.prepare(
-    `INSERT INTO processing_jobs (id, project_id, source_id, processing_mode, provider, model_identifier, status, error_message, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'Queued', NULL, ?, ?)`
-  ).run(
-    jobId,
-    project.id,
-    row.id,
-    cfg.mode,
-    cfg.provider,
-    cfg.model,
-    now,
-    now
-  );
+    await tx
+      .prepare(
+        `INSERT INTO processing_jobs (id, project_id, source_id, owner_id, processing_mode, provider, model_identifier, status, progress_pct, current_stage, attempt_count, max_attempts, error_message, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'Queued', 0, 'Queued', 0, 3, NULL, ?, ?)`
+      )
+      .run(
+        jobId,
+        project.id,
+        row.id,
+        req.user!.id,
+        cfg.mode,
+        cfg.provider,
+        cfg.model,
+        now,
+        now
+      );
+  });
 
   enqueueSourcePipeline(row.id, jobId);
   if (shouldUseRemoteLocalWorker(cfg.mode) && isCloudSyncEnabled()) {
@@ -587,43 +630,75 @@ sourcesRouter.post("/:sourceId/retry", async (req: Request, res: Response) => {
     triggerProjectCloudSync(project.id);
   }
 
-  const updated = db
+  const updated = (await db
     .prepare("SELECT * FROM source_documents WHERE id = ?")
-    .get(row.id) as unknown as SourceRow;
+    .get(row.id)) as unknown as SourceRow;
 
   res.json({ source: sanitizeSource(updated) });
 });
 
-sourcesRouter.get("/:sourceId/details", (req: Request, res: Response) => {
-  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
+sourcesRouter.post("/:sourceId/reindex", async (req: Request, res: Response) => {
+  const access = await assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
   if (!access) return;
   const project = access.project;
+  const sourceId = paramStr(req.params.sourceId);
 
   const db = getDb();
-  const row = db
+  const row = (await db
     .prepare(
       "SELECT * FROM source_documents WHERE id = ? AND project_id = ?"
     )
-    .get(paramStr(req.params.sourceId), project.id) as SourceRow | undefined;
+    .get(sourceId, project.id)) as SourceRow | undefined;
 
   if (!row) {
     res.status(404).json({ error: "Source not found." });
     return;
   }
 
-  const blocks = db
+  try {
+    const result = await reindexSourceVectors(project.id, sourceId);
+    res.json({
+      project_id: project.id,
+      ...result,
+      indexed_vectors_total: await countProjectIndexedChunks(project.id),
+    });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : "Vector re-indexing failed.",
+    });
+  }
+});
+
+sourcesRouter.get("/:sourceId/details", async (req: Request, res: Response) => {
+  const access = await assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
+  if (!access) return;
+  const project = access.project;
+
+  const db = getDb();
+  const row = (await db
+    .prepare(
+      "SELECT * FROM source_documents WHERE id = ? AND project_id = ?"
+    )
+    .get(paramStr(req.params.sourceId), project.id)) as SourceRow | undefined;
+
+  if (!row) {
+    res.status(404).json({ error: "Source not found." });
+    return;
+  }
+
+  const blocks = await db
     .prepare(
       "SELECT * FROM content_blocks WHERE source_id = ? ORDER BY sequence_number ASC"
     )
     .all(row.id);
 
-  const evidence = db
+  const evidence = await db
     .prepare(
       "SELECT * FROM evidence_units WHERE source_id = ? ORDER BY created_at ASC"
     )
     .all(row.id);
 
-  const jobs = db
+  const jobs = await db
     .prepare(
       "SELECT * FROM processing_jobs WHERE source_id = ? ORDER BY created_at DESC"
     )
@@ -640,17 +715,18 @@ sourcesRouter.get("/:sourceId/details", (req: Request, res: Response) => {
 sourcesRouter.get(
   "/:sourceId/signed-url",
   async (req: Request, res: Response) => {
-    const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
+    const access = await assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
     if (!access) return;
     const project = access.project;
     const db = getDb();
-    const row = db
+    const row = await db
       .prepare(
         "SELECT storage_bucket, storage_object_path FROM source_documents WHERE id = ? AND project_id = ?"
       )
-      .get(paramStr(req.params.sourceId), project.id) as
-      | { storage_bucket?: string | null; storage_object_path?: string | null }
-      | undefined;
+      .get<{ storage_bucket?: string | null; storage_object_path?: string | null }>(
+        paramStr(req.params.sourceId),
+        project.id
+      );
 
     if (!row || !row.storage_bucket || !row.storage_object_path) {
       res.status(404).json({ error: "Private storage object not found." });
@@ -674,16 +750,16 @@ sourcesRouter.get(
 );
 
 sourcesRouter.delete("/:sourceId", async (req: Request, res: Response) => {
-  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
+  const access = await assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "edit");
   if (!access) return;
   const project = access.project;
 
   const db = getDb();
-  const row = db
+  const row = (await db
     .prepare(
       "SELECT * FROM source_documents WHERE id = ? AND project_id = ?"
     )
-    .get(paramStr(req.params.sourceId), project.id) as
+    .get(paramStr(req.params.sourceId), project.id)) as
     | (SourceRow & {
         storage_bucket?: string | null;
         storage_object_path?: string | null;
@@ -695,7 +771,7 @@ sourcesRouter.delete("/:sourceId", async (req: Request, res: Response) => {
     return;
   }
 
-  db.prepare("DELETE FROM source_documents WHERE id = ?").run(row.id);
+  await db.prepare("DELETE FROM source_documents WHERE id = ?").run(row.id);
   await deleteSourceFromVectorIndex(project.id, row.id);
 
   if (row.storage_bucket && row.storage_object_path) {

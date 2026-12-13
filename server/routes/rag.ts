@@ -1,5 +1,10 @@
 import { Router, type Request, type Response } from "express";
 import { requireUser } from "../auth.js";
+import { countProjectIndexedChunks } from "../intelligence/embeddings.js";
+import {
+  reindexProjectVectors,
+  reindexSourceVectors,
+} from "../intelligence/pipeline.js";
 import { searchProjectEvidence } from "../intelligence/rag.js";
 import { assertProjectAccess } from "../services/workspaceService.js";
 import { paramStr } from "./routeParams.js";
@@ -8,7 +13,12 @@ export const ragRouter = Router({ mergeParams: true });
 ragRouter.use(requireUser);
 
 ragRouter.post("/search", async (req: Request, res: Response) => {
-  const access = assertProjectAccess(paramStr(req.params.id), req.user!.id, res, "read");
+  const access = await assertProjectAccess(
+    paramStr(req.params.id),
+    req.user!.id,
+    res,
+    "read"
+  );
   if (!access) return;
   const project = access.project;
 
@@ -30,4 +40,39 @@ ragRouter.post("/search", async (req: Request, res: Response) => {
   });
 
   res.json(out);
+});
+
+ragRouter.post("/reindex", async (req: Request, res: Response) => {
+  const access = await assertProjectAccess(
+    paramStr(req.params.id),
+    req.user!.id,
+    res,
+    "edit"
+  );
+  if (!access) return;
+
+  try {
+    const sourceId =
+      typeof req.body?.source_id === "string" && req.body.source_id.trim()
+        ? req.body.source_id.trim()
+        : null;
+    if (sourceId) {
+      const result = await reindexSourceVectors(access.project.id, sourceId);
+      res.json({
+        project_id: access.project.id,
+        ...result,
+        indexed_vectors_total: await countProjectIndexedChunks(access.project.id),
+      });
+      return;
+    }
+    const result = await reindexProjectVectors(access.project.id);
+    res.json({
+      ...result,
+      indexed_vectors_total: await countProjectIndexedChunks(access.project.id),
+    });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : "Vector re-indexing failed.",
+    });
+  }
 });

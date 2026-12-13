@@ -12,6 +12,7 @@ import {
   CLIENT_NAVIGATION_CONFIG,
   type ClientSectionId,
 } from "@/components/client/clientNavigationConfig";
+import { useNotifications } from "@/hooks/useNotifications";
 import { cn } from "@/lib/utils";
 
 interface ClientSidebarProps {
@@ -29,6 +30,11 @@ export const ClientSidebar: React.FC<ClientSidebarProps> = ({
   onToggleCollapse,
   onCloseMobile,
 }) => {
+  const { notifications } = useNotifications();
+  const unreadMessagesCount = notifications.filter(
+    (n) => !n.readAt && n.type === "new_message"
+  ).length;
+
   return (
     <div className="flex h-full flex-col overflow-hidden p-3.5">
       <div className="shrink-0 flex items-center justify-between gap-2 pb-4 border-b-[1.5px] border-ink/15">
@@ -110,8 +116,15 @@ export const ClientSidebar: React.FC<ClientSidebarProps> = ({
                   >
                     <Icon size={16} className="shrink-0" aria-hidden="true" />
                     {(!collapsed || isMobile) && (
-                      <span className="truncate">{item.label}</span>
+                      <span className="flex-1 truncate">{item.label}</span>
                     )}
+                    {(!collapsed || isMobile) &&
+                      item.id === "conversations" &&
+                      unreadMessagesCount > 0 && (
+                        <span className="ml-auto inline-flex h-5 min-w-5 items-center justify-center rounded-full border border-ink bg-haldi px-1.5 text-[10px] font-extrabold text-ink">
+                          {unreadMessagesCount > 99 ? "99+" : unreadMessagesCount}
+                        </span>
+                      )}
                   </Link>
                 );
               })}

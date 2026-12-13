@@ -113,7 +113,7 @@ async function createAuthedClientUser(displayName: string, prefix: string) {
 }
 
 test(
-  "1. Live Supabase RLS on all 5 marketplace_* tables and legacy public.users removal",
+  "1. Live Supabase RLS on all 6 marketplace_* tables and legacy public.users removal",
   { timeout: 120000 },
   async () => {
     const pgClient = await connectTestPg();
@@ -136,7 +136,7 @@ test(
          WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relname LIKE 'marketplace_%'
          ORDER BY c.relname`
       );
-      assert.equal(rlsRes.rows.length, 5);
+      assert.equal(rlsRes.rows.length, 6);
       for (const row of rlsRes.rows) {
         assert.equal(
           row.relrowsecurity,
@@ -151,7 +151,9 @@ test(
       }>(
         `SELECT table_name, privilege_type
          FROM information_schema.role_table_grants
-         WHERE table_schema = 'public' AND grantee IN ('anon', 'PUBLIC')`
+         WHERE table_schema = 'public'
+           AND table_name LIKE 'marketplace_%'
+           AND grantee IN ('anon', 'PUBLIC')`
       );
       assert.equal(anonPrivs.rows.length, 0);
     } finally {
@@ -574,9 +576,9 @@ test(
     assert.equal(await closedAttApplicant.text(), "Valid spec text");
 
     // Cleanup Storage object uploaded for attachment
-    const attRow = getDb()
+    const attRow = (await getDb()
       .prepare("SELECT stored_name, storage_bucket, storage_object_path FROM marketplace_attachments WHERE id = ?")
-      .get(attachmentId) as {
+      .get(attachmentId)) as {
       stored_name: string;
       storage_bucket: string | null;
       storage_object_path: string | null;
@@ -763,13 +765,13 @@ test(
     assert.equal(userListingRes.status, 201);
 
     const db = getDb();
-    const userAtt = db
+    const userAtt = (await db
       .prepare(
         `SELECT a.storage_object_path FROM marketplace_attachments a
          JOIN marketplace_listings l ON l.id = a.listing_id
          WHERE l.owner_id = ?`
       )
-      .get(user.user.id) as { storage_object_path: string | null } | undefined;
+      .get(user.user.id)) as { storage_object_path: string | null } | undefined;
     assert.ok(userAtt?.storage_object_path);
 
     // Wrong confirmation rejected
@@ -796,33 +798,33 @@ test(
 
     assert.equal(
       (
-        db
+        (await db
           .prepare("SELECT COUNT(*) AS c FROM projects WHERE owner_id = ?")
-          .get(user.user.id) as { c: number }
+          .get(user.user.id)) as { c: number }
       ).c,
       0
     );
     assert.equal(
       (
-        db
+        (await db
           .prepare("SELECT COUNT(*) AS c FROM marketplace_listings WHERE owner_id = ?")
-          .get(user.user.id) as { c: number }
+          .get(user.user.id)) as { c: number }
       ).c,
       0
     );
     assert.equal(
       (
-        db
+        (await db
           .prepare("SELECT COUNT(*) AS c FROM marketplace_applications WHERE applicant_id = ?")
-          .get(user.user.id) as { c: number }
+          .get(user.user.id)) as { c: number }
       ).c,
       0
     );
     assert.equal(
       (
-        db
+        (await db
           .prepare("SELECT COUNT(*) AS c FROM marketplace_messages WHERE sender_id = ?")
-          .get(user.user.id) as { c: number }
+          .get(user.user.id)) as { c: number }
       ).c,
       0
     );

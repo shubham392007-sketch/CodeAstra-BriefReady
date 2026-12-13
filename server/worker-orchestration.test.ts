@@ -316,10 +316,10 @@ test("Worker Auth, Rotation, Revocation, Atomic Claim, Lease Expiry, Cancellatio
   assert.equal(staleProg.status, 403);
 
   // Simulate expired lease -> recoverExpiredWorkerLeases re-queues it
-  getDb()
+  await getDb()
     .prepare("UPDATE analysis_jobs SET lease_expires_at = ? WHERE id = ?")
     .run(new Date(Date.now() - 60_000).toISOString(), anlClaimBody.job.job_id);
-  const recovered = recoverExpiredWorkerLeases();
+  const recovered = await recoverExpiredWorkerLeases();
   assert.ok(recovered >= 1);
 
   // Re-claim recovered job & complete it

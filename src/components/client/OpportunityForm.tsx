@@ -49,6 +49,9 @@ interface OpportunityFormProps {
   allowDraftButton?: boolean;
   busy?: boolean;
   error?: string | null;
+  autosaveStatus?: "idle" | "unsaved" | "saving" | "saved" | "error";
+  lastSavedAt?: string | null;
+  onAutosave?: (values: OpportunityFormValues) => Promise<void>;
   onSubmit: (
     values: OpportunityFormValues,
     files: File[],
@@ -71,6 +74,9 @@ export const OpportunityForm: React.FC<OpportunityFormProps> = ({
   allowDraftButton = true,
   busy = false,
   error = null,
+  autosaveStatus = "idle",
+  lastSavedAt = null,
+  onAutosave,
   onSubmit,
   onCancel,
 }) => {
@@ -96,13 +102,45 @@ export const OpportunityForm: React.FC<OpportunityFormProps> = ({
   const [files, setFiles] = useState<File[]>([]);
   const [localError, setLocalError] = useState<string | null>(null);
   const [skillInput, setSkillInput] = useState("");
+  const dirtyRef = React.useRef(false);
 
   const setField = <K extends keyof OpportunityFormValues>(
     key: K,
     value: OpportunityFormValues[K]
   ) => {
+    dirtyRef.current = true;
     setValues((prev) => ({ ...prev, [key]: value }));
   };
+
+  React.useEffect(() => {
+    if (!onAutosave || !dirtyRef.current) return;
+    const hasMeaningfulInput = Boolean(
+      values.title.trim() ||
+        values.summary.trim() ||
+        values.description.trim() ||
+        values.skillsText.trim() ||
+        values.timeline.trim() ||
+        values.budget.trim() ||
+        values.budgetMin.trim()
+    );
+    if (!hasMeaningfulInput) return;
+    const timer = window.setTimeout(() => {
+      dirtyRef.current = false;
+      void onAutosave(values);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [values, onAutosave]);
+
+  React.useEffect(() => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (autosaveStatus === "unsaved" || autosaveStatus === "saving") {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [autosaveStatus]);
 
   const parsedSkills = values.skillsText
     .split(",")
@@ -127,11 +165,11 @@ export const OpportunityForm: React.FC<OpportunityFormProps> = ({
 
   const triggerSubmit = async (mode: "draft" | "open") => {
     setLocalError(null);
-    if (!values.title.trim()) {
-      setLocalError("Opportunity title is required.");
-      return;
-    }
     if (mode === "open") {
+      if (!values.title.trim()) {
+        setLocalError("Opportunity title is required to publish.");
+        return;
+      }
       if (!values.summary.trim() || !values.description.trim() || !values.timeline.trim()) {
         setLocalError(
           "Summary, detailed requirements, and expected timeline are required to publish."
@@ -143,6 +181,7 @@ export const OpportunityForm: React.FC<OpportunityFormProps> = ({
         return;
       }
     }
+    dirtyRef.current = false;
     await onSubmit(values, files, mode);
   };
 
@@ -157,11 +196,10 @@ export const OpportunityForm: React.FC<OpportunityFormProps> = ({
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="sm:col-span-2">
           <label htmlFor="opp-title" className={labelCls}>
-            Opportunity Title *
+            Opportunity Title {allowDraftButton ? "(required to publish)" : "*"}
           </label>
           <input
             id="opp-title"
-            required
             maxLength={120}
             value={values.title}
             onChange={(e) => setField("title", e.target.value)}
@@ -536,7 +574,20 @@ export const OpportunityForm: React.FC<OpportunityFormProps> = ({
         </div>
       )}
 
-      <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-ink/15 pt-4">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-ink/15 pt-4">
+        <div className="font-mono text-[10px] font-bold uppercase text-ink/60">
+          {autosaveStatus === "saving" && "Saving draft..."}
+          {autosaveStatus === "saved" && (
+            <span className="text-emerald-800">
+              Saved{lastSavedAt ? ` at ${new Date(lastSavedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}
+            </span>
+          )}
+          {autosaveStatus === "unsaved" && "Unsaved changes"}
+          {autosaveStatus === "error" && (
+            <span className="text-red-700">Autosave failed — use Save as Draft to retry</span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5">
         {onCancel && (
           <button
             type="button"
@@ -564,6 +615,7 @@ export const OpportunityForm: React.FC<OpportunityFormProps> = ({
         >
           {busy ? "Publishing..." : submitLabelPublish}
         </button>
+        </div>
       </div>
     </form>
   );

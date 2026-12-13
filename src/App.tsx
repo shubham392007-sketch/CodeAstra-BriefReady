@@ -207,6 +207,9 @@ const MarketplaceProfilePage = lazy(() =>
 const MarketplaceChatPage = lazy(() =>
   import("@/pages/app/MarketplaceChatPage").then((m) => ({ default: m.MarketplaceChatPage }))
 );
+const MessagesPage = lazy(() =>
+  import("@/pages/app/MessagesPage").then((m) => ({ default: m.MessagesPage }))
+);
 
 // Client Workspace Screens
 const ClientDashboardPage = lazy(() =>
@@ -342,6 +345,8 @@ export const App: React.FC = () => {
               <Route path="team" element={<TeamMembersPage />} />
 
               <Route path="profile" element={<MarketplaceProfilePage />} />
+              <Route path="messages" element={<MessagesPage />} />
+              <Route path="messages/:conversationId" element={<MessagesPage />} />
               <Route path="marketplace" element={<MarketplacePage />} />
               <Route path="marketplace/profile" element={<Navigate to="/app/profile" replace />} />
               <Route path="marketplace/chat/:id" element={<MarketplaceChatPage />} />

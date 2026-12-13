@@ -31,11 +31,11 @@ const baseUrl = `http://127.0.0.1:${addr.port}`;
 test("CloudSync & Token Cache Regression: no SQLite users dependency, expired JWT rejected, no br_session cookie", async () => {
   // 1. Confirm legacy SQLite users & sessions tables are dropped by 009_remove_legacy_sqlite_auth.sql
   const db = getDb();
-  const legacyTables = db
+  const legacyTables = (await db
     .prepare(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('users', 'sessions')"
     )
-    .all() as Array<{ name: string }>;
+    .all()) as Array<{ name: string }>;
   assert.equal(legacyTables.length, 0);
 
   // 2. isCloudSyncEnabled() respects explicit BRIEFREADY_DISABLE_CLOUD_SYNC opt-out,

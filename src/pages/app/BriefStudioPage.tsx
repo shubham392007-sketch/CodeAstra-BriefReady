@@ -17,6 +17,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Send,
   Sparkles,
   Square,
   Trash2,
@@ -31,11 +32,14 @@ import {
   generateFullBriefApi,
   getFullBriefApi,
   getProject,
+  listConversationsApi,
   regenerateBriefSectionApi,
   restoreBriefVersionApi,
   saveBriefStateApi,
   saveBriefVersionApi,
+  shareBriefViaChatApi,
   updateChecklistItemApi,
+  type ConversationSummary,
 } from "@/lib/api";
 import type {
   BriefChecklistItem,
@@ -234,6 +238,45 @@ export const BriefStudioPage: React.FC = () => {
       );
     } finally {
       setBusyAction(null);
+    }
+  };
+
+  const [shareChatOpen, setShareChatOpen] = useState(false);
+  const [shareConversations, setShareConversations] = useState<ConversationSummary[]>([]);
+  const [shareConvId, setShareConvId] = useState("");
+  const [shareFormat, setShareFormat] = useState<"pdf" | "docx" | "md">("pdf");
+  const [sharingBrief, setSharingBrief] = useState(false);
+  const [shareFeedback, setShareFeedback] = useState<string | null>(null);
+
+  const openShareChatModal = async () => {
+    setShareChatOpen(true);
+    setShareFeedback(null);
+    try {
+      const list = await listConversationsApi({ filter: "all" });
+      setShareConversations(list);
+      const linked = list.find((c) => c.linkedWorkspaceProjectId === project?.id);
+      setShareConvId(linked?.id ?? list[0]?.id ?? "");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load conversations.");
+    }
+  };
+
+  const handleConfirmShareBrief = async () => {
+    if (!project || !brief || !shareConvId) return;
+    setSharingBrief(true);
+    setError(null);
+    try {
+      const rec = await createBriefExportApi(project.id, shareFormat);
+      await shareBriefViaChatApi(project.id, {
+        conversationId: shareConvId,
+        exportId: rec.id,
+      });
+      setShareFeedback("Shared brief snapshot via chat.");
+      setShareChatOpen(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not share brief via chat.");
+    } finally {
+      setSharingBrief(false);
     }
   };
 
@@ -504,8 +547,21 @@ export const BriefStudioPage: React.FC = () => {
                     {fmt}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  onClick={() => void openShareChatModal()}
+                  className="rounded border border-ink bg-haldi px-2.5 py-1 font-ui text-[11px] font-bold text-ink hover:bg-haldi/80"
+                >
+                  <Send size={11} className="inline mr-1" />
+                  Share Brief via Chat
+                </button>
               </div>
             </div>
+            {shareFeedback && (
+              <div className="rounded border border-ink bg-[#D7F7E3] px-3 py-2 text-xs font-bold text-ink">
+                {shareFeedback}
+              </div>
+            )}
 
             <article className="rounded-lg border-2 border-ink bg-white p-6 sm:p-8 shadow-card space-y-6">
               <div className="border-b-2 border-ink pb-4 flex flex-wrap items-center justify-between gap-2">
@@ -968,6 +1024,92 @@ export const BriefStudioPage: React.FC = () => {
         onClose={() => setWizardOpen(false)}
         initialProjectId={project?.id}
       />
+      {shareChatOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md rounded-lg border-2 border-ink bg-cream p-6 shadow-card space-y-4">
+            <div className="flex items-start justify-between gap-2 border-b border-ink/15 pb-3">
+              <div>
+                <h2 className="font-display text-xl uppercase text-ink">
+                  Share Brief via Chat
+                </h2>
+                <p className="font-ui text-xs text-ink/70">
+                  Exports an immutable snapshot of v{brief?.current_version_number ?? 1} and shares only that file with the client.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShareChatOpen(false)}
+                className="rounded px-2 py-1 text-xs font-bold hover:bg-white"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block font-mono text-[10px] font-bold uppercase text-ink/65 mb-1">
+                  Export Format
+                </label>
+                <select
+                  value={shareFormat}
+                  onChange={(e) => setShareFormat(e.target.value as "pdf" | "docx" | "md")}
+                  className="w-full rounded border-[1.5px] border-ink bg-white px-2.5 py-2 text-xs text-ink"
+                >
+                  <option value="pdf">PDF Document</option>
+                  <option value="docx">Word (DOCX)</option>
+                  <option value="md">Markdown (MD)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-mono text-[10px] font-bold uppercase text-ink/65 mb-1">
+                  Target Conversation
+                </label>
+                {shareConversations.length === 0 ? (
+                  <p className="text-xs text-ink/70">
+                    No active conversations found. Link this project from Messages first.
+                  </p>
+                ) : (
+                  <select
+                    value={shareConvId}
+                    onChange={(e) => setShareConvId(e.target.value)}
+                    className="w-full rounded border-[1.5px] border-ink bg-white px-2.5 py-2 text-xs text-ink"
+                  >
+                    {shareConversations.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.otherParticipant.displayName} — {c.title}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShareChatOpen(false)}
+                className="br-btn bg-white px-3 py-1.5 text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={sharingBrief || !shareConvId}
+                onClick={() => void handleConfirmShareBrief()}
+                className="br-btn br-btn-haldi px-4 py-1.5 text-xs"
+              >
+                <Send size={12} />
+                <span>{sharingBrief ? "Sharing..." : "Share Brief"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </AppShell>
   );
 };

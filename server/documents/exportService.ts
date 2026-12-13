@@ -380,7 +380,7 @@ async function renderProjectRequirementsSpreadsheet(input: {
   projectId: string;
   format: "csv" | "xlsx";
 }): Promise<Buffer> {
-  const ctx = buildAuthorizedProjectContext(input.projectId);
+  const ctx = await buildAuthorizedProjectContext(input.projectId);
   const workbook = new ExcelJS.Workbook();
   const sheet = workbook.addWorksheet("Requirements Traceability");
 
@@ -440,7 +440,7 @@ export async function exportDocumentVersion(input: {
   format: ExportFormatType;
   settings?: ExportRequestSettings;
 }) {
-  const found = getAuthorizedDocument(input.documentId, input.ownerId);
+  const found = await getAuthorizedDocument(input.documentId, input.ownerId);
   if (!found || found === "forbidden") return found;
 
   const targetVersionId =
@@ -449,7 +449,7 @@ export async function exportDocumentVersion(input: {
     throw new Error("Document has no saved version to export.");
   }
 
-  const ver = getDocumentVersion(found.row.id, targetVersionId, input.ownerId);
+  const ver = await getDocumentVersion(found.row.id, targetVersionId, input.ownerId);
   if (!ver || ver === "forbidden") {
     throw new Error("Target document version not found.");
   }
@@ -459,13 +459,13 @@ export async function exportDocumentVersion(input: {
   const db = getDb();
 
   // Check export cache for immutable version + format + settingsHash + rendererVersion
-  const cached = db
+  const cached = (await db
     .prepare(
       `SELECT * FROM document_exports
        WHERE document_version_id = ? AND format = ? AND settings_hash = ? AND renderer_version = ?
        LIMIT 1`
     )
-    .get(ver.id, input.format, settingsHash, RENDERER_VERSION) as
+    .get(ver.id, input.format, settingsHash, RENDERER_VERSION)) as
     | {
         id: string;
         document_id: string;
@@ -478,7 +478,7 @@ export async function exportDocumentVersion(input: {
     | undefined;
 
   if (cached) {
-    const asset = getFileAssetMeta(cached.file_asset_id);
+    const asset = await getFileAssetMeta(cached.file_asset_id);
     if (asset) {
       return {
         id: cached.id,
@@ -517,7 +517,7 @@ export async function exportDocumentVersion(input: {
     if (!ver.pdfAssetId) {
       throw new Error("PDF version has no stored file bytes.");
     }
-    const { buffer: pdfBytes } = readFileAssetBuffer(ver.pdfAssetId);
+    const { buffer: pdfBytes } = await readFileAssetBuffer(ver.pdfAssetId);
 
     if (input.format === "pdf") {
       if (settings.flattenAnnotations) {
@@ -577,7 +577,7 @@ export async function exportDocumentVersion(input: {
   } else {
     // Native Document Export Matrix
     const tiptapJson = ver.nativeJson || { type: "doc", content: [] };
-    const ctx = buildAuthorizedProjectContext(found.row.project_id);
+    const ctx = await buildAuthorizedProjectContext(found.row.project_id);
     const appendix = settings.includeEvidenceAppendix
       ? ctx.evidenceItems.map((e) => ({
           id: e.id,
@@ -658,7 +658,7 @@ export async function exportDocumentVersion(input: {
     }
   }
 
-  const asset = saveFileAsset({
+  const asset = await saveFileAsset({
     ownerId: input.ownerId,
     projectId: found.row.project_id,
     buffer: outBuffer,
@@ -668,7 +668,7 @@ export async function exportDocumentVersion(input: {
 
   const exportId = `exp_${crypto.randomUUID().slice(0, 12)}`;
   const now = new Date().toISOString();
-  db.prepare(
+  await db.prepare(
     `INSERT INTO document_exports (
       id, document_id, document_version_id, owner_id, format,
       export_settings_json, settings_hash, file_asset_id, renderer_version,
@@ -701,11 +701,11 @@ export async function exportDocumentVersion(input: {
   };
 }
 
-export function listDocumentExports(documentId: string, ownerId: string) {
-  const found = getAuthorizedDocument(documentId, ownerId);
+export async function listDocumentExports(documentId: string, ownerId: string) {
+  const found = await getAuthorizedDocument(documentId, ownerId);
   if (!found || found === "forbidden") return found;
   const db = getDb();
-  const rows = db
+  const rows = (await db
     .prepare(
       `SELECT e.*, fa.original_filename, fa.byte_size, fa.content_type
        FROM document_exports e
@@ -713,7 +713,7 @@ export function listDocumentExports(documentId: string, ownerId: string) {
        WHERE e.document_id = ? AND e.owner_id = ?
        ORDER BY e.created_at DESC`
     )
-    .all(found.row.id, ownerId) as Array<{
+    .all(found.row.id, ownerId)) as Array<{
     id: string;
     document_id: string;
     document_version_id: string;
@@ -738,11 +738,11 @@ export function listDocumentExports(documentId: string, ownerId: string) {
   }));
 }
 
-export function getAuthorizedExportDownload(exportId: string, ownerId: string) {
+export async function getAuthorizedExportDownload(exportId: string, ownerId: string) {
   const db = getDb();
-  const row = db
+  const row = (await db
     .prepare("SELECT * FROM document_exports WHERE id = ?")
-    .get(exportId) as
+    .get(exportId)) as
     | {
         id: string;
         owner_id: string;
@@ -753,6 +753,6 @@ export function getAuthorizedExportDownload(exportId: string, ownerId: string) {
   if (!row) return null;
   if (row.owner_id !== ownerId) return "forbidden" as const;
 
-  const { meta, buffer } = readFileAssetBuffer(row.file_asset_id);
+  const { meta, buffer } = await readFileAssetBuffer(row.file_asset_id);
   return { meta, buffer };
 }

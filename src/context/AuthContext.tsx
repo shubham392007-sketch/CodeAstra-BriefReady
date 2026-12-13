@@ -19,6 +19,7 @@ import {
   isSupabaseBrowserConfigured,
   supabase,
 } from "@/lib/supabaseClient";
+import { invalidateUserCache } from "@/lib/swrCache";
 
 export type { AuthErrorState, AuthStatus, FreelancerProfile };
 
@@ -88,6 +89,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   }, []);
 
   const signOut = useCallback(async () => {
+    invalidateUserCache();
     if (controllerRef.current) {
       await controllerRef.current.signOut();
     }

@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { getDb } from "../db.js";
+import { getDb, withTransaction } from "../db.js";
 import {
   getAuthorizedDocument,
   serializeVersion,
@@ -96,7 +96,7 @@ async function ensurePdfAssetForRepresentation(input: {
 }): Promise<string> {
   if (!input.forceRender && input.existingPdfAssetId && !input.rep.pdfNeedsSync) {
     try {
-      readFileAssetBuffer(input.existingPdfAssetId);
+      await readFileAssetBuffer(input.existingPdfAssetId);
       return input.existingPdfAssetId;
     } catch {
       // regenerate below
@@ -104,7 +104,7 @@ async function ensurePdfAssetForRepresentation(input: {
   }
   const fullHtml = buildFullHtmlFromSnapshot(input.rep);
   const pdfBuf = await renderVisualDesignPdfBuffer(fullHtml, input.rep.appearance);
-  const saved = saveFileAsset({
+  const saved = await saveFileAsset({
     ownerId: input.ownerId,
     projectId: input.projectId,
     buffer: pdfBuf,
@@ -122,7 +122,7 @@ export async function createVisualDocumentVersion(input: {
   versionDescription?: string;
   expectedDraftRevision?: number;
 }) {
-  const auth = getAuthorizedDocument(input.documentId, input.ownerId);
+  const auth = await getAuthorizedDocument(input.documentId, input.ownerId);
   if (!auth) throw new VisualVersionError(404, "Document not found.");
   if (auth === "forbidden") throw new VisualVersionError(403, "Access denied.");
   if (!auth.draftRow) throw new VisualVersionError(404, "Document draft missing.");
@@ -168,20 +168,18 @@ export async function createVisualDocumentVersion(input: {
   const contentHash = computeVisualContentHash(auth.row.title, syncedRep);
   const pageCount = Math.max(1, syncedRep.editablePages?.length || 1);
   const now = new Date().toISOString();
+  const versionId = `docv_${crypto.randomUUID().slice(0, 12)}`;
   const db = getDb();
 
-  let versionId = "";
-  db.exec("BEGIN;");
-  try {
-    const maxRow = db
+  await withTransaction(async (tx) => {
+    const maxRow = (await tx
       .prepare(
         "SELECT COALESCE(MAX(version_number), 0) AS max_ver FROM document_versions WHERE document_id = ?"
       )
-      .get(auth.row.id) as { max_ver: number };
+      .get(auth.row.id)) as { max_ver: number };
     const nextVer = maxRow.max_ver + 1;
-    versionId = `docv_${crypto.randomUUID().slice(0, 12)}`;
 
-    db.prepare(
+    await tx.prepare(
       `INSERT INTO document_versions (
         id, document_id, version_number, parent_version_id, restored_from_version_id,
         change_type, change_summary, revision_instruction, native_json, pdf_asset_id,
@@ -202,22 +200,22 @@ export async function createVisualDocumentVersion(input: {
       JSON.stringify(syncedRep),
       pdfAssetId,
       auth.row.template_version_id,
-      auth.draftRow.theme_configuration_json,
-      auth.draftRow.page_configuration_json,
-      auth.draftRow.evidence_mappings_json,
+      auth.draftRow!.theme_configuration_json,
+      auth.draftRow!.page_configuration_json,
+      auth.draftRow!.evidence_mappings_json,
       JSON.stringify(referencedAssets),
       SCHEMA_VERSION,
       contentHash,
       versionName,
       versionDescription || null,
-      auth.draftRow.revision_counter,
+      auth.draftRow!.revision_counter,
       auth.row.title,
       pageCount,
       input.createdBy,
       now
     );
 
-    db.prepare(
+    await tx.prepare(
       `UPDATE document_drafts
        SET base_version_id = ?, draft_pdf_asset_id = ?, native_json = ?, updated_by = ?, updated_at = ?
        WHERE document_id = ?`
@@ -230,20 +228,15 @@ export async function createVisualDocumentVersion(input: {
       auth.row.id
     );
 
-    db.prepare(
+    await tx.prepare(
       "UPDATE documents SET current_version_id = ?, status = 'saved', updated_at = ? WHERE id = ?"
     ).run(versionId, now, auth.row.id);
+  });
 
-    db.exec("COMMIT;");
-  } catch (err) {
-    db.exec("ROLLBACK;");
-    throw err;
-  }
-
-  const verRow = db
+  const verRow = (await db
     .prepare("SELECT * FROM document_versions WHERE id = ?")
-    .get(versionId) as unknown as DocumentVersionRow;
-  const refreshed = getAuthorizedDocument(auth.row.id, input.ownerId);
+    .get(versionId)) as unknown as DocumentVersionRow;
+  const refreshed = await getAuthorizedDocument(auth.row.id, input.ownerId);
   return {
     version: serializeVersion(verRow),
     document: refreshed && refreshed !== "forbidden" ? refreshed.document : auth.document,
@@ -255,14 +248,14 @@ export async function getHistoricalVersionPdf(
   versionId: string,
   ownerId: string
 ): Promise<{ buffer: Buffer; filename: string; versionNumber: number }> {
-  const auth = getAuthorizedDocument(documentId, ownerId);
+  const auth = await getAuthorizedDocument(documentId, ownerId);
   if (!auth) throw new VisualVersionError(404, "Document not found.");
   if (auth === "forbidden") throw new VisualVersionError(403, "Access denied.");
 
   const db = getDb();
-  const verRow = db
+  const verRow = (await db
     .prepare("SELECT * FROM document_versions WHERE id = ? AND document_id = ?")
-    .get(versionId, auth.row.id) as DocumentVersionRow | undefined;
+    .get(versionId, auth.row.id)) as DocumentVersionRow | undefined;
   if (!verRow) throw new VisualVersionError(404, "Version not found.");
 
   const title = verRow.document_title_snapshot || auth.row.title;
@@ -270,7 +263,7 @@ export async function getHistoricalVersionPdf(
 
   if (verRow.pdf_asset_id) {
     try {
-      const { buffer } = readFileAssetBuffer(verRow.pdf_asset_id);
+      const { buffer } = await readFileAssetBuffer(verRow.pdf_asset_id);
       return { buffer, filename: fname, versionNumber: verRow.version_number };
     } catch {
       // regenerate exclusively from immutable native_json below
@@ -359,23 +352,23 @@ function pageKey(p: VisualEditablePage, idx: number): { key: string; certain: bo
   return { key: `pidx:${idx}`, certain: false };
 }
 
-export function compareVisualDocumentVersions(input: {
+export async function compareVisualDocumentVersions(input: {
   documentId: string;
   ownerId: string;
   leftVersionId: string;
   rightVersionId: string;
-}): VisualVersionComparisonResult {
-  const auth = getAuthorizedDocument(input.documentId, input.ownerId);
+}): Promise<VisualVersionComparisonResult> {
+  const auth = await getAuthorizedDocument(input.documentId, input.ownerId);
   if (!auth) throw new VisualVersionError(404, "Document not found.");
   if (auth === "forbidden") throw new VisualVersionError(403, "Access denied.");
 
   const db = getDb();
-  const leftRow = db
+  const leftRow = (await db
     .prepare("SELECT * FROM document_versions WHERE id = ? AND document_id = ?")
-    .get(input.leftVersionId, auth.row.id) as DocumentVersionRow | undefined;
-  const rightRow = db
+    .get(input.leftVersionId, auth.row.id)) as DocumentVersionRow | undefined;
+  const rightRow = (await db
     .prepare("SELECT * FROM document_versions WHERE id = ? AND document_id = ?")
-    .get(input.rightVersionId, auth.row.id) as DocumentVersionRow | undefined;
+    .get(input.rightVersionId, auth.row.id)) as DocumentVersionRow | undefined;
 
   if (!leftRow || !rightRow) {
     throw new VisualVersionError(
@@ -718,7 +711,7 @@ export async function restoreVisualDocumentVersion(input: {
   expectedDraftRevision?: number;
   createRecoveryCheckpoint?: boolean;
 }) {
-  const auth = getAuthorizedDocument(input.documentId, input.ownerId);
+  const auth = await getAuthorizedDocument(input.documentId, input.ownerId);
   if (!auth) throw new VisualVersionError(404, "Document not found.");
   if (auth === "forbidden") throw new VisualVersionError(403, "Access denied.");
   if (!auth.draftRow) throw new VisualVersionError(404, "Document draft missing.");
@@ -734,9 +727,9 @@ export async function restoreVisualDocumentVersion(input: {
   }
 
   const db = getDb();
-  const targetRow = db
+  const targetRow = (await db
     .prepare("SELECT * FROM document_versions WHERE id = ? AND document_id = ?")
-    .get(input.versionId, auth.row.id) as DocumentVersionRow | undefined;
+    .get(input.versionId, auth.row.id)) as DocumentVersionRow | undefined;
   if (!targetRow) throw new VisualVersionError(404, "Target version not found.");
 
   const targetNative = targetRow.native_json
@@ -755,11 +748,11 @@ export async function restoreVisualDocumentVersion(input: {
   const currentNative = auth.document.draft?.nativeJson as
     | VisualDocumentRepresentationV1
     | undefined;
-  const latestVerRow = db
+  const latestVerRow = (await db
     .prepare(
       "SELECT * FROM document_versions WHERE document_id = ? ORDER BY version_number DESC LIMIT 1"
     )
-    .get(auth.row.id) as DocumentVersionRow | undefined;
+    .get(auth.row.id)) as DocumentVersionRow | undefined;
 
   if (currentNative && currentNative.format === VISUAL_DOCUMENT_FORMAT && latestVerRow) {
     const currentHash = computeVisualContentHash(auth.row.title, currentNative);
@@ -801,23 +794,21 @@ export async function restoreVisualDocumentVersion(input: {
   const pageCount = Math.max(1, restoredNative.editablePages?.length || 1);
   const now = new Date().toISOString();
 
-  let newVersionId = "";
-  db.exec("BEGIN;");
-  try {
-    const draftNow = db
+  const newVersionId = `docv_${crypto.randomUUID().slice(0, 12)}`;
+  await withTransaction(async (tx) => {
+    const draftNow = (await tx
       .prepare("SELECT revision_counter FROM document_drafts WHERE document_id = ?")
-      .get(auth.row.id) as { revision_counter: number };
+      .get(auth.row.id)) as { revision_counter: number };
     const newDraftRev = draftNow.revision_counter + 1;
-    const maxRow = db
+    const maxRow = (await tx
       .prepare(
         "SELECT COALESCE(MAX(version_number), 0) AS max_ver FROM document_versions WHERE document_id = ?"
       )
-      .get(auth.row.id) as { max_ver: number };
+      .get(auth.row.id)) as { max_ver: number };
     const nextVer = maxRow.max_ver + 1;
-    newVersionId = `docv_${crypto.randomUUID().slice(0, 12)}`;
     const versionName = `Restored from v${targetRow.version_number}`;
 
-    db.prepare(
+    await tx.prepare(
       `INSERT INTO document_versions (
         id, document_id, version_number, parent_version_id, restored_from_version_id,
         change_type, change_summary, revision_instruction, native_json, pdf_asset_id,
@@ -855,7 +846,7 @@ export async function restoreVisualDocumentVersion(input: {
       now
     );
 
-    db.prepare(
+    await tx.prepare(
       `UPDATE document_drafts
        SET base_version_id = ?, revision_counter = ?, native_json = ?, draft_pdf_asset_id = ?,
            theme_configuration_json = ?, page_configuration_json = ?, evidence_mappings_json = ?,
@@ -874,20 +865,15 @@ export async function restoreVisualDocumentVersion(input: {
       auth.row.id
     );
 
-    db.prepare(
+    await tx.prepare(
       "UPDATE documents SET title = ?, current_version_id = ?, status = 'saved', updated_at = ? WHERE id = ?"
     ).run(restoredTitle, newVersionId, now, auth.row.id);
+  });
 
-    db.exec("COMMIT;");
-  } catch (err) {
-    db.exec("ROLLBACK;");
-    throw err;
-  }
-
-  const restoredVerRow = db
+  const restoredVerRow = (await db
     .prepare("SELECT * FROM document_versions WHERE id = ?")
-    .get(newVersionId) as unknown as DocumentVersionRow;
-  const refreshed = getAuthorizedDocument(auth.row.id, input.ownerId);
+    .get(newVersionId)) as unknown as DocumentVersionRow;
+  const refreshed = await getAuthorizedDocument(auth.row.id, input.ownerId);
 
   return {
     document: refreshed && refreshed !== "forbidden" ? refreshed.document : auth.document,

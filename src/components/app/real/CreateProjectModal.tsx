@@ -259,8 +259,11 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
                 </p>
                 <p className="mt-1 font-ui text-[11px] text-ink/80">
                   {capabilities?.worker?.detail ||
-                    capabilities?.offline.detail ||
-                    "Runs on BriefReady's central local AI processing server, not on your own device. Jobs queue automatically if the central server is temporarily offline."}
+                    (cloudOfflineUnavailable
+                      ? capabilities?.offline.detail ||
+                        "No default cloud Ollama server is configured. Create in Online Mode, then configure an external HTTPS Ollama endpoint in Project Settings."
+                      : capabilities?.offline.detail ||
+                        "Runs on BriefReady's central local AI processing server, not on your own device. Jobs queue automatically if the central server is temporarily offline.")}
                 </p>
               </button>
             </div>

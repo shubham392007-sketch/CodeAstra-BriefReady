@@ -281,19 +281,19 @@ function normalizeClassification(
 }
 
 export class ProjectDocumentDataService {
-  static getProjectDocumentData(
+  static async getProjectDocumentData(
     projectId: string,
     ownerId: string
-  ): ProjectDocumentData | "forbidden" | null {
+  ): Promise<ProjectDocumentData | "forbidden" | null> {
     const db = getDb();
 
-    const projectRow = db
+    const projectRow = (await db
       .prepare(
         `SELECT id, owner_id, name, client_name, category, description, status_label, created_at, updated_at
          FROM projects
          WHERE id = ?`
       )
-      .get(projectId) as
+      .get(projectId)) as
       | {
           id: string;
           owner_id: string;
@@ -321,14 +321,14 @@ export class ProjectDocumentDataService {
       updatedAt: projectRow.updated_at,
     };
 
-    const sourceRows = db
+    const sourceRows = (await db
       .prepare(
         `SELECT id, source_label, source_type, original_filename, mime_type, processing_status, uploaded_at
          FROM source_documents
          WHERE project_id = ?
          ORDER BY uploaded_at ASC`
       )
-      .all(projectId) as Array<{
+      .all(projectId)) as Array<{
       id: string;
       source_label: string;
       source_type: string;
@@ -355,7 +355,7 @@ export class ProjectDocumentDataService {
       };
     });
 
-    const latestAnalysis = db
+    const latestAnalysis = (await db
       .prepare(
         `SELECT id
          FROM analyses
@@ -363,10 +363,10 @@ export class ProjectDocumentDataService {
          ORDER BY version_number DESC, created_at DESC
          LIMIT 1`
       )
-      .get(projectId) as { id: string } | undefined;
+      .get(projectId)) as { id: string } | undefined;
 
     const reqRows = latestAnalysis
-      ? (db
+      ? ((await db
           .prepare(
             `SELECT id, req_code, title, description, category, status, priority,
                     evidence_json, clarification_needed, clarification_question,
@@ -376,7 +376,7 @@ export class ProjectDocumentDataService {
              WHERE analysis_id = ?
              ORDER BY req_code ASC, created_at ASC`
           )
-          .all(latestAnalysis.id) as Array<{
+          .all(latestAnalysis.id)) as Array<{
           id: string;
           req_code: string;
           title: string;
@@ -411,14 +411,14 @@ export class ProjectDocumentDataService {
     >();
 
     // Seed from evidence_units table first
-    const unitRows = db
+    const unitRows = (await db
       .prepare(
         `SELECT id, source_id, exact_quote, location_metadata
          FROM evidence_units
          WHERE project_id = ?
          ORDER BY created_at ASC`
       )
-      .all(projectId) as Array<{
+      .all(projectId)) as Array<{
       id: string;
       source_id: string;
       exact_quote: string;
@@ -528,7 +528,7 @@ export class ProjectDocumentDataService {
     });
 
     const clarRows = latestAnalysis
-      ? (db
+      ? ((await db
           .prepare(
             `SELECT id, requirement_id, req_code, title, req_status, priority,
                     reason_for_asking, rationale, question, user_edited_question,
@@ -538,7 +538,7 @@ export class ProjectDocumentDataService {
              WHERE analysis_id = ?
              ORDER BY created_at ASC`
           )
-          .all(latestAnalysis.id) as Array<{
+          .all(latestAnalysis.id)) as Array<{
           id: string;
           requirement_id: string | null;
           req_code: string | null;
@@ -590,7 +590,7 @@ export class ProjectDocumentDataService {
       };
     });
 
-    const briefRow = db
+    const briefRow = (await db
       .prepare(
         `SELECT id, analysis_id, executive_summary, sections_json, current_version_number, created_at, updated_at
          FROM brief_drafts
@@ -598,7 +598,7 @@ export class ProjectDocumentDataService {
          ORDER BY updated_at DESC
          LIMIT 1`
       )
-      .get(projectId) as
+      .get(projectId)) as
       | {
           id: string;
           analysis_id: string;
@@ -675,7 +675,7 @@ export class ProjectDocumentDataService {
       };
     }
 
-    const checklistRows = db
+    const checklistRows = (await db
       .prepare(
         `SELECT id, description, category, priority, related_requirement_id,
                 related_req_code, evidence_refs_json, completed, is_custom,
@@ -684,7 +684,7 @@ export class ProjectDocumentDataService {
          WHERE project_id = ?
          ORDER BY is_custom ASC, created_at ASC`
       )
-      .all(projectId) as Array<{
+      .all(projectId)) as Array<{
       id: string;
       description: string;
       category: string;
