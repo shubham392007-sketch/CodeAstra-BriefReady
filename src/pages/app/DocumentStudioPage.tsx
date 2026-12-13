@@ -502,6 +502,22 @@ export const DocumentStudioPage: React.FC = () => {
                     <h3 className="mt-2 font-display text-2xl uppercase text-ink">
                       {doc.title}
                     </h3>
+                    {(() => {
+                      const native = doc.draft?.nativeJson as
+                        | { visualDesign?: { name?: string } }
+                        | null
+                        | undefined;
+                      const summaryMatch = doc.currentVersion?.changeSummary?.match(
+                        /using\s+(.+?)\s+\(/i
+                      );
+                      const templateName =
+                        native?.visualDesign?.name || summaryMatch?.[1] || null;
+                      return templateName ? (
+                        <p className="mt-1 font-ui text-xs font-semibold text-ink/80">
+                          Template: {templateName}
+                        </p>
+                      ) : null;
+                    })()}
                     <p className="mt-1 font-mono text-[10px] text-ink/65">
                       Updated {new Date(doc.updatedAt).toLocaleString()}
                     </p>

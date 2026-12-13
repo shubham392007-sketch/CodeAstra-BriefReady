@@ -441,7 +441,7 @@ export const DocumentGenerationWizard: React.FC<
         } else {
           setApprovedPreview(null);
         }
-        idempotencyKeyRef.current = `vdoc_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+        idempotencyKeyRef.current = `vdoc_${selectedDesign.id}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
         setDocumentTitle((prev) =>
           prev.trim() ? prev : projectDocData.project.name
         );
@@ -555,6 +555,7 @@ export const DocumentGenerationWizard: React.FC<
         expectedConfigHash: approvedPreview.configHash,
         idempotencyKey: idempotencyKeyRef.current || undefined,
       });
+      idempotencyKeyRef.current = "";
       onGenerated?.(document);
       onClose();
       navigate(`/app/documents/${document.id}`);

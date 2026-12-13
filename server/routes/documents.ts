@@ -441,6 +441,8 @@ documentsRouter.post("/visual-documents", async (req: Request, res: Response) =>
       return;
     }
 
+    void syncDocumentEcosystemToCloud(projectId.trim(), req.user!.id).catch(() => undefined);
+
     res.status(result.deduplicated ? 200 : 201).json({
       document: result.document,
       deduplicated: result.deduplicated,
