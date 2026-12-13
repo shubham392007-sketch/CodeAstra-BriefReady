@@ -7,7 +7,9 @@ import { paramStr } from "./routeParams.js";
 import {
   compareDocumentVersions,
   createDocumentVersionFromDraft,
+  createDocumentWithInitialVersion,
   deleteDocumentForOwner,
+  duplicateDocumentForOwner,
   getAuthorizedDocument,
   getDocumentVersion,
   importPdfIntoProject,
@@ -63,6 +65,7 @@ import {
   saveVisualDesignPreset,
 } from "../documents/visualTemplateRenderer.js";
 import {
+  buildFullHtmlFromSnapshot,
   createVisualDocument,
   getSavedVisualDocumentPdf,
   isVisualDesignCreationSupported,
@@ -70,7 +73,9 @@ import {
   type VisualDraftTextEdit,
   type VisualElementOperation,
   type VisualPageOperation,
+  type VisualDocumentRepresentationV1,
 } from "../documents/visualDocumentService.js";
+import { renderVisualDesignPdfBuffer } from "../documents/visualTemplateRenderer.js";
 import { saveFileAsset } from "../documents/storage.js";
 import {
   createCustomTemplate as createCustomVisualTemplate,
@@ -88,6 +93,12 @@ import { getAllVisualDesignTemplates } from "../documents/visualTemplatesRegistr
 import { renderDocumentToHtml } from "../documents/htmlRenderer.js";
 import { getPdfEditingCapabilities } from "../documents/pdfCapabilities.js";
 import {
+  editPdfImageObject,
+  editPdfTextObject,
+  inspectPdfPageObjects,
+} from "../documents/pdfObjectEditorService.js";
+import { PDFDocument } from "pdf-lib";
+import {
   acceptRevisionJob,
   reconstructPdfAsNativeDocument,
   rejectRevisionJob,
@@ -102,7 +113,10 @@ import {
 import {
   importDocxTemplate,
   importPdfTemplate,
+  sanitizedHtmlToTiptap,
 } from "../documents/templateImportService.js";
+import mammoth from "mammoth";
+import { getThemeConfig } from "../documents/themes.js";
 import {
   createCustomTemplate,
   duplicateTemplate,
@@ -1210,6 +1224,221 @@ documentsRouter.post(
 );
 
 documentsRouter.post(
+  "/projects/:projectId/documents/blank",
+  async (req: Request, res: Response) => {
+    const project = await assertProjectOwnership(paramStr(req.params.projectId), req.user!.id, res);
+    if (!project) return;
+    const rawTitle = typeof req.body?.title === "string" ? req.body.title.trim() : "";
+    const title = rawTitle || "Untitled Document";
+    const pageSize = ["A4", "Letter", "Legal"].includes(req.body?.pageSize)
+      ? (req.body.pageSize as "A4" | "Letter" | "Legal")
+      : "A4";
+    const orientation =
+      req.body?.orientation === "landscape" ? "landscape" : "portrait";
+    const themeId = typeof req.body?.themeId === "string" ? req.body.themeId : "corporate";
+
+    try {
+      const document = await createDocumentWithInitialVersion({
+        projectId: project.id,
+        ownerId: req.user!.id,
+        title,
+        documentType: "blank_document",
+        editorType: "native",
+        nativeJson: {
+          type: "doc",
+          content: [
+            {
+              type: "heading",
+              attrs: { level: 1, blockId: "blk_1", sectionId: "sec_1" },
+              content: [{ type: "text", text: title }],
+            },
+            {
+              type: "paragraph",
+              attrs: { blockId: "blk_2", sectionId: "sec_1" },
+              content: [],
+            },
+          ],
+        },
+        themeConfiguration: getThemeConfig(themeId),
+        pageConfiguration: {
+          pageSize,
+          orientation,
+          marginTopMm: 20,
+          marginRightMm: 20,
+          marginBottomMm: 20,
+          marginLeftMm: 20,
+          includeCoverPage: false,
+          includeHeader: true,
+          includeFooter: true,
+          includePageNumbers: true,
+        },
+        createdBy: actorName(req),
+        changeType: "manual_save",
+        changeSummary: "Created blank native document",
+      });
+      res.status(201).json({ document });
+    } catch (err) {
+      res.status(422).json({
+        error: err instanceof Error ? err.message : "Failed to create blank document.",
+      });
+    }
+  }
+);
+
+documentsRouter.post(
+  "/projects/:projectId/documents/import-native",
+  upload.single("file"),
+  async (req: Request, res: Response) => {
+    const project = await assertProjectOwnership(paramStr(req.params.projectId), req.user!.id, res);
+    if (!project) return;
+    if (!req.file) {
+      res.status(422).json({ error: "No document file uploaded." });
+      return;
+    }
+    try {
+      const origName = decodeUploadedFilename(req.file.originalname);
+      const lower = origName.toLowerCase();
+      const baseTitle =
+        typeof req.body?.title === "string" && req.body.title.trim()
+          ? req.body.title.trim()
+          : origName.replace(/\.(docx|md|markdown|txt)$/i, "") || "Imported Document";
+
+      let tiptapJson: Record<string, unknown>;
+      let warnings: string[] = [];
+
+      if (lower.endsWith(".docx")) {
+        const resDocx = await mammoth.convertToHtml({ buffer: req.file.buffer });
+        warnings = resDocx.messages
+          .filter((m) => m.type === "warning")
+          .map((m) => m.message)
+          .slice(0, 8);
+        const parsed = sanitizedHtmlToTiptap(resDocx.value || "<p></p>");
+        tiptapJson = parsed.tiptapJson;
+      } else if (lower.endsWith(".md") || lower.endsWith(".markdown")) {
+        const mdText = req.file.buffer.toString("utf8");
+        const lines = mdText.replace(/\r\n/g, "\n").split("\n");
+        const blocks: Array<Record<string, unknown>> = [];
+        let listItems: Array<Record<string, unknown>> = [];
+        const flushList = () => {
+          if (listItems.length > 0) {
+            blocks.push({ type: "bulletList", content: listItems });
+            listItems = [];
+          }
+        };
+        for (const line of lines) {
+          const trimmed = line.trim();
+          const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+          if (hMatch) {
+            flushList();
+            blocks.push({
+              type: "heading",
+              attrs: { level: hMatch[1].length },
+              content: [{ type: "text", text: hMatch[2] }],
+            });
+          } else if (/^[-*]\s+(.+)$/.test(trimmed)) {
+            const itemText = trimmed.replace(/^[-*]\s+/, "");
+            listItems.push({
+              type: "listItem",
+              content: [{ type: "paragraph", content: [{ type: "text", text: itemText }] }],
+            });
+          } else if (trimmed === "---" || trimmed === "***") {
+            flushList();
+            blocks.push({ type: "horizontalRule" });
+          } else if (trimmed.length > 0) {
+            flushList();
+            blocks.push({
+              type: "paragraph",
+              content: [{ type: "text", text: trimmed }],
+            });
+          }
+        }
+        flushList();
+        tiptapJson = {
+          type: "doc",
+          content: blocks.length > 0 ? blocks : [{ type: "paragraph" }],
+        };
+      } else if (lower.endsWith(".txt")) {
+        const txt = req.file.buffer.toString("utf8").replace(/\r\n/g, "\n");
+        const paras = txt
+          .split(/\n{2,}/)
+          .map((p) => p.trim())
+          .filter(Boolean)
+          .map((p) => ({
+            type: "paragraph",
+            content: [{ type: "text", text: p }],
+          }));
+        tiptapJson = {
+          type: "doc",
+          content: paras.length > 0 ? paras : [{ type: "paragraph" }],
+        };
+      } else {
+        res.status(422).json({
+          error: "Only .docx, .md, and .txt files are supported for native document import.",
+        });
+        return;
+      }
+
+      const document = await createDocumentWithInitialVersion({
+        projectId: project.id,
+        ownerId: req.user!.id,
+        title: baseTitle,
+        documentType: "imported_native",
+        editorType: "native",
+        nativeJson: tiptapJson,
+        themeConfiguration: getThemeConfig("corporate"),
+        pageConfiguration: {
+          pageSize: "A4",
+          orientation: "portrait",
+          marginTopMm: 20,
+          marginRightMm: 20,
+          marginBottomMm: 20,
+          marginLeftMm: 20,
+          includeCoverPage: false,
+          includeHeader: true,
+          includeFooter: true,
+          includePageNumbers: true,
+        },
+        createdBy: actorName(req),
+        changeType: "manual_save",
+        changeSummary: `Imported from ${origName}`,
+      });
+      res.status(201).json({ document, warnings });
+    } catch (err) {
+      res.status(422).json({
+        error: err instanceof Error ? err.message : "Native document import failed.",
+      });
+    }
+  }
+);
+
+documentsRouter.post(
+  "/documents/:documentId/duplicate",
+  async (req: Request, res: Response) => {
+    try {
+      const cloned = await duplicateDocumentForOwner({
+        documentId: paramStr(req.params.documentId),
+        ownerId: req.user!.id,
+        createdBy: actorName(req),
+        title: typeof req.body?.title === "string" ? req.body.title : undefined,
+      });
+      if (!cloned) {
+        res.status(404).json({ error: "Document not found." });
+        return;
+      }
+      if (cloned === "forbidden") {
+        res.status(403).json({ error: "Access denied." });
+        return;
+      }
+      res.status(201).json({ document: cloned });
+    } catch (err) {
+      res.status(422).json({
+        error: err instanceof Error ? err.message : "Document duplication failed.",
+      });
+    }
+  }
+);
+
+documentsRouter.post(
   "/projects/:projectId/documents/import-pdf",
   upload.single("file"),
   async (req: Request, res: Response) => {
@@ -1579,20 +1808,68 @@ documentsRouter.post(
       return;
     }
     try {
-      const tiptapJson = found.document.draft?.nativeJson || { type: "doc", content: [] };
-      const pageCfg = found.document.draft!.pageConfiguration;
-      const html = renderDocumentToHtml({
-        title: found.row.title,
-        tiptapJson,
-        themeConfig: found.document.draft!.themeConfiguration,
-        pageConfig: pageCfg,
-        versionNumber: found.document.currentVersion?.versionNumber,
-      });
-      const pdfBuffer = await renderHtmlToPdfBuffer({
-        html,
-        pageConfig: pageCfg,
-        title: found.row.title,
-      });
+      const nativeJson = found.document.draft?.nativeJson as
+        | (Record<string, unknown> & Partial<VisualDocumentRepresentationV1>)
+        | undefined;
+      const isVisualDoc = nativeJson?.format === "briefready_visual_document";
+      const pdfNeedsSync = Boolean(isVisualDoc && nativeJson?.pdfNeedsSync);
+
+      // Reuse existing PDF derivative for the same source document + version when up-to-date
+      if (found.row.current_version_id && !pdfNeedsSync) {
+        const db = getDb();
+        const existingPdfRow = (await db
+          .prepare(
+            `SELECT id FROM documents
+             WHERE owner_id = ? AND editor_type = 'pdf'
+               AND origin_document_id = ? AND origin_version_id = ?
+             ORDER BY updated_at DESC LIMIT 1`
+          )
+          .get(req.user!.id, found.row.id, found.row.current_version_id)) as
+          | { id: string }
+          | undefined;
+        if (existingPdfRow) {
+          const existingAuth = await getAuthorizedDocument(existingPdfRow.id, req.user!.id);
+          if (existingAuth && existingAuth !== "forbidden") {
+            res.json({ document: existingAuth.document, reused: true });
+            return;
+          }
+        }
+      }
+
+      let pdfBuffer: Buffer;
+      if (isVisualDoc && nativeJson) {
+        if (pdfNeedsSync) {
+          const fullHtml = buildFullHtmlFromSnapshot(
+            nativeJson as VisualDocumentRepresentationV1
+          );
+          pdfBuffer = await renderVisualDesignPdfBuffer(
+            fullHtml,
+            (nativeJson as VisualDocumentRepresentationV1).appearance
+          );
+        } else {
+          const saved = await getSavedVisualDocumentPdf(found.row.id, req.user!.id);
+          if (saved.status !== "ok") {
+            throw new Error("Failed to render visual document PDF.");
+          }
+          pdfBuffer = saved.buffer;
+        }
+      } else {
+        const tiptapJson = nativeJson || { type: "doc", content: [] };
+        const pageCfg = found.document.draft!.pageConfiguration;
+        const html = renderDocumentToHtml({
+          title: found.row.title,
+          tiptapJson,
+          themeConfig: found.document.draft!.themeConfiguration,
+          pageConfig: pageCfg,
+          versionNumber: found.document.currentVersion?.versionNumber,
+        });
+        pdfBuffer = await renderHtmlToPdfBuffer({
+          html,
+          pageConfig: pageCfg,
+          title: found.row.title,
+        });
+      }
+
       const pdfDoc = await importPdfIntoProject({
         projectId: found.row.project_id,
         ownerId: req.user!.id,
@@ -1623,6 +1900,266 @@ documentsRouter.get("/documents/:documentId/capabilities", async (req: Request, 
     return;
   }
   res.json({ capabilities: getPdfEditingCapabilities() });
+});
+
+documentsRouter.get("/documents/:documentId/pdf/objects", async (req: Request, res: Response) => {
+  const found = await getAuthorizedDocument(paramStr(req.params.documentId), req.user!.id);
+  if (!found) {
+    res.status(404).json({ error: "Document not found." });
+    return;
+  }
+  if (found === "forbidden") {
+    res.status(403).json({ error: "Access denied." });
+    return;
+  }
+  const assetId = found.draftRow?.draft_pdf_asset_id || found.currentVersionRow?.pdf_asset_id;
+  if (!assetId) {
+    res.status(404).json({ error: "No PDF bytes stored for this document." });
+    return;
+  }
+  const pageIndex = Math.max(0, Number(req.query.pageIndex ?? 0) || 0);
+  try {
+    const { buffer } = await readFileAssetBuffer(assetId);
+    const inspection = await inspectPdfPageObjects(buffer, pageIndex);
+    res.json(inspection);
+  } catch (err) {
+    res.status(422).json({
+      error: err instanceof Error ? err.message : "Failed to inspect PDF page objects.",
+    });
+  }
+});
+
+documentsRouter.post("/documents/:documentId/pdf/edit-text", async (req: Request, res: Response) => {
+  const found = await getAuthorizedDocument(paramStr(req.params.documentId), req.user!.id);
+  if (!found) {
+    res.status(404).json({ error: "Document not found." });
+    return;
+  }
+  if (found === "forbidden") {
+    res.status(403).json({ error: "Access denied." });
+    return;
+  }
+  const assetId = found.draftRow?.draft_pdf_asset_id || found.currentVersionRow?.pdf_asset_id;
+  if (!assetId) {
+    res.status(404).json({ error: "No PDF bytes stored for this document." });
+    return;
+  }
+  const { pageIndex, action, bbox, newText, fontSize, colorHex, fontName, align, bgColorHex } =
+    req.body ?? {};
+  if (
+    typeof pageIndex !== "number" ||
+    !Array.isArray(bbox) ||
+    bbox.length !== 4 ||
+    !["replace", "delete", "add"].includes(action)
+  ) {
+    res.status(422).json({ error: "pageIndex, valid action, and 4-element bbox are required." });
+    return;
+  }
+  try {
+    const { buffer } = await readFileAssetBuffer(assetId);
+    const edited = await editPdfTextObject(buffer, {
+      pageIndex,
+      action,
+      bbox: bbox as [number, number, number, number],
+      newText,
+      fontSize: typeof fontSize === "number" ? fontSize : undefined,
+      colorHex,
+      fontName,
+      align,
+      bgColorHex,
+    });
+    const updated = await savePdfBytesVersion({
+      documentId: found.row.id,
+      ownerId: req.user!.id,
+      createdBy: actorName(req),
+      buffer: edited.buffer,
+      filename: `${found.row.title}.pdf`,
+      changeSummary:
+        action === "delete"
+          ? `Deleted PDF text on page ${pageIndex + 1}`
+          : action === "add"
+          ? `Added PDF text on page ${pageIndex + 1}`
+          : `Edited PDF text on page ${pageIndex + 1}`,
+    });
+    res.json({
+      document: updated,
+      fontSubstituted: edited.fontSubstituted,
+      appliedFont: edited.appliedFont,
+    });
+  } catch (err) {
+    res.status(422).json({
+      error: err instanceof Error ? err.message : "Failed to edit PDF text.",
+    });
+  }
+});
+
+documentsRouter.post(
+  "/documents/:documentId/pdf/edit-image",
+  upload.single("image"),
+  async (req: Request, res: Response) => {
+    const found = await getAuthorizedDocument(paramStr(req.params.documentId), req.user!.id);
+    if (!found) {
+      res.status(404).json({ error: "Document not found." });
+      return;
+    }
+    if (found === "forbidden") {
+      res.status(403).json({ error: "Access denied." });
+      return;
+    }
+    const assetId = found.draftRow?.draft_pdf_asset_id || found.currentVersionRow?.pdf_asset_id;
+    if (!assetId) {
+      res.status(404).json({ error: "No PDF bytes stored for this document." });
+      return;
+    }
+    try {
+      const pageIndex = Number(req.body?.pageIndex ?? 0);
+      const action = req.body?.action as "delete" | "replace" | "move_resize" | "add";
+      const xref = req.body?.xref ? Number(req.body.xref) : undefined;
+      const oldBbox = req.body?.oldBbox
+        ? (typeof req.body.oldBbox === "string" ? JSON.parse(req.body.oldBbox) : req.body.oldBbox)
+        : undefined;
+      const newBbox = req.body?.newBbox
+        ? (typeof req.body.newBbox === "string" ? JSON.parse(req.body.newBbox) : req.body.newBbox)
+        : undefined;
+      const rotate = req.body?.rotate ? Number(req.body.rotate) : 0;
+      if (!["delete", "replace", "move_resize", "add"].includes(action)) {
+        res.status(422).json({ error: "Invalid image action." });
+        return;
+      }
+      const { buffer } = await readFileAssetBuffer(assetId);
+      const ext = req.file?.originalname.split(".").pop() || "png";
+      const nextBuf = await editPdfImageObject(buffer, {
+        pageIndex,
+        action,
+        xref,
+        oldBbox,
+        newBbox,
+        rotate,
+        imageBuffer: req.file?.buffer,
+        imageExt: ext,
+      });
+      const updated = await savePdfBytesVersion({
+        documentId: found.row.id,
+        ownerId: req.user!.id,
+        createdBy: actorName(req),
+        buffer: nextBuf,
+        filename: `${found.row.title}.pdf`,
+        changeSummary: `PDF image ${action} on page ${pageIndex + 1}`,
+      });
+      res.json({ document: updated });
+    } catch (err) {
+      res.status(422).json({
+        error: err instanceof Error ? err.message : "Failed to edit PDF image.",
+      });
+    }
+  }
+);
+
+documentsRouter.post("/documents/:documentId/pdf/extract-pages", async (req: Request, res: Response) => {
+  const found = await getAuthorizedDocument(paramStr(req.params.documentId), req.user!.id);
+  if (!found) {
+    res.status(404).json({ error: "Document not found." });
+    return;
+  }
+  if (found === "forbidden") {
+    res.status(403).json({ error: "Access denied." });
+    return;
+  }
+  const assetId = found.draftRow?.draft_pdf_asset_id || found.currentVersionRow?.pdf_asset_id;
+  if (!assetId) {
+    res.status(404).json({ error: "No PDF bytes stored for this document." });
+    return;
+  }
+  const pageIndices = Array.isArray(req.body?.pageIndices)
+    ? (req.body.pageIndices as number[]).filter((n) => Number.isInteger(n) && n >= 0)
+    : [];
+  if (pageIndices.length === 0) {
+    res.status(422).json({ error: "At least one valid 0-based page index is required." });
+    return;
+  }
+  try {
+    const { buffer } = await readFileAssetBuffer(assetId);
+    const srcPdf = await PDFDocument.load(buffer);
+    const total = srcPdf.getPageCount();
+    const valid = pageIndices.filter((i) => i < total);
+    if (valid.length === 0) {
+      res.status(422).json({ error: "Selected page indices are out of range." });
+      return;
+    }
+    const outPdf = await PDFDocument.create();
+    const copied = await outPdf.copyPages(srcPdf, valid);
+    copied.forEach((p) => outPdf.addPage(p));
+    const outBytes = Buffer.from(await outPdf.save());
+    const title =
+      typeof req.body?.title === "string" && req.body.title.trim()
+        ? req.body.title.trim()
+        : `${found.row.title} (Extracted Pages)`;
+    const created = await saveAsNewPdfDocument({
+      sourceDocumentId: found.row.id,
+      ownerId: req.user!.id,
+      createdBy: actorName(req),
+      buffer: outBytes,
+      title,
+    });
+    res.status(201).json({ document: created });
+  } catch (err) {
+    res.status(422).json({
+      error: err instanceof Error ? err.message : "Failed to extract PDF pages.",
+    });
+  }
+});
+
+documentsRouter.post("/documents/:documentId/pdf/split", async (req: Request, res: Response) => {
+  const found = await getAuthorizedDocument(paramStr(req.params.documentId), req.user!.id);
+  if (!found) {
+    res.status(404).json({ error: "Document not found." });
+    return;
+  }
+  if (found === "forbidden") {
+    res.status(403).json({ error: "Access denied." });
+    return;
+  }
+  const assetId = found.draftRow?.draft_pdf_asset_id || found.currentVersionRow?.pdf_asset_id;
+  if (!assetId) {
+    res.status(404).json({ error: "No PDF bytes stored for this document." });
+    return;
+  }
+  const splitAfterPage = Number(req.body?.splitAfterPage ?? 1);
+  try {
+    const { buffer } = await readFileAssetBuffer(assetId);
+    const srcPdf = await PDFDocument.load(buffer);
+    const total = srcPdf.getPageCount();
+    if (total < 2 || !Number.isInteger(splitAfterPage) || splitAfterPage < 1 || splitAfterPage >= total) {
+      res.status(422).json({
+        error: `splitAfterPage must be between 1 and ${Math.max(1, total - 1)} for a ${total}-page PDF.`,
+      });
+      return;
+    }
+    const part1Indices = Array.from({ length: splitAfterPage }, (_, i) => i);
+    const part2Indices = Array.from({ length: total - splitAfterPage }, (_, i) => i + splitAfterPage);
+
+    const buildPart = async (indices: number[], suffix: string) => {
+      const partPdf = await PDFDocument.create();
+      const copied = await partPdf.copyPages(srcPdf, indices);
+      copied.forEach((p) => partPdf.addPage(p));
+      const bytes = Buffer.from(await partPdf.save());
+      return saveAsNewPdfDocument({
+        sourceDocumentId: found.row.id,
+        ownerId: req.user!.id,
+        createdBy: actorName(req),
+        buffer: bytes,
+        title: `${found.row.title} (${suffix})`,
+      });
+    };
+
+    const part1 = await buildPart(part1Indices, `Pages 1-${splitAfterPage}`);
+    const part2 = await buildPart(part2Indices, `Pages ${splitAfterPage + 1}-${total}`);
+    res.status(201).json({ documents: [part1, part2] });
+  } catch (err) {
+    res.status(422).json({
+      error: err instanceof Error ? err.message : "Failed to split PDF.",
+    });
+  }
 });
 
 // ---------- Versions ----------

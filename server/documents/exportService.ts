@@ -190,6 +190,24 @@ async function renderTiptapToDocxBuffer(input: {
     for (const n of nodes) {
       if (n.type === "text") {
         const marks = n.marks || [];
+        const textStyle = marks.find((m) => m.type === "textStyle");
+        const rawColor =
+          typeof textStyle?.attrs?.color === "string" ? textStyle.attrs.color.trim() : "";
+        const hexColor = /^#[0-9a-fA-F]{6}$/.test(rawColor)
+          ? rawColor.slice(1).toUpperCase()
+          : undefined;
+        const rawFontSize =
+          typeof textStyle?.attrs?.fontSize === "string"
+            ? textStyle.attrs.fontSize.trim()
+            : "";
+        const pxMatch = rawFontSize.match(/^(\d+(?:\.\d+)?)px$/i);
+        const halfPtSize = pxMatch
+          ? Math.max(12, Math.min(96, Math.round(Number(pxMatch[1]) * 0.75 * 2)))
+          : undefined;
+        const fontFamily =
+          typeof textStyle?.attrs?.fontFamily === "string"
+            ? textStyle.attrs.fontFamily.trim()
+            : undefined;
         runs.push(
           new TextRun({
             text: n.text || "",
@@ -199,6 +217,9 @@ async function renderTiptapToDocxBuffer(input: {
             strike: marks.some((m) => m.type === "strike"),
             superScript: marks.some((m) => m.type === "superscript"),
             subScript: marks.some((m) => m.type === "subscript"),
+            ...(hexColor ? { color: hexColor } : {}),
+            ...(halfPtSize ? { size: halfPtSize } : {}),
+            ...(fontFamily ? { font: fontFamily } : {}),
           })
         );
       } else if (n.type === "dynamicField") {
@@ -226,13 +247,19 @@ async function renderTiptapToDocxBuffer(input: {
           : lvl === 3
           ? HeadingLevel.HEADING_3
           : HeadingLevel.HEADING_4;
+      const indentCount = Number(node.attrs?.indent || 0);
+      const lineHt = Number(node.attrs?.lineHeight || 0);
       children.push(
         new Paragraph({
           heading,
+          ...(indentCount > 0 ? { indent: { left: Math.min(indentCount, 6) * 360 } } : {}),
+          ...(lineHt > 0 ? { spacing: { line: Math.round(lineHt * 240) } } : {}),
           children: toTextRuns(node.content),
         })
       );
     } else if (node.type === "paragraph") {
+      const indentCount = Number(node.attrs?.indent || 0);
+      const lineHt = Number(node.attrs?.lineHeight || 0);
       children.push(
         new Paragraph({
           alignment:
@@ -240,9 +267,15 @@ async function renderTiptapToDocxBuffer(input: {
               ? AlignmentType.CENTER
               : node.attrs?.textAlign === "right"
               ? AlignmentType.RIGHT
+              : node.attrs?.textAlign === "justify"
+              ? AlignmentType.JUSTIFIED
               : AlignmentType.LEFT,
+          ...(indentCount > 0 ? { indent: { left: Math.min(indentCount, 6) * 360 } } : {}),
           children: toTextRuns(node.content),
-          spacing: { after: 120 },
+          spacing: {
+            after: 120,
+            ...(lineHt > 0 ? { line: Math.round(lineHt * 240) } : {}),
+          },
         })
       );
     } else if (node.type === "bulletList" || node.type === "orderedList") {

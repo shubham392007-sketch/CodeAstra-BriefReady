@@ -800,3 +800,74 @@ export async function deleteDocumentForOwner(
   await deleteDocumentFromCloud(documentId, candidateAssets);
   return { status: "ok", deletedAssets };
 }
+
+export async function duplicateDocumentForOwner(input: {
+  documentId: string;
+  ownerId: string;
+  createdBy: string;
+  title?: string;
+}): Promise<ReturnType<typeof serializeDocument> | "forbidden" | null> {
+  const found = await getAuthorizedDocument(input.documentId, input.ownerId);
+  if (!found) return null;
+  if (found === "forbidden") return "forbidden";
+
+  const src = found.document;
+  const cloneTitle =
+    input.title && input.title.trim()
+      ? input.title.trim()
+      : `Copy of ${src.title}`;
+
+  if (src.editorType === "pdf") {
+    const assetId =
+      found.draftRow?.draft_pdf_asset_id ||
+      found.currentVersionRow?.pdf_asset_id ||
+      found.row.original_file_asset_id;
+    if (!assetId) {
+      throw new Error("Source PDF has no stored binary asset to duplicate.");
+    }
+    const { buffer } = await readFileAssetBuffer(assetId);
+    return importPdfIntoProject({
+      projectId: src.projectId,
+      ownerId: input.ownerId,
+      createdBy: input.createdBy,
+      filename: `${cloneTitle}.pdf`,
+      buffer,
+      title: cloneTitle,
+      originDocumentId: src.id,
+      originVersionId: src.currentVersionId,
+    });
+  }
+
+  const nativeClone = src.draft?.nativeJson
+    ? (JSON.parse(JSON.stringify(src.draft.nativeJson)) as Record<string, unknown>)
+    : { type: "doc", content: [{ type: "paragraph" }] };
+
+  return createDocumentWithInitialVersion({
+    projectId: src.projectId,
+    ownerId: input.ownerId,
+    title: cloneTitle,
+    documentType: src.documentType,
+    editorType: "native",
+    templateVersionId: found.row.template_version_id,
+    originDocumentId: src.id,
+    originVersionId: src.currentVersionId,
+    nativeJson: nativeClone,
+    themeConfiguration: src.draft?.themeConfiguration ?? getThemeConfig(),
+    pageConfiguration: src.draft?.pageConfiguration ?? {
+      pageSize: "A4",
+      orientation: "portrait",
+      marginTopMm: 20,
+      marginRightMm: 20,
+      marginBottomMm: 20,
+      marginLeftMm: 20,
+      includeCoverPage: false,
+      includeHeader: true,
+      includeFooter: true,
+      includePageNumbers: true,
+    },
+    pdfAssetId: found.draftRow?.draft_pdf_asset_id ?? found.currentVersionRow?.pdf_asset_id ?? null,
+    createdBy: input.createdBy,
+    changeType: "manual_save",
+    changeSummary: `Duplicated from "${src.title}"`,
+  });
+}

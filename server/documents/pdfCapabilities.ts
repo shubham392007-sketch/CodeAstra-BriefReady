@@ -35,14 +35,14 @@ export function getPdfEditingCapabilities(): PdfEditingCapabilities {
     canSignVisual: true,
     canSignCryptographic: false,
     canManagePages: true,
-    canRedactPermanent: true,
-    canEditExistingTextInPlace: false,
+    canRedactPermanent: false,
+    canEditExistingTextInPlace: true,
     deepEditorProvider: deepPdfEditingAdapter.isEnabled() ? "onlyoffice" : "none",
     deepEditorEnabled: deepPdfEditingAdapter.isEnabled(),
     honestAlternatives: [
-      "Edit the native original in Document Studio (if generated from a native document).",
-      "Add new text boxes, annotations, form fields, signatures, or page operations in this PDF editor.",
-      "Use 'Reconstruct and Revise with AI' to convert the PDF into a linked editable native document.",
+      "Select and replace/delete bounded PDF text lines via PyMuPDF content-stream redaction & reinsertion (standard Helvetica/Times/Courier font mapping).",
+      "Inspect, move, resize, replace, delete, or add embedded PDF images on any page.",
+      "Use 'Reconstruct and Open in Studio' to convert the PDF into a full-reflow TipTap native document.",
     ],
   };
 }

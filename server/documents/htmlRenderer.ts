@@ -77,6 +77,12 @@ function renderMarks(
       if (typeof mark.attrs?.fontFamily === "string") {
         styles.push(`font-family:${escapeHtml(mark.attrs.fontFamily)}`);
       }
+      if (
+        typeof mark.attrs?.fontSize === "string" &&
+        /^\d+(?:\.\d+)?(px|pt|em|rem)$/i.test(mark.attrs.fontSize.trim())
+      ) {
+        styles.push(`font-size:${mark.attrs.fontSize.trim()}`);
+      }
       if (styles.length > 0) {
         out = `<span style="${styles.join(";")}">${out}</span>`;
       }
@@ -119,12 +125,29 @@ function renderInline(nodes?: TiptapNode[]): string {
     .join("");
 }
 
+function buildBlockStyleAttr(attrs?: Record<string, unknown>): string {
+  const styles: string[] = [];
+  if (
+    typeof attrs?.textAlign === "string" &&
+    ["left", "center", "right", "justify"].includes(attrs.textAlign)
+  ) {
+    styles.push(`text-align:${attrs.textAlign}`);
+  }
+  if (
+    typeof attrs?.lineHeight === "string" &&
+    /^\d+(?:\.\d+)?$/.test(attrs.lineHeight.trim())
+  ) {
+    styles.push(`line-height:${attrs.lineHeight.trim()}`);
+  }
+  const indent = Number(attrs?.indent || 0);
+  if (Number.isFinite(indent) && indent > 0) {
+    styles.push(`margin-left:${Math.min(Math.round(indent), 6) * 24}px`);
+  }
+  return styles.length > 0 ? ` style="${styles.join(";")}"` : "";
+}
+
 function renderNode(node: TiptapNode): string {
-  const align =
-    typeof node.attrs?.textAlign === "string" &&
-    ["left", "center", "right", "justify"].includes(node.attrs.textAlign)
-      ? ` style="text-align:${node.attrs.textAlign}"`
-      : "";
+  const align = buildBlockStyleAttr(node.attrs);
 
   switch (node.type) {
     case "doc":

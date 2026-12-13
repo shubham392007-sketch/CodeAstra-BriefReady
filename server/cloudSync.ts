@@ -2052,13 +2052,49 @@ async function syncDocumentEcosystemForProjectWithClient(
   ownerId: string
 ): Promise<void> {
   const db = getDb();
-  const fileAssets = (await db.prepare("SELECT * FROM file_assets WHERE project_id = ?").all(projectId)) as Array<Record<string, unknown>>;
+  // Ensure parent project exists in Postgres before syncing FK-dependent tables (file_assets, documents)
+  const projCheck = await client.query(
+    "SELECT 1 FROM public.projects WHERE id = $1 LIMIT 1",
+    [projectId]
+  );
+  if ((projCheck.rowCount ?? 0) === 0) {
+    const localProj = (await db
+      .prepare("SELECT * FROM projects WHERE id = ?")
+      .get(projectId)) as Record<string, unknown> | undefined;
+    if (!localProj) return;
+    const projSpec = TABLE_SPECS.find((s) => s.table === "projects");
+    if (projSpec) {
+      await upsertPgRows(client, "projects", [...projSpec.columns], [localProj]);
+    }
+  }
+
+  const fileAssets = (await db
+    .prepare(
+      `SELECT DISTINCT * FROM file_assets
+       WHERE project_id = ?
+          OR (owner_id = ? AND project_id IS NULL)
+          OR id IN (SELECT original_file_asset_id FROM template_versions WHERE original_file_asset_id IS NOT NULL)
+          OR id IN (SELECT draft_pdf_asset_id FROM document_drafts WHERE draft_pdf_asset_id IS NOT NULL)
+          OR id IN (SELECT pdf_asset_id FROM document_versions WHERE pdf_asset_id IS NOT NULL)
+          OR id IN (SELECT file_asset_id FROM document_exports WHERE file_asset_id IS NOT NULL)`
+    )
+    .all(projectId, ownerId)) as Array<Record<string, unknown>>;
   const docs = (await db.prepare("SELECT * FROM documents WHERE project_id = ?").all(projectId)) as Array<Record<string, unknown>>;
   const docIds = docs.map((d) => String(d.id));
 
   await upsertPgRows(client, "file_assets", DOC_ECOSYSTEM_COLS.file_assets, fileAssets);
-  const tpls = (await db.prepare("SELECT * FROM templates").all()) as Array<Record<string, unknown>>;
-  const tplVers = (await db.prepare("SELECT * FROM template_versions").all()) as Array<Record<string, unknown>>;
+  const tpls = (await db
+    .prepare("SELECT * FROM templates WHERE owner_id IS NULL OR owner_id = ?")
+    .all(ownerId)) as Array<Record<string, unknown>>;
+  const tplIds = tpls.map((t) => String(t.id));
+  const tplVers =
+    tplIds.length > 0
+      ? ((await db
+          .prepare(
+            `SELECT * FROM template_versions WHERE template_id IN (${tplIds.map(() => "?").join(",")})`
+          )
+          .all(...tplIds)) as Array<Record<string, unknown>>)
+      : [];
   await upsertPgRows(client, "templates", ["id", "owner_id", "name", "description", "category", "kind", "representation", "current_version_id", "archived", "import_warnings_json", "created_at", "updated_at"], tpls);
   await upsertPgRows(client, "template_versions", ["id", "template_id", "version_number", "semantic_sections_json", "native_template_json", "field_definitions_json", "theme_configuration_json", "page_configuration_json", "original_file_asset_id", "fixed_pdf_field_mappings_json", "schema_version", "created_by", "created_at"], tplVers);
   await upsertPgRows(client, "documents", DOC_ECOSYSTEM_COLS.documents, docs);
