@@ -4,7 +4,7 @@ import { execSync } from "node:child_process";
 const isRenderNativeBuild =
   process.env.RENDER === "true" &&
   !process.env.VERCEL &&
-  !fs.existsSync("/.dockerenv");
+  process.env.BRIEFREADY_DOCKER_IMAGE !== "1";
 
 if (!isRenderNativeBuild) {
   process.exit(0);

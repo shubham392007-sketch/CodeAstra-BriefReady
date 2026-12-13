@@ -19,6 +19,7 @@ COPY server/requirements.txt ./server/requirements.txt
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r server/requirements.txt
 
+ENV BRIEFREADY_DOCKER_IMAGE=1
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/render/.cache/ms-playwright
 RUN mkdir -p /opt/render/.cache/ms-playwright
 
