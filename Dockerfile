@@ -20,6 +20,7 @@ RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r server/requirements.txt
 
 COPY package.json package-lock.json ./
+COPY scripts/prepare-pdfium.mjs ./scripts/prepare-pdfium.mjs
 RUN npm ci --omit=dev && npx playwright install --with-deps chromium
 
 COPY server ./server
