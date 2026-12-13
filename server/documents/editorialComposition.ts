@@ -9,7 +9,9 @@ import {
   type PresentationRefTracker,
 } from "./presentationMapper.js";
 
-type Layout = NonNullable<TemplatePackManifest["editorialLayout"]>;
+type Layout = NonNullable<TemplatePackManifest["editorialLayout"]> & {
+  sourceDecorativeLayers?: Array<{ marginHtml: string; bottomHtml: string }>;
+};
 type MeasuredPart = { html: string; height: number };
 export const EDITORIAL_GAP = 6;
 
@@ -26,11 +28,14 @@ export function createEditorialComposition(layout: Layout, adapted: AdaptedDocum
   const tracker: PresentationRefTracker = {
     reqCodes: new Set(), clarIds: new Set(), evIds: new Set(), chkIds: new Set(),
   };
+  const isBrReport = Boolean(source && layout.sourceHeadingHtml?.includes("br-sec-heading"));
   const options = {
     style: packFrame ? "studio" as const : "proposal" as const,
     containerWidthPx: contentWidth,
     showRequirementIds: Boolean(adapted.arrangement.showRequirementIds),
+    variant: isBrReport ? ("briefready-report" as const) : undefined,
   };
+  let sectionCounter = 0;
   function sectionUnits(id: string, title: string, source: ContentBlock[]) {
     const blocks = source.flatMap((block) => {
       if (block.type === "evidence_ref" && tracker.evIds.has(block.evidenceRef)) return [];
@@ -44,9 +49,10 @@ export function createEditorialComposition(layout: Layout, adapted: AdaptedDocum
       }));
     });
     if (!blocks.length) return [];
+    sectionCounter += 1;
     const heading = escHtml(sanitizePresentationText(title, options));
     return [
-      { id, html: source ? (layout.sourceHeadingHtml ?? '<h2 style="font-family:var(--font-heading);color:var(--document-heading);margin:0 0 8px">{{HEADING}}</h2>').replace("{{HEADING}}", heading)
+      { id, html: source ? (layout.sourceHeadingHtml ?? '<h2 style="font-family:var(--font-heading);color:var(--document-heading);margin:0 0 8px">{{HEADING}}</h2>').replace("{{NUM}}", String(sectionCounter)).replace("{{HEADING}}", heading)
         : studio ? `<h2 class="big-title" style="margin:0 0 8px;font-size:calc(18pt * var(--heading-scale));border-bottom:3px solid var(--document-primary);padding-bottom:5px;overflow-wrap:anywhere">${heading}</h2>`
         : `<h2 style="margin:0 0 6px;font-family:var(--font-heading);font-size:21px;color:#18171c">${heading}</h2>`, heading: true, reqCode: undefined },
       ...blocks.map((block, i) => ({
@@ -131,7 +137,9 @@ export function createEditorialComposition(layout: Layout, adapted: AdaptedDocum
   }
 
   function studioPage(id: string, name: string, body: string) {
-    return `<section class="fig-page studio-sheet" data-page-id="${id}" data-fig-node-id="${id}" data-page-name="${name}" style="width:${width}px;height:${height}px"><div class="fig-canvas" style="position:relative;width:${width}px;height:${height}px;background:var(--document-background)">${body}</div></section>`;
+    const cls = source ? "fig-page studio-sheet source-editorial-page" : "fig-page studio-sheet";
+    const canvasBg = source ? "transparent" : "var(--document-background)";
+    return `<section class="${cls}" data-page-id="${id}" data-fig-node-id="${id}" data-page-name="${name}" style="width:${width}px;height:${height}px;background-color:var(--document-background)"><div class="fig-canvas" style="position:relative;width:${width}px;height:${height}px;background:${canvasBg}">${body}</div></section>`;
   }
 
   function shape(id: string, x: number, y: number, w: number, h: number, background: string) {
@@ -146,9 +154,32 @@ export function createEditorialComposition(layout: Layout, adapted: AdaptedDocum
     object("studio-cover-client", [adapted.project.clientName, adapted.project.category, adapted.project.statusLabel].filter(Boolean).map(escHtml).join("<br>"), height - 89, undefined, undefined, inset + contentWidth + columnGap),
   ].join("")) : "";
 
-  function pageHtml(index: number, body: string) {
+  const decorativeLayers = layout.sourceDecorativeLayers ?? [];
+
+  function pageHtml(index: number, body: string, includeBottomDoodles = false) {
     const pageId = `editorial-page-${index}`;
     const pageNumber = index + (showCover ? 2 : 1);
+    if (isBrReport) {
+      const rightMeta = escHtml([adapted.project.category, adapted.project.dateLabel].filter(Boolean).join(" · "));
+      const deco = decorativeLayers.length ? decorativeLayers[index % decorativeLayers.length] : null;
+      const head = appearance?.showHeader === false ? "" : [
+        object(`${pageId}-header`, `<div style="font-weight:700;font-size:9.5pt;color:var(--document-primary, #102747);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escHtml(adapted.project.name)}</div>`, 36, undefined, undefined, inset, Math.round((width - inset * 2) * 0.68)),
+        object(`${pageId}-header-meta`, `<div style="text-align:right;font-size:8.5pt;color:#5B6B85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${rightMeta}</div>`, 37, undefined, undefined, inset + Math.round((width - inset * 2) * 0.68), Math.round((width - inset * 2) * 0.32)),
+        shape(`${pageId}-rule`, inset, 58, width - inset * 2, 2.5, "var(--document-accent, #F5C542)"),
+      ].join("");
+      const partBanner = index === 0
+        ? `<div class="br-part-banner" style="position:absolute;left:${inset}px;top:72px;width:${width - inset * 2}px;z-index:2;">PART I &mdash; PROJECT BRIEF &amp; SCOPE</div>`
+        : "";
+      const marginDeco = deco?.marginHtml || "";
+      const bottomDeco = includeBottomDoodles && deco?.bottomHtml ? deco.bottomHtml : "";
+      const foot = appearance?.showFooter === false ? "" : [
+        object(`${pageId}-footer-note`, `<div style="font-size:8pt;color:#5B6B85">Extract what is stated. Expose what is uncertain. Never invent what is missing.</div>`, height - 48, undefined, undefined, inset, width - inset * 2 - 56),
+        ...(appearance?.showPageNumbers === false ? [] : [
+          object(`${pageId}-footer`, `<div style="text-align:right;font-weight:700;font-size:9.5pt;color:var(--document-primary, #102747)">${pageNumber}</div>`, height - 50, undefined, undefined, width - inset - 44, 44),
+        ]),
+      ].join("");
+      return studioPage(pageId, "Report page", marginDeco + bottomDeco + head + partBanner + body + foot);
+    }
     if (packFrame) {
       const head = appearance?.showHeader === false ? "" : [
         ...(studio ? [shape(`${pageId}-square`, inset, 32, 34, 34, "var(--document-primary)")] : []),
@@ -156,7 +187,7 @@ export function createEditorialComposition(layout: Layout, adapted: AdaptedDocum
         object(`${pageId}-header`, escHtml(adapted.project.name), 39, undefined, undefined, inset + (studio ? 48 : 0), width - inset * 2 - (studio ? 48 : 0)),
       ].join("");
       const number = appearance?.showPageNumbers === false || appearance?.showFooter === false ? "" :
-        object(`${pageId}-footer`, `<div style="text-align:right;font-weight:700;color:var(--document-secondary)">${pageNumber}</div>`, height - 50, undefined, undefined, width - inset - 44, 44);
+        object(`${pageId}-footer`, `<div style="text-align:right;font-weight:700;color:var(--document-primary, #102747)">${pageNumber}</div>`, height - 50, undefined, undefined, width - inset - 44, 44);
       return studioPage(pageId, studio ? "Studio Report" : "Project content", head + body + number);
     }
     return `<section class="fig-page" data-fig-node-id="${pageId}" data-page-id="${pageId}" data-page-name="Project information"><div class="fig-canvas" style="width:${width}px;height:${height}px;background:#fff;color:#18171c"><div class="fig-node" data-fig-node-id="${pageId}-rule" style="left:0;top:0;width:${width}px;height:4px;background:var(--document-primary)"></div>${object(`${pageId}-header`, escHtml(adapted.project.name), 31)}${body}${object(`${pageId}-footer`, String(pageNumber).padStart(2, "0"), height - 40)}</div></section>`;
@@ -171,7 +202,7 @@ export function createEditorialComposition(layout: Layout, adapted: AdaptedDocum
     paginate(measurements: MeasuredPart[][]) {
       const gap = blockGap;
       const pages: string[] = [];
-      let top = contentTop;
+      let top = isBrReport ? contentTop + 44 : contentTop;
       let column = 0;
       let objects: string[] = [];
       const fragments = units.flatMap((unit, index) => measurements[index].map((part, offset) => ({
@@ -192,7 +223,7 @@ export function createEditorialComposition(layout: Layout, adapted: AdaptedDocum
         if (objects.length && top + height + nextHeight > contentBottom) {
           column += 1;
           if (column === columns) {
-            pages.push(pageHtml(pages.length, objects.join("")));
+            pages.push(pageHtml(pages.length, objects.join(""), top <= 905));
             objects = [];
             column = 0;
           }
@@ -201,7 +232,7 @@ export function createEditorialComposition(layout: Layout, adapted: AdaptedDocum
         objects.push(object(unit.id, unit.html, top, height, unit.reqCode, inset + column * (contentWidth + columnGap)));
         top += height + gap;
       });
-      if (objects.length) pages.push(pageHtml(pages.length, objects.join("")));
+      if (objects.length) pages.push(pageHtml(pages.length, objects.join(""), top <= 905));
       return pages.join("\n");
     },
   };

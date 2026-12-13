@@ -35,7 +35,7 @@ import {
 const execFileAsync = promisify(execFile);
 
 export const VISUAL_PREVIEW_FIXTURE_VERSION = "1.0.0";
-export const VISUAL_RENDERER_VERSION = "2.3.0";
+export const VISUAL_RENDERER_VERSION = "2.5.0";
 
 const PREVIEW_CACHE_DIR = path.resolve(
   path.dirname(STORAGE_DIR),
@@ -1268,6 +1268,169 @@ export function getProjectCompositionPack(design: VisualDocumentTemplate): Loade
 }
 
 function bindSourceLayout(pack: LoadedTemplatePack, adapted: AdaptedDocumentContent, width: number, height: number) {
+  if (pack.manifest.id === "pack_tech_briefready_report") {
+    const project = adapted.project;
+    const summaryText = adapted.executiveSummary?.trim() || "";
+    const descText = project.description?.trim() || "";
+    const clientText = project.clientName?.trim() || "To be confirmed";
+    const catText = (project.category?.trim() || "TECHNICAL REPORT").toUpperCase();
+    const dateText = (project.dateLabel?.trim() || "").toUpperCase();
+    const eyebrowText = [catText, dateText].filter(Boolean).join("  ·  ");
+    const stats = adapted.statistics;
+    const scopeLine = stats
+      ? `${stats.requirements.total} Requirements · ${stats.clarifications.open} Open Clarifications`
+      : project.statusLabel;
+
+    const decorativeLayers: Array<{ marginHtml: string; bottomHtml: string }> = [];
+    let coverHtml = "";
+    const dom = new JSDOM(pack.layoutHtml);
+    try {
+      const { document } = dom.window;
+      const numPx = (style: string, key: string) => {
+        const m = new RegExp(`${key}\\s*:\\s*([\\d.]+)px`, "i").exec(style);
+        return m ? Number(m[1]) : 0;
+      };
+      for (const pnum of [3, 5, 8, 12, 15, 29]) {
+        const sec = document.querySelector(`section[data-fig-node-id="br:page:${pnum}"]`);
+        if (!sec) continue;
+        const marginParts: string[] = [];
+        const bottomParts: string[] = [];
+        sec.querySelectorAll(".fig-vector").forEach((node) => {
+          const el = node as HTMLElement;
+          const st = el.getAttribute("style") || "";
+          const left = numPx(st, "left");
+          const top = numPx(st, "top");
+          const w = numPx(st, "width");
+          const h = numPx(st, "height");
+          if (w <= 0 || h <= 0) return;
+          const clone = el.cloneNode(true) as HTMLElement;
+          clone.setAttribute("data-editable", "false");
+          clone.style.pointerEvents = "none";
+          clone.style.zIndex = "0";
+          if (top >= 910 && top + h <= 1068) {
+            bottomParts.push(clone.outerHTML);
+          } else if ((left + w <= 58 || left >= 734) && top >= 70 && top + h <= 1050) {
+            marginParts.push(clone.outerHTML);
+          }
+        });
+        if (marginParts.length || bottomParts.length) {
+          decorativeLayers.push({
+            marginHtml: marginParts.join(""),
+            bottomHtml: bottomParts.join(""),
+          });
+        }
+      }
+
+      const p1 = document.querySelector('section[data-fig-node-id="br:page:1"]');
+      if (p1) {
+        p1.classList.add("studio-sheet");
+        p1.setAttribute("data-page-id", "source-cover");
+        p1.setAttribute("data-fig-node-id", "source-cover");
+        p1.setAttribute("data-page-name", "Cover");
+
+        const setTxt = (id: string, value: string, styleOverrides?: Record<string, string>) => {
+          const el = p1.querySelector(`[data-fig-node-id="${id}"]`) as HTMLElement | null;
+          if (!el) return;
+          el.textContent = value;
+          if (styleOverrides) {
+            for (const [k, v] of Object.entries(styleOverrides)) el.style.setProperty(k, v);
+          }
+        };
+        const hideEl = (id: string) => {
+          const el = p1.querySelector(`[data-fig-node-id="${id}"]`) as HTMLElement | null;
+          if (el) el.remove();
+        };
+
+        // Keep BRIEFREADY logo, left yellow+navy spine, all illustrations, pastel blobs & bottom diagram.
+        // Replace ONLY sample project text with the user's real project information.
+        setTxt("br:p1:txt:3", eyebrowText, {
+          "letter-spacing": "0.14em",
+          "width": "420px",
+          "white-space": "nowrap",
+        });
+
+        const longestWord = Math.max(0, ...project.name.split(/\s+/).map((w) => w.length));
+        const titleSize = longestWord >= 11 || project.name.length > 36 ? "38px" : project.name.length > 24 ? "44px" : "48px";
+        setTxt("br:p1:txt:4", project.name.toUpperCase(), {
+          "top": "176px",
+          "width": "240px",
+          "font-size": titleSize,
+          "line-height": "1.06",
+          "word-break": "normal",
+          "overflow-wrap": "normal",
+        });
+        hideEl("br:p1:txt:5");
+        hideEl("br:p1:txt:6");
+        hideEl("br:p1:txt:7");
+
+        if (descText) {
+          setTxt("br:p1:txt:8", descText.slice(0, 145) + (descText.length > 145 ? "…" : ""), {
+            "width": "540px",
+            "line-height": "1.35",
+          });
+        } else {
+          hideEl("br:p1:txt:8");
+        }
+
+        if (summaryText) {
+          setTxt("br:p1:txt:9", "EXECUTIVE OVERVIEW", { "letter-spacing": "0.08em", "width": "220px" });
+          setTxt("br:p1:txt:10", summaryText.slice(0, 220) + (summaryText.length > 220 ? "…" : ""), {
+            "width": "515px",
+            "font-family": "var(--font-body, Inter, sans-serif)",
+            "font-size": "12.5px",
+            "line-height": "1.42",
+            "color": "#102747",
+            "top": "562px",
+          });
+          hideEl("br:p1:txt:11");
+        } else {
+          hideEl("br:p1:txt:9");
+          hideEl("br:p1:txt:10");
+          hideEl("br:p1:txt:11");
+          hideEl("br:p1:shape:5");
+          hideEl("br:p1:shape:6");
+        }
+
+        setTxt("br:p1:txt:12", "PROJECT DETAILS", { "width": "180px", "white-space": "nowrap" });
+        const divider = p1.querySelector('[data-fig-node-id="br:p1:shape:7"]') as HTMLElement | null;
+        if (divider) {
+          divider.style.left = "236px";
+          divider.style.width = "482px";
+        }
+
+        // Card 1: Client
+        setTxt("br:p1:txt:15", "CL", { "text-align": "center", "left": "112px", "width": "42px" });
+        setTxt("br:p1:txt:13", "Client", { "font-weight": "700", "width": "220px" });
+        setTxt("br:p1:txt:17", clientText, { "width": "220px" });
+
+        // Card 2: Status
+        setTxt("br:p1:txt:16", "ST", { "text-align": "center", "left": "428px", "width": "42px" });
+        setTxt("br:p1:txt:14", "Status", { "font-weight": "700", "width": "220px" });
+        setTxt("br:p1:txt:18", project.statusLabel, { "width": "220px" });
+
+        // Card 3: Date
+        setTxt("br:p1:txt:21", "DT", { "text-align": "center", "left": "112px", "width": "42px" });
+        setTxt("br:p1:txt:19", "Date", { "font-weight": "700", "width": "220px" });
+        setTxt("br:p1:txt:23", project.dateLabel, { "width": "220px" });
+
+        // Card 4: Scope
+        setTxt("br:p1:txt:22", "RQ", { "text-align": "center", "left": "428px", "width": "42px" });
+        setTxt("br:p1:txt:20", "Scope Summary", { "font-weight": "700", "width": "220px" });
+        setTxt("br:p1:txt:24", scopeLine, { "width": "220px" });
+
+        coverHtml = p1.outerHTML;
+      }
+    } finally {
+      dom.window.close();
+    }
+
+    return {
+      headingHtml: `<div class="br-sec-heading"><span class="br-sec-num">{{NUM}}</span><span class="br-sec-title">{{HEADING}}</span></div>`,
+      coverHtml,
+      decorativeLayers,
+    };
+  }
+
   const dom = new JSDOM(pack.layoutHtml);
   try {
     const { document, NodeFilter } = dom.window;
@@ -1421,6 +1584,7 @@ export async function composeProjectVisualBody(
     ...declared, width, height, inset: cfg.marginMm * 96 / 25.4,
     contentBottom: height - (declared.height - declared.contentBottom),
     sourceHeadingHtml: bound?.headingHtml,
+    sourceDecorativeLayers: (bound as { decorativeLayers?: Array<{ marginHtml: string; bottomHtml: string }> } | null)?.decorativeLayers,
   } : declared;
   const composition = createEditorialComposition(layout, adapted, cfg);
   if (!composition.unitIds.length) {

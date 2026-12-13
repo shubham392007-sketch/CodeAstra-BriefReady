@@ -3,6 +3,7 @@ import express, { type Request, type Response } from "express";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { gzip } from "node:zlib";
 import { requireFreelancer, requireUser } from "./auth.js";
 import {
   closeCloudSyncPool,
@@ -110,6 +111,62 @@ export function createApp(options?: {
   const app = express();
   app.disable("x-powered-by");
   app.set("trust proxy", parseTrustProxyHops());
+
+  // Lightweight built-in gzip compression for JSON/SVG/HTML/text payloads >= 1KB
+  app.use((req, res, next) => {
+    const acceptEncoding = String(req.headers["accept-encoding"] ?? "");
+    if (!/\bgzip\b/i.test(acceptEncoding) || req.method === "HEAD") {
+      next();
+      return;
+    }
+
+    const origJson = res.json.bind(res);
+    const origSend = res.send.bind(res);
+
+    const sendCompressed = (buf: Buffer, contentType: string) => {
+      if (buf.length < 1024 || res.headersSent || res.getHeader("Content-Encoding")) {
+        return false;
+      }
+      if (!/json|svg|text|javascript|xml|css/i.test(contentType)) {
+        return false;
+      }
+      gzip(buf, { level: 6 }, (err, gz) => {
+        if (err || res.headersSent) {
+          origSend(buf);
+          return;
+        }
+        res.setHeader("Content-Encoding", "gzip");
+        res.setHeader("Vary", "Accept-Encoding");
+        res.setHeader("Content-Length", String(gz.length));
+        res.end(gz);
+      });
+      return true;
+    };
+
+    res.json = ((body: unknown) => {
+      const jsonStr = JSON.stringify(body);
+      if (jsonStr && jsonStr.length >= 1024 && !res.getHeader("Content-Encoding")) {
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        if (sendCompressed(Buffer.from(jsonStr, "utf8"), "application/json")) {
+          return res;
+        }
+      }
+      return origJson(body);
+    }) as typeof res.json;
+
+    res.send = ((body?: unknown) => {
+      if (typeof body === "string" || Buffer.isBuffer(body)) {
+        const buf = typeof body === "string" ? Buffer.from(body, "utf8") : body;
+        const ct = String(res.getHeader("Content-Type") || (typeof body === "string" ? "text/html" : ""));
+        if (sendCompressed(buf, ct)) {
+          return res;
+        }
+      }
+      return origSend(body);
+    }) as typeof res.send;
+
+    next();
+  });
 
   const configuredOrigins = parseAllowedOrigins();
 

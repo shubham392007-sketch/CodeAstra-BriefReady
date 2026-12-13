@@ -31,6 +31,7 @@ export const sourceLayoutProfiles: Record<string, {
   pack_tech_printcss_datasheet: { columns: 2, cover: ".ds-title, .kv-cols" },
   pack_tech_typst_ineris: { columns: 1, cover: ".cover-page" },
   pack_tech_typst_manual: { columns: 1, cover: ".man-cover", heading: "section h2" },
+  pack_tech_briefready_report: { columns: 1, cover: ".br-report-page", heading: ".br-sec-banner" },
 };
 
 export const legacyLayoutColumns: Record<string, 1 | 2 | 3> = {

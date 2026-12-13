@@ -1,0 +1,120 @@
+@page {
+  size: A4 portrait;
+  margin: 0;
+  @top-left { content: none; }
+  @top-right { content: none; }
+  @bottom-left { content: none; }
+  @bottom-right { content: none; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0; background: #ffffff; color: var(--document-text, #28282D); font-family: var(--font-body, Inter, sans-serif); }
+.fig-page.br-report-page {
+  position: relative;
+  width: 793.28px;
+  height: 1122.56px;
+  background: var(--document-background, #ffffff);
+  overflow: hidden;
+  page-break-after: always;
+  break-after: page;
+}
+.fig-page.br-report-page:last-child {
+  page-break-after: auto;
+  break-after: auto;
+}
+.br-dot-grid {
+  background-color: var(--document-background, #ffffff);
+  background-image: radial-gradient(#9aa7ba 0.85px, transparent 0.85px);
+  background-size: 12px 12px;
+  pointer-events: none;
+}
+/* Dynamic Project Editorial Styling for BriefReady Illustrated Technical Report */
+.source-editorial-page, .editorial-page {
+  background-color: var(--document-background, #ffffff);
+  background-image: none;
+}
+.br-part-banner {
+  display: flex;
+  align-items: center;
+  background: var(--document-primary, #102747);
+  color: #ffffff;
+  border-left: 7px solid var(--document-accent, #F5C542);
+  padding: 8px 16px;
+  font-family: var(--font-heading, Anton, Impact, sans-serif);
+  font-size: 14.5pt;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  line-height: 1.15;
+}
+.br-sec-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 14px 0 8px 0;
+  break-after: avoid;
+}
+.br-sec-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  height: 34px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--document-accent, #F5C542);
+  color: var(--document-primary, #102747);
+  font-family: var(--font-heading, Anton, Impact, sans-serif);
+  font-size: 16pt;
+  line-height: 1;
+  flex-shrink: 0;
+}
+.br-sec-title {
+  font-family: var(--font-heading, Anton, Impact, sans-serif);
+  font-size: calc(18pt * var(--heading-scale, 1));
+  line-height: 1.08;
+  letter-spacing: 0.02em;
+  color: var(--document-primary, #102747);
+  text-transform: uppercase;
+}
+.br-sec-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--document-primary, #102747);
+  color: #ffffff;
+  border-left: 6px solid var(--document-accent, #F5C542);
+  padding: 7px 14px;
+  margin: 14px 0 10px 0;
+  font-family: var(--font-heading, Anton, Impact, sans-serif);
+  font-size: calc(13.5pt * var(--heading-scale, 1));
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+.source-editorial-page table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 9pt;
+  margin: 6px 0;
+}
+.source-editorial-page th {
+  background: var(--document-primary, #102747);
+  color: #ffffff;
+  font-weight: 700;
+  text-align: left;
+  padding: 6px 8px;
+  border: 1px solid var(--document-primary, #102747);
+}
+.source-editorial-page td {
+  padding: 5px 8px;
+  border: 1px solid #C9D1DD;
+  color: var(--document-text, #28282D);
+  vertical-align: top;
+}
+.source-editorial-page tbody tr:nth-child(even) td {
+  background: var(--document-secondary, #F4F5F7);
+}
+.br-quote-callout {
+  background: var(--document-secondary, #F4F5F7);
+  border-left: 5px solid var(--document-accent, #F5C542);
+  padding: 10px 14px;
+  margin: 8px 0;
+}

@@ -1,5 +1,6 @@
 import type { FontSelection } from "./fontCatalogTypes";
 import { supabase } from "@/lib/supabaseClient";
+import { cachedGet, getTtlForApiPath, invalidateGetCache } from "@/lib/apiClientCore";
 
 export type ThemeId =
   | "classic"
@@ -216,34 +217,44 @@ export interface PdfCapabilitiesDto {
 }
 
 async function docApiJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const authHeaders: Record<string, string> = {};
-  if (supabase) {
-    const { data } = await supabase.auth.getSession();
-    if (data.session?.access_token) {
-      authHeaders.Authorization = `Bearer ${data.session.access_token}`;
+  const method = (init?.method ?? "GET").toUpperCase();
+  const runFetch = async (): Promise<T> => {
+    const authHeaders: Record<string, string> = {};
+    if (supabase) {
+      const { data } = await supabase.auth.getSession();
+      if (data.session?.access_token) {
+        authHeaders.Authorization = `Bearer ${data.session.access_token}`;
+      }
     }
+    const res = await fetch(url, {
+      credentials: "include",
+      ...init,
+      headers: {
+        ...(init?.body instanceof FormData
+          ? {}
+          : { "Content-Type": "application/json" }),
+        ...authHeaders,
+        ...(init?.headers ?? {}),
+      },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(
+        (data as { error?: string }).error || `Request failed (${res.status})`
+      ) as Error & { status?: number; payload?: unknown };
+      err.status = res.status;
+      err.payload = data;
+      throw err;
+    }
+    return data as T;
+  };
+
+  if (method === "GET") {
+    return cachedGet(`doc:${url}`, getTtlForApiPath(url), runFetch);
   }
-  const res = await fetch(url, {
-    credentials: "include",
-    ...init,
-    headers: {
-      ...(init?.body instanceof FormData
-        ? {}
-        : { "Content-Type": "application/json" }),
-      ...authHeaders,
-      ...(init?.headers ?? {}),
-    },
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const err = new Error(
-      (data as { error?: string }).error || `Request failed (${res.status})`
-    ) as Error & { status?: number; payload?: unknown };
-    err.status = res.status;
-    err.payload = data;
-    throw err;
-  }
-  return data as T;
+  const result = await runFetch();
+  invalidateGetCache("doc:");
+  return result;
 }
 
 export async function listThemesApi(): Promise<ThemeConfigDto[]> {

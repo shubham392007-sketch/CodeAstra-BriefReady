@@ -1,0 +1,3 @@
+BriefReady — Illustrated Technical Report
+Source: BriefReady-round 2 pdf.pdf (CodeAstra / BriefReady 2026)
+Usage: Internal BriefReady template pack and extracted vector illustration collection.

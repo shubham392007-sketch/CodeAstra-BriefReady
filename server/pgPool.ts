@@ -35,6 +35,8 @@ export interface PgTestPoolOverride {
 }
 
 let pool: pg.Pool | null = null;
+let usingPooler = false;
+let poolSwitchPromise: Promise<pg.Pool> | null = null;
 let testPoolOverride: PgTestPoolOverride | null = null;
 
 export function setPgPoolOverrideForTest(
@@ -134,16 +136,23 @@ export function buildPoolerConfig(
     const ref = parsed.hostname
       .replace(/^db\./, "")
       .replace(/\.supabase\.co$/, "");
+    const poolerPort = Number(env.SUPABASE_DB_POOLER_PORT || 6543);
+    const effectivePort =
+      env.NODE_ENV !== "production" && env.RENDER !== "true" && poolerPort === 5432
+        ? 6543
+        : poolerPort;
     return {
       host:
         env.SUPABASE_DB_POOLER_HOST ||
         "aws-1-ap-northeast-2.pooler.supabase.com",
-      port: Number(env.SUPABASE_DB_POOLER_PORT || 5432),
+      port: effectivePort,
       database: parsed.pathname.replace(/^\//, "") || "postgres",
       user: `postgres.${ref}`,
       password: decodeURIComponent(parsed.password),
       ssl: buildPgSslConfig(env),
-      max: Number(env.BRIEFREADY_PG_POOL_MAX || 8),
+      max: Number(
+        env.BRIEFREADY_PG_POOL_MAX || (effectivePort === 6543 ? 10 : 4)
+      ),
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 20_000,
     };
@@ -192,7 +201,10 @@ export function getSharedPgPool(): pg.Pool {
       new pg.Pool({
         connectionString: process.env.DATABASE_URL,
         ssl: buildPgSslConfig(),
-        max: Number(process.env.BRIEFREADY_PG_POOL_MAX || 8),
+        max: Number(
+          process.env.BRIEFREADY_PG_POOL_MAX ||
+            (process.env.NODE_ENV === "production" || process.env.RENDER === "true" ? 8 : 4)
+        ),
         idleTimeoutMillis: 30_000,
         connectionTimeoutMillis: 15_000,
       })
@@ -207,13 +219,15 @@ export async function connectPgWithFallback(): Promise<
   if (testPoolOverride) {
     return testPoolOverride.connect();
   }
+  const activePool = getSharedPgPool();
   try {
-    return await attachClientErrorHandler(await getSharedPgPool().connect());
+    return await attachClientErrorHandler(await activePool.connect());
   } catch (err) {
     const code = (err as { code?: string })?.code;
     const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
     const poolerCfg = buildPoolerConfig();
     if (
+      !usingPooler &&
       poolerCfg &&
       (code === "ENOTFOUND" ||
         code === "EAI_AGAIN" ||
@@ -221,15 +235,28 @@ export async function connectPgWithFallback(): Promise<
         code === "ETIMEDOUT" ||
         msg.includes("timeout"))
     ) {
-      logStructured("info", "PGPool", {
-        event: "pooler_fallback",
-        reason: code || "connection_timeout",
-        host: poolerCfg.host,
-        port: poolerCfg.port,
-      });
-      await pool?.end().catch(() => undefined);
-      pool = attachPoolErrorHandler(new pg.Pool(poolerCfg));
-      return await attachClientErrorHandler(await pool.connect());
+      if (!poolSwitchPromise) {
+        poolSwitchPromise = (async () => {
+          logStructured("info", "PGPool", {
+            event: "pooler_fallback",
+            reason: code || "connection_timeout",
+            host: poolerCfg.host,
+            port: poolerCfg.port,
+          });
+          const oldPool = pool;
+          const nextPool = attachPoolErrorHandler(new pg.Pool(poolerCfg));
+          pool = nextPool;
+          usingPooler = true;
+          if (oldPool && oldPool !== nextPool) {
+            void oldPool.end().catch(() => undefined);
+          }
+          return nextPool;
+        })().finally(() => {
+          poolSwitchPromise = null;
+        });
+      }
+      const nextPool = await poolSwitchPromise;
+      return await attachClientErrorHandler(await nextPool.connect());
     }
     throw err;
   }
@@ -260,6 +287,8 @@ export async function closeSharedPgPool(): Promise<void> {
   if (pool) {
     const active = pool;
     pool = null;
+    usingPooler = false;
+    poolSwitchPromise = null;
     await active.end().catch(() => undefined);
   }
 }
