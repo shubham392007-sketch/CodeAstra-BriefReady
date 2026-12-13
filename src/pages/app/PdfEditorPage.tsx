@@ -34,6 +34,7 @@ import {
   Type,
 } from "lucide-react";
 import { AppShell } from "@/components/app/AppShell";
+import { VisualDocumentStudioView } from "@/components/documents/VisualDocumentStudioView";
 import { ExportDialog } from "@/components/documents/ExportDialog";
 import { useProjects } from "@/context/ProjectContext";
 import type { RealProject, SourceDocument } from "@/data/appTypes";
@@ -258,10 +259,19 @@ export const PdfEditorPage: React.FC = () => {
         const doc = await getDocumentApi(id, abortCtrl.signal);
         if (activeRequestIdRef.current !== reqId) return;
 
-        if (
-          doc.editorType === "native" ||
-          doc.draft?.nativeJson?.format === "briefready_visual_document"
-        ) {
+        if (doc.draft?.nativeJson?.format === "briefready_visual_document") {
+          setActiveDoc(doc);
+          setLifecycle("ready");
+          const proj = await getProject(doc.projectId).catch(() => null);
+          if (activeRequestIdRef.current !== reqId) return;
+          if (proj) {
+            setProject(proj);
+            setActiveProjectDirect(proj);
+          }
+          return;
+        }
+
+        if (doc.editorType === "native") {
           navigate(`/app/documents/${doc.id}`, { replace: true });
           return;
         }
@@ -773,7 +783,7 @@ export const PdfEditorPage: React.FC = () => {
                     >
                       <button
                         type="button"
-                        onClick={() => navigate(`/app/documents/${d.id}`)}
+                        onClick={() => navigate(`/app/pdf-editor/${d.id}`)}
                         className="text-left"
                       >
                         <div className="flex items-center justify-between gap-2">
@@ -902,6 +912,13 @@ export const PdfEditorPage: React.FC = () => {
             </button>
           </div>
         </div>
+      ) : activeDoc?.draft?.nativeJson?.format === "briefready_visual_document" ? (
+        <div className="flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden p-2 sm:p-3">
+          <VisualDocumentStudioView
+            document={activeDoc}
+            onBack={() => navigate("/app/pdf-editor")}
+          />
+        </div>
       ) : (
         <div className="flex flex-1 min-h-0 min-w-0 flex-col gap-2 overflow-hidden bg-cream p-2">
           {/* Compact Document Header */}
@@ -1004,7 +1021,14 @@ export const PdfEditorPage: React.FC = () => {
               >
                 {drawerOpen ? (
                   <PanelRightClose size={13} />
-                ) : (
+                ) : activeDoc?.draft?.nativeJson?.format === "briefready_visual_document" ? (
+        <div className="flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden p-2 sm:p-3">
+          <VisualDocumentStudioView
+            document={activeDoc}
+            onBack={() => navigate("/app/pdf-editor")}
+          />
+        </div>
+      ) : (
                   <PanelRightOpen size={13} />
                 )}
                 <span>Tools & AI</span>
@@ -1341,7 +1365,14 @@ export const PdfEditorPage: React.FC = () => {
                           Delete Text
                         </button>
                       </div>
-                    ) : (
+                    ) : activeDoc?.draft?.nativeJson?.format === "briefready_visual_document" ? (
+        <div className="flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden p-2 sm:p-3">
+          <VisualDocumentStudioView
+            document={activeDoc}
+            onBack={() => navigate("/app/pdf-editor")}
+          />
+        </div>
+      ) : (
                       <div className="space-y-1.5">
                         <div className="grid grid-cols-2 gap-1.5">
                           <input
