@@ -100,7 +100,7 @@ export function mapHttpError(
       true
     );
   }
-  if (status === 503 && serverMessage) {
+  if ((status === 502 || status === 503) && serverMessage) {
     return new ApiError(status, serverMessage, true);
   }
   if (status >= 500) {

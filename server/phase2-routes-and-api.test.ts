@@ -217,6 +217,16 @@ test("Phase 2.5: API executor performs single-retry refresh on 401 and does not 
   const e500 = mapHttpError(500, { error: "Sensitive SQL stack trace" });
   assert.equal(e500.status, 500);
   assert.ok(!e500.message.includes("Sensitive SQL"));
+
+  const e502 = mapHttpError(502, {
+    error: "The configured sender email domain is not verified with Resend.",
+  });
+  assert.equal(e502.status, 502);
+  assert.equal(e502.retryable, true);
+  assert.equal(
+    e502.message,
+    "The configured sender email domain is not verified with Resend."
+  );
 });
 
 test("Phase 2.6: UI file views and exports use authenticated helpers instead of bare unauthenticated links", () => {
