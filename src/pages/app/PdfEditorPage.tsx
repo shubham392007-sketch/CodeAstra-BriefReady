@@ -11,41 +11,53 @@ import {
 import { PDFDocument, degrees } from "pdf-lib";
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   Copy,
   Download,
   EyeOff,
   FilePlus2,
   FileUp,
   GitBranch,
+  Image as ImageIcon,
   Layers,
   PanelRightClose,
   PanelRightOpen,
   RefreshCw,
   RotateCw,
   Save,
+  Scissors,
   Shield,
   Sparkles,
   Trash2,
+  Type,
 } from "lucide-react";
 import { AppShell } from "@/components/app/AppShell";
 import { ExportDialog } from "@/components/documents/ExportDialog";
-import { VisualDocumentStudioView } from "@/components/documents/VisualDocumentStudioView";
 import { useProjects } from "@/context/ProjectContext";
 import type { RealProject, SourceDocument } from "@/data/appTypes";
 import { getProject, listProjectSources } from "@/lib/api";
 import {
   deleteDocumentApi,
+  editPdfImageApi,
+  editPdfTextApi,
+  extractPdfPagesApi,
   fetchAuthorizedBinary,
   getDocumentApi,
   getPdfCapabilitiesApi,
   importPdfToProjectApi,
+  inspectPdfObjectsApi,
   listProjectDocumentsApi,
   reconstructPdfDocumentApi,
   saveAsNewPdfApi,
   savePdfBytesApi,
+  splitPdfApi,
   type DocumentDto,
   type PdfCapabilitiesDto,
+  type PdfImageObjectDto,
+  type PdfPageInspectionDto,
+  type PdfTextObjectDto,
 } from "@/lib/documentsApi";
 import { cn } from "@/lib/utils";
 
@@ -58,7 +70,7 @@ type PdfLifecycleState =
   | "password_required"
   | "error";
 
-type PdfDrawerTab = "pages" | "redact" | "security" | "ai";
+type PdfDrawerTab = "pages" | "text" | "images" | "redact" | "security" | "ai";
 
 export const PdfEditorPage: React.FC = () => {
   const { id } = useParams<{ id?: string }>();
@@ -93,6 +105,22 @@ export const PdfEditorPage: React.FC = () => {
 
   const [reconstructInstruction, setReconstructInstruction] = useState("");
   const [reconstructing, setReconstructing] = useState(false);
+
+  // PDF Object Inspection & Text/Image Editing state
+  const [pageObjects, setPageObjects] = useState<PdfPageInspectionDto | null>(null);
+  const [inspectingObjects, setInspectingObjects] = useState(false);
+  const [selectedTextObj, setSelectedTextObj] = useState<PdfTextObjectDto | null>(null);
+  const [editTextValue, setEditTextValue] = useState("");
+  const [editTextSize, setEditTextSize] = useState(11);
+  const [editTextColor, setEditTextColor] = useState("#000000");
+  const [editTextFont, setEditTextFont] = useState("Helvetica");
+  const [newTextX, setNewTextX] = useState(72);
+  const [newTextY, setNewTextY] = useState(120);
+  const [selectedImageObj, setSelectedImageObj] = useState<PdfImageObjectDto | null>(null);
+  const [imgBox, setImgBox] = useState<[number, number, number, number]>([72, 120, 272, 260]);
+  const [imgRotate, setImgRotate] = useState(0);
+  const [extractRangeInput, setExtractRangeInput] = useState("1");
+  const [applyingObjectEdit, setApplyingObjectEdit] = useState(false);
 
   const registryRef = useRef<PluginRegistry | null>(null);
   const currentPdfBufferRef = useRef<ArrayBuffer | null>(null);
@@ -229,27 +257,16 @@ export const PdfEditorPage: React.FC = () => {
       try {
         const doc = await getDocumentApi(id, abortCtrl.signal);
         if (activeRequestIdRef.current !== reqId) return;
-        setActiveDoc(doc);
 
-        if (doc.draft?.nativeJson?.format === "briefready_visual_document") {
-          setLifecycle("ready");
-          void Promise.all([
-            getProject(doc.projectId),
-            listProjectDocumentsApi(doc.projectId),
-          ]).then(([proj, docs]) => {
-            if (abortCtrl.signal.aborted || activeRequestIdRef.current !== reqId) return;
-            setProject(proj);
-            setActiveProjectDirect(proj);
-            setPdfDocs(docs.filter((d) => d.editorType === "pdf"));
-            setVisualDocs(docs.filter(
-              (d) => d.draft?.nativeJson?.format === "briefready_visual_document"
-            ));
-          }).catch(() => {
-            if (abortCtrl.signal.aborted || activeRequestIdRef.current !== reqId) return;
-            setNotice("The document is ready. Related project files could not be loaded.");
-          });
+        if (
+          doc.editorType === "native" ||
+          doc.draft?.nativeJson?.format === "briefready_visual_document"
+        ) {
+          navigate(`/app/documents/${doc.id}`, { replace: true });
           return;
         }
+
+        setActiveDoc(doc);
 
         const [proj, caps, docs, srcs, bin] = await Promise.all([
           getProject(doc.projectId),
@@ -485,6 +502,186 @@ export const PdfEditorPage: React.FC = () => {
 
   const isReady = lifecycle === "ready" && (pageCount ?? 0) > 0;
 
+  const refreshPageObjects = useCallback(
+    async (docId: string, pageIdx: number) => {
+      setInspectingObjects(true);
+      try {
+        const res = await inspectPdfObjectsApi(docId, pageIdx);
+        setPageObjects(res);
+      } catch (err) {
+        setLifecycleError(
+          err instanceof Error ? err.message : "Failed to inspect PDF page objects."
+        );
+      } finally {
+        setInspectingObjects(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (
+      activeDoc &&
+      isReady &&
+      drawerOpen &&
+      (drawerTab === "text" || drawerTab === "images")
+    ) {
+      void refreshPageObjects(activeDoc.id, selectedPageIdx);
+    }
+  }, [activeDoc, isReady, drawerOpen, drawerTab, selectedPageIdx, refreshPageObjects]);
+
+  const reloadDocFromServer = useCallback(
+    async (updatedDoc: DocumentDto, message: string) => {
+      setActiveDoc(updatedDoc);
+      const bin = await fetchAuthorizedBinary(`/api/documents/${updatedDoc.id}/pdf`, {
+        expectPdf: true,
+      });
+      currentPdfBufferRef.current = bin.buffer;
+      if (registryRef.current) {
+        await openBufferInEngine(
+          registryRef.current,
+          bin.buffer,
+          updatedDoc.title,
+          activeRequestIdRef.current
+        );
+      }
+      setDirty(false);
+      setNotice(message);
+      await refreshPageObjects(updatedDoc.id, selectedPageIdx);
+    },
+    [openBufferInEngine, refreshPageObjects, selectedPageIdx]
+  );
+
+  const ensureLatestBytesSavedBeforeObjectEdit = async () => {
+    if (!activeDoc || !dirty) return;
+    const buf = await exportCurrentEngineBytes();
+    const blob = new Blob([buf], { type: "application/pdf" });
+    await savePdfBytesApi(
+      activeDoc.id,
+      blob,
+      `${activeDoc.title}.pdf`,
+      "Flushed pending PDF changes"
+    );
+    setDirty(false);
+  };
+
+  const handleApplyTextEdit = async (action: "replace" | "delete" | "add") => {
+    if (!activeDoc || applyingObjectEdit) return;
+    if (action !== "add" && !selectedTextObj) return;
+    setApplyingObjectEdit(true);
+    setLifecycleError(null);
+    try {
+      await ensureLatestBytesSavedBeforeObjectEdit();
+      const bbox: [number, number, number, number] =
+        action === "add"
+          ? [newTextX, newTextY, newTextX + 260, newTextY + editTextSize * 2]
+          : selectedTextObj!.bbox;
+      const res = await editPdfTextApi(activeDoc.id, {
+        pageIndex: selectedPageIdx,
+        action,
+        bbox,
+        newText: editTextValue,
+        fontSize: editTextSize,
+        colorHex: editTextColor,
+        fontName: editTextFont,
+      });
+      setSelectedTextObj(null);
+      await reloadDocFromServer(
+        res.document,
+        action === "delete"
+          ? `Deleted text on page ${selectedPageIdx + 1}.${res.fontSubstituted ? ` (Font mapped to ${res.appliedFont})` : ""}`
+          : `${action === "add" ? "Added" : "Updated"} text on page ${selectedPageIdx + 1}.${res.fontSubstituted ? ` (Font mapped to ${res.appliedFont})` : ""}`
+      );
+    } catch (err) {
+      setLifecycleError(err instanceof Error ? err.message : "PDF text edit failed.");
+    } finally {
+      setApplyingObjectEdit(false);
+    }
+  };
+
+  const handleApplyImageEdit = async (
+    action: "delete" | "replace" | "move_resize" | "add",
+    file?: File
+  ) => {
+    if (!activeDoc || applyingObjectEdit) return;
+    if (action !== "add" && !selectedImageObj) return;
+    setApplyingObjectEdit(true);
+    setLifecycleError(null);
+    try {
+      await ensureLatestBytesSavedBeforeObjectEdit();
+      const updated = await editPdfImageApi(activeDoc.id, {
+        pageIndex: selectedPageIdx,
+        action,
+        xref: selectedImageObj?.xref,
+        oldBbox: selectedImageObj?.bbox,
+        newBbox: imgBox,
+        rotate: imgRotate,
+        imageFile: file,
+      });
+      setSelectedImageObj(null);
+      await reloadDocFromServer(
+        updated,
+        `Applied image ${action.replace("_", "/")} on page ${selectedPageIdx + 1}.`
+      );
+    } catch (err) {
+      setLifecycleError(err instanceof Error ? err.message : "PDF image edit failed.");
+    } finally {
+      setApplyingObjectEdit(false);
+    }
+  };
+
+  const handleMovePage = async (direction: -1 | 1) => {
+    const targetIdx = selectedPageIdx + direction;
+    if (!pageCount || targetIdx < 0 || targetIdx >= pageCount) return;
+    await applyPdfLibMutation(async (doc) => {
+      const indices = doc.getPageIndices();
+      const [moved] = indices.splice(selectedPageIdx, 1);
+      indices.splice(targetIdx, 0, moved);
+      const out = await PDFDocument.create();
+      const copied = await out.copyPages(doc, indices);
+      copied.forEach((p) => out.addPage(p));
+      // Replace pages in place
+      while (doc.getPageCount() > 0) doc.removePage(0);
+      const finalPages = await doc.copyPages(out, out.getPageIndices());
+      finalPages.forEach((p) => doc.addPage(p));
+    }, `Moved page ${selectedPageIdx + 1} to position ${targetIdx + 1}.`);
+    setSelectedPageIdx(targetIdx);
+  };
+
+  const handleExtractPages = async () => {
+    if (!activeDoc || !pageCount) return;
+    const indices = extractRangeInput
+      .split(",")
+      .map((s) => Number(s.trim()) - 1)
+      .filter((n) => Number.isInteger(n) && n >= 0 && n < pageCount);
+    const unique = Array.from(new Set(indices));
+    if (unique.length === 0) {
+      setLifecycleError(`Enter 1-based page numbers between 1 and ${pageCount}.`);
+      return;
+    }
+    try {
+      await ensureLatestBytesSavedBeforeObjectEdit();
+      const extracted = await extractPdfPagesApi(activeDoc.id, unique);
+      setPdfDocs((prev) => [extracted, ...prev]);
+      setNotice(`Extracted ${unique.length} page(s) into "${extracted.title}".`);
+    } catch (err) {
+      setLifecycleError(err instanceof Error ? err.message : "Page extraction failed.");
+    }
+  };
+
+  const handleSplitPdf = async () => {
+    if (!activeDoc || !pageCount || pageCount < 2) return;
+    const splitAfter = Math.min(Math.max(1, selectedPageIdx + 1), pageCount - 1);
+    try {
+      await ensureLatestBytesSavedBeforeObjectEdit();
+      const parts = await splitPdfApi(activeDoc.id, splitAfter);
+      setPdfDocs((prev) => [...parts, ...prev]);
+      setNotice(`Split PDF into "${parts[0].title}" and "${parts[1].title}".`);
+    } catch (err) {
+      setLifecycleError(err instanceof Error ? err.message : "PDF split failed.");
+    }
+  };
+
   return (
     <AppShell
       activeSection="pdf-editor"
@@ -576,7 +773,7 @@ export const PdfEditorPage: React.FC = () => {
                     >
                       <button
                         type="button"
-                        onClick={() => navigate(`/app/pdf-editor/${d.id}`)}
+                        onClick={() => navigate(`/app/documents/${d.id}`)}
                         className="text-left"
                       >
                         <div className="flex items-center justify-between gap-2">
@@ -673,11 +870,6 @@ export const PdfEditorPage: React.FC = () => {
             </div>
           )}
         </div>
-      ) : activeDoc?.draft?.nativeJson?.format === "briefready_visual_document" ? (
-        <VisualDocumentStudioView
-          document={activeDoc}
-          onBack={() => navigate("/app/pdf-editor")}
-        />
       ) : !activeDoc && lifecycle === "fetching_document" ? (
         <div className="flex min-h-[420px] items-center justify-center rounded-xl border-2 border-ink bg-cream-2">
           <div className="flex items-center gap-2 font-mono text-xs font-bold text-ink">
@@ -783,6 +975,30 @@ export const PdfEditorPage: React.FC = () => {
               )}
               <button
                 type="button"
+                data-testid="pdf-edit-text-btn"
+                disabled={!isReady}
+                onClick={() => {
+                  setDrawerTab("text");
+                  setDrawerOpen(true);
+                }}
+                className="br-btn br-btn-ghost px-2.5 py-1.5 text-[11px] disabled:opacity-40"
+              >
+                <Type size={12} /> Edit Text
+              </button>
+              <button
+                type="button"
+                data-testid="pdf-edit-images-btn"
+                disabled={!isReady}
+                onClick={() => {
+                  setDrawerTab("images");
+                  setDrawerOpen(true);
+                }}
+                className="br-btn br-btn-ghost px-2.5 py-1.5 text-[11px] disabled:opacity-40"
+              >
+                <ImageIcon size={12} /> Edit Images
+              </button>
+              <button
+                type="button"
                 onClick={() => setDrawerOpen((v) => !v)}
                 className="br-btn br-btn-ghost px-2.5 py-1.5 text-[11px]"
               >
@@ -840,10 +1056,12 @@ export const PdfEditorPage: React.FC = () => {
             {/* Collapsible Right Drawer (Closed by default so PDF viewer gets full space) */}
             {drawerOpen && (
               <aside className="w-[300px] shrink-0 rounded-lg border-2 border-ink bg-cream-2 p-3 flex flex-col gap-3 overflow-y-auto">
-                <div className="grid grid-cols-4 gap-1">
+                <div className="grid grid-cols-3 gap-1">
                   {(
                     [
                       ["pages", "Pages", Layers],
+                      ["text", "Text", Type],
+                      ["images", "Images", ImageIcon],
                       ["redact", "Redact", EyeOff],
                       ["security", "Info", Shield],
                       ["ai", "AI", Sparkles],
@@ -945,6 +1163,56 @@ export const PdfEditorPage: React.FC = () => {
                       >
                         <Trash2 size={12} /> Delete
                       </button>
+                      <button
+                        type="button"
+                        data-testid="pdf-move-page-up-btn"
+                        disabled={!isReady || selectedPageIdx <= 0}
+                        onClick={() => void handleMovePage(-1)}
+                        className="br-btn br-btn-ghost py-1.5 text-[11px] disabled:opacity-40"
+                      >
+                        <ArrowUp size={12} /> Move Up
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="pdf-move-page-down-btn"
+                        disabled={!isReady || !pageCount || selectedPageIdx >= pageCount - 1}
+                        onClick={() => void handleMovePage(1)}
+                        className="br-btn br-btn-ghost py-1.5 text-[11px] disabled:opacity-40"
+                      >
+                        <ArrowDown size={12} /> Move Down
+                      </button>
+                    </div>
+                    <div className="rounded border border-ink/25 bg-white p-2 space-y-1.5">
+                      <p className="font-mono text-[10px] font-bold uppercase text-ink/70">
+                        Extract / Split
+                      </p>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          value={extractRangeInput}
+                          onChange={(e) => setExtractRangeInput(e.target.value)}
+                          placeholder="e.g. 1,3"
+                          className="w-24 rounded border border-ink/30 px-2 py-1 font-mono text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          data-testid="pdf-extract-pages-btn"
+                          disabled={!isReady}
+                          onClick={() => void handleExtractPages()}
+                          className="br-btn br-btn-ghost flex-1 py-1 text-[11px] disabled:opacity-40"
+                        >
+                          Extract Pages
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="pdf-split-btn"
+                        disabled={!isReady || (pageCount ?? 0) < 2}
+                        onClick={() => void handleSplitPdf()}
+                        className="br-btn br-btn-ghost w-full py-1.5 text-[11px] disabled:opacity-40"
+                      >
+                        <Scissors size={12} /> Split After Page {Math.min(selectedPageIdx + 1, Math.max(1, (pageCount ?? 2) - 1))}
+                      </button>
                     </div>
                     <label className="block rounded border border-dashed border-ink bg-white p-2 text-center font-ui text-xs cursor-pointer hover:bg-haldi/40">
                       Merge / Append another PDF...
@@ -967,6 +1235,263 @@ export const PdfEditorPage: React.FC = () => {
                             );
                             copied.forEach((p) => doc.addPage(p));
                           }, `Merged ${f.name} into current PDF.`);
+                        }}
+                      />
+                    </label>
+                  </div>
+                )}
+
+                {drawerTab === "text" && (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono text-[10px] font-bold uppercase text-ink/70">
+                        PAGE {selectedPageIdx + 1} TEXT ({pageObjects?.textObjects.length ?? 0})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => activeDoc && void refreshPageObjects(activeDoc.id, selectedPageIdx)}
+                        className="rounded border border-ink/30 bg-white px-2 py-0.5 font-mono text-[10px] hover:bg-haldi"
+                      >
+                        {inspectingObjects ? "..." : "Refresh"}
+                      </button>
+                    </div>
+
+                    <div className="max-h-40 overflow-y-auto space-y-1 rounded border border-ink/20 bg-white p-1.5">
+                      {(pageObjects?.textObjects ?? []).map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedTextObj(t);
+                            setEditTextValue(t.text);
+                            setEditTextSize(Math.round(t.size) || 11);
+                            setEditTextColor(t.colorHex || "#000000");
+                            setEditTextFont(t.font || "Helvetica");
+                          }}
+                          className={cn(
+                            "block w-full truncate rounded px-2 py-1 text-left font-ui text-[11px] hover:bg-haldi/40",
+                            selectedTextObj?.id === t.id && "bg-haldi font-bold"
+                          )}
+                        >
+                          {t.text}
+                        </button>
+                      ))}
+                      {(!pageObjects || pageObjects.textObjects.length === 0) && (
+                        <p className="p-2 font-ui text-[11px] text-ink/60">
+                          No selectable text lines detected on this page (may be scanned/image-only).
+                        </p>
+                      )}
+                    </div>
+
+                    <textarea
+                      rows={3}
+                      data-testid="pdf-text-edit-input"
+                      value={editTextValue}
+                      onChange={(e) => setEditTextValue(e.target.value)}
+                      placeholder="Select a text line above or enter new text to add..."
+                      className="w-full rounded border border-ink bg-white p-2 font-ui text-xs"
+                    />
+
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <input
+                        type="number"
+                        min={6}
+                        max={72}
+                        value={editTextSize}
+                        onChange={(e) => setEditTextSize(Number(e.target.value) || 11)}
+                        title="Font size (pt)"
+                        className="rounded border border-ink/30 bg-white px-2 py-1 font-mono text-[11px]"
+                      />
+                      <select
+                        value={editTextFont}
+                        onChange={(e) => setEditTextFont(e.target.value)}
+                        className="rounded border border-ink/30 bg-white px-1 py-1 font-ui text-[11px]"
+                      >
+                        <option value="Helvetica">Helvetica</option>
+                        <option value="Times">Times</option>
+                        <option value="Courier">Courier</option>
+                      </select>
+                      <input
+                        type="color"
+                        value={editTextColor}
+                        onChange={(e) => setEditTextColor(e.target.value)}
+                        title="Text color"
+                        className="h-7 w-full rounded border border-ink/30 bg-white p-0.5 cursor-pointer"
+                      />
+                    </div>
+
+                    {selectedTextObj ? (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          data-testid="pdf-apply-text-edit-btn"
+                          disabled={applyingObjectEdit}
+                          onClick={() => void handleApplyTextEdit("replace")}
+                          className="br-btn br-btn-haldi py-1.5 text-[11px] disabled:opacity-40"
+                        >
+                          Replace Text
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="pdf-delete-text-btn"
+                          disabled={applyingObjectEdit}
+                          onClick={() => void handleApplyTextEdit("delete")}
+                          className="br-btn br-btn-ghost py-1.5 text-[11px] text-kesari disabled:opacity-40"
+                        >
+                          Delete Text
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <input
+                            type="number"
+                            value={newTextX}
+                            onChange={(e) => setNewTextX(Number(e.target.value) || 72)}
+                            placeholder="X (pt)"
+                            className="rounded border border-ink/30 bg-white px-2 py-1 font-mono text-[11px]"
+                          />
+                          <input
+                            type="number"
+                            value={newTextY}
+                            onChange={(e) => setNewTextY(Number(e.target.value) || 120)}
+                            placeholder="Y (pt)"
+                            className="rounded border border-ink/30 bg-white px-2 py-1 font-mono text-[11px]"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="pdf-add-text-btn"
+                          disabled={applyingObjectEdit || !editTextValue.trim()}
+                          onClick={() => void handleApplyTextEdit("add")}
+                          className="br-btn br-btn-haldi w-full py-1.5 text-[11px] disabled:opacity-40"
+                        >
+                          Add Text at ({newTextX}, {newTextY})
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {drawerTab === "images" && (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono text-[10px] font-bold uppercase text-ink/70">
+                        PAGE {selectedPageIdx + 1} IMAGES ({pageObjects?.imageObjects.length ?? 0})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => activeDoc && void refreshPageObjects(activeDoc.id, selectedPageIdx)}
+                        className="rounded border border-ink/30 bg-white px-2 py-0.5 font-mono text-[10px] hover:bg-haldi"
+                      >
+                        {inspectingObjects ? "..." : "Refresh"}
+                      </button>
+                    </div>
+
+                    <div className="max-h-36 overflow-y-auto space-y-1 rounded border border-ink/20 bg-white p-1.5">
+                      {(pageObjects?.imageObjects ?? []).map((im) => (
+                        <button
+                          key={im.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedImageObj(im);
+                            setImgBox(im.bbox);
+                          }}
+                          className={cn(
+                            "block w-full truncate rounded px-2 py-1 text-left font-mono text-[10px] hover:bg-haldi/40",
+                            selectedImageObj?.id === im.id && "bg-haldi font-bold"
+                          )}
+                        >
+                          xref #{im.xref} · {im.width}×{im.height}px
+                        </button>
+                      ))}
+                      {(!pageObjects || pageObjects.imageObjects.length === 0) && (
+                        <p className="p-2 font-ui text-[11px] text-ink/60">
+                          No embedded images detected on this page.
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(["X0", "Y0", "X1", "Y1"] as const).map((lbl, idx) => (
+                        <label key={lbl} className="font-mono text-[10px] text-ink/70">
+                          {lbl}
+                          <input
+                            type="number"
+                            value={Math.round(imgBox[idx])}
+                            onChange={(e) => {
+                              const next: [number, number, number, number] = [...imgBox] as [number, number, number, number];
+                              next[idx] = Number(e.target.value) || 0;
+                              setImgBox(next);
+                            }}
+                            className="mt-0.5 w-full rounded border border-ink/30 bg-white px-2 py-1 font-mono text-[11px]"
+                          />
+                        </label>
+                      ))}
+                    </div>
+
+                    <label className="block font-mono text-[10px] text-ink/70">
+                      Rotate (degrees)
+                      <select
+                        value={imgRotate}
+                        onChange={(e) => setImgRotate(Number(e.target.value) || 0)}
+                        className="mt-0.5 w-full rounded border border-ink/30 bg-white px-2 py-1 font-mono text-[11px]"
+                      >
+                        <option value={0}>0°</option>
+                        <option value={90}>90°</option>
+                        <option value={180}>180°</option>
+                        <option value={270}>270°</option>
+                      </select>
+                    </label>
+
+                    {selectedImageObj && (
+                      <div className="space-y-1.5">
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            data-testid="pdf-move-image-btn"
+                            disabled={applyingObjectEdit}
+                            onClick={() => void handleApplyImageEdit("move_resize")}
+                            className="br-btn br-btn-haldi py-1.5 text-[11px] disabled:opacity-40"
+                          >
+                            Move / Resize
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="pdf-delete-image-btn"
+                            disabled={applyingObjectEdit}
+                            onClick={() => void handleApplyImageEdit("delete")}
+                            className="br-btn br-btn-ghost py-1.5 text-[11px] text-kesari disabled:opacity-40"
+                          >
+                            Delete Image
+                          </button>
+                        </div>
+                        <label className="block rounded border border-dashed border-ink bg-white p-1.5 text-center font-ui text-[11px] cursor-pointer hover:bg-haldi/40">
+                          Replace Selected Image...
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            className="hidden"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              if (f) void handleApplyImageEdit("replace", f);
+                              e.target.value = "";
+                            }}
+                          />
+                        </label>
+                      </div>
+                    )}
+
+                    <label className="block rounded border border-dashed border-ink bg-white p-2 text-center font-ui text-xs cursor-pointer hover:bg-haldi/40">
+                      + Add New Image to Page {selectedPageIdx + 1}
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) void handleApplyImageEdit("add", f);
+                          e.target.value = "";
                         }}
                       />
                     </label>

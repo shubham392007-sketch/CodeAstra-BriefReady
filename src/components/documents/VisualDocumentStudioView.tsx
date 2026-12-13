@@ -92,6 +92,7 @@ import {
   createDocumentVersionApi,
   fetchSavedVisualDocumentPdf,
   getDocumentApi,
+  openNativeAsPdfApi,
   updateVisualDocumentDraftApi,
   uploadVisualAssetApi,
   type DesignCustomizationValuesDto,
@@ -4540,6 +4541,23 @@ export const VisualDocumentStudioView: React.FC<
                 <Eye size={14} aria-hidden /> Preview
               </button>
             </div>
+            <button
+              type="button"
+              data-testid="open-visual-as-pdf-btn"
+              onClick={() => {
+                setHeaderMoreOpen(false);
+                void attemptGuardedNavigation(
+                  async () => {
+                    const pdfDoc = await openNativeAsPdfApi(doc.id);
+                    navigate(`/app/pdf-editor/${pdfDoc.id}`);
+                  },
+                  { syncPdf: true }
+                );
+              }}
+              className="editor-menu-action"
+            >
+              <Download size={12} /> Open in PDF Editor
+            </button>
             <button
               type="button"
               data-testid="editor-version-history-btn"

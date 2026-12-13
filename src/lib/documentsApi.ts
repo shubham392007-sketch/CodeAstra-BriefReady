@@ -390,6 +390,45 @@ export async function generateDocumentApi(
   );
 }
 
+export async function createBlankDocumentApi(
+  projectId: string,
+  payload: {
+    title?: string;
+    pageSize?: "A4" | "Letter" | "Legal";
+    orientation?: "portrait" | "landscape";
+    themeId?: string;
+  }
+) {
+  const data = await docApiJson<{ document: DocumentDto }>(
+    `/api/projects/${projectId}/documents/blank`,
+    { method: "POST", body: JSON.stringify(payload) }
+  );
+  return data.document;
+}
+
+export async function importNativeDocumentApi(
+  projectId: string,
+  file: File,
+  title?: string
+) {
+  const fd = new FormData();
+  fd.append("file", file);
+  if (title) fd.append("title", title);
+  const data = await docApiJson<{ document: DocumentDto; warnings?: string[] }>(
+    `/api/projects/${projectId}/documents/import-native`,
+    { method: "POST", body: fd }
+  );
+  return data;
+}
+
+export async function duplicateDocumentApi(documentId: string, title?: string) {
+  const data = await docApiJson<{ document: DocumentDto }>(
+    `/api/documents/${documentId}/duplicate`,
+    { method: "POST", body: JSON.stringify(title ? { title } : {}) }
+  );
+  return data.document;
+}
+
 export async function importPdfToProjectApi(
   projectId: string,
   file: File,
@@ -550,6 +589,109 @@ export async function saveAsNewPdfApi(
     { method: "POST", body: fd }
   );
   return data.document;
+}
+
+export interface PdfTextObjectDto {
+  id: string;
+  text: string;
+  bbox: [number, number, number, number];
+  font: string;
+  size: number;
+  colorHex: string;
+}
+
+export interface PdfImageObjectDto {
+  id: string;
+  xref: number;
+  bbox: [number, number, number, number];
+  width: number;
+  height: number;
+}
+
+export interface PdfPageInspectionDto {
+  pageCount: number;
+  pageIndex: number;
+  pageWidth: number;
+  pageHeight: number;
+  textObjects: PdfTextObjectDto[];
+  imageObjects: PdfImageObjectDto[];
+}
+
+export async function inspectPdfObjectsApi(documentId: string, pageIndex: number) {
+  return docApiJson<PdfPageInspectionDto>(
+    `/api/documents/${documentId}/pdf/objects?pageIndex=${pageIndex}`
+  );
+}
+
+export async function editPdfTextApi(
+  documentId: string,
+  payload: {
+    pageIndex: number;
+    action: "replace" | "delete" | "add";
+    bbox: [number, number, number, number];
+    newText?: string;
+    fontSize?: number;
+    colorHex?: string;
+    fontName?: string;
+    align?: "left" | "center" | "right" | "justify";
+    bgColorHex?: string;
+  }
+) {
+  return docApiJson<{
+    document: DocumentDto;
+    fontSubstituted: boolean;
+    appliedFont: string;
+  }>(`/api/documents/${documentId}/pdf/edit-text`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function editPdfImageApi(
+  documentId: string,
+  payload: {
+    pageIndex: number;
+    action: "delete" | "replace" | "move_resize" | "add";
+    xref?: number;
+    oldBbox?: [number, number, number, number];
+    newBbox?: [number, number, number, number];
+    rotate?: number;
+    imageFile?: File;
+  }
+) {
+  const fd = new FormData();
+  fd.append("pageIndex", String(payload.pageIndex));
+  fd.append("action", payload.action);
+  if (payload.xref !== undefined) fd.append("xref", String(payload.xref));
+  if (payload.oldBbox) fd.append("oldBbox", JSON.stringify(payload.oldBbox));
+  if (payload.newBbox) fd.append("newBbox", JSON.stringify(payload.newBbox));
+  if (payload.rotate !== undefined) fd.append("rotate", String(payload.rotate));
+  if (payload.imageFile) fd.append("image", payload.imageFile);
+  const data = await docApiJson<{ document: DocumentDto }>(
+    `/api/documents/${documentId}/pdf/edit-image`,
+    { method: "POST", body: fd }
+  );
+  return data.document;
+}
+
+export async function extractPdfPagesApi(
+  documentId: string,
+  pageIndices: number[],
+  title?: string
+) {
+  const data = await docApiJson<{ document: DocumentDto }>(
+    `/api/documents/${documentId}/pdf/extract-pages`,
+    { method: "POST", body: JSON.stringify({ pageIndices, title }) }
+  );
+  return data.document;
+}
+
+export async function splitPdfApi(documentId: string, splitAfterPage: number) {
+  const data = await docApiJson<{ documents: DocumentDto[] }>(
+    `/api/documents/${documentId}/pdf/split`,
+    { method: "POST", body: JSON.stringify({ splitAfterPage }) }
+  );
+  return data.documents;
 }
 
 export async function getPdfCapabilitiesApi(documentId: string) {

@@ -24,7 +24,9 @@ import {
   BlockIdExtension,
   DynamicFieldNode,
   EvidenceRefMark,
+  FontSizeExtension,
   PageBreakNode,
+  ParagraphFormatExtension,
 } from "./extensions";
 
 interface SharedTiptapEditorProps {
@@ -85,6 +87,8 @@ export const SharedTiptapEditor: React.FC<SharedTiptapEditorProps> = ({
       EvidenceRefMark,
       PageBreakNode,
       BlockIdExtension,
+      FontSizeExtension,
+      ParagraphFormatExtension,
     ],
     content: initialContent ?? { type: "doc", content: [{ type: "paragraph" }] },
     editable,

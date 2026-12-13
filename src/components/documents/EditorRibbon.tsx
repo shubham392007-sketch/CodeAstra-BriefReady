@@ -11,6 +11,8 @@ import {
   Eraser,
   Highlighter,
   Image as ImageIcon,
+  IndentDecrease,
+  IndentIncrease,
   Italic,
   Link2,
   List,
@@ -162,6 +164,47 @@ export const EditorRibbon: React.FC<EditorRibbonProps> = ({
               <option value="JetBrains Mono">JetBrains Mono</option>
             </select>
 
+            <select
+              aria-label="Font size"
+              value={String(editor?.getAttributes("textStyle")?.fontSize || "")}
+              onChange={(e) => {
+                if (!editor) return;
+                const val = e.target.value;
+                if (!val) {
+                  editor.chain().focus().setMark("textStyle", { fontSize: null }).removeEmptyTextStyle().run();
+                } else {
+                  editor.chain().focus().setMark("textStyle", { fontSize: val }).run();
+                }
+              }}
+              className="h-7 rounded border border-ink/30 bg-cream px-1.5 font-ui text-[11px]"
+            >
+              <option value="">Size</option>
+              <option value="10px">10px</option>
+              <option value="12px">12px</option>
+              <option value="14px">14px</option>
+              <option value="16px">16px</option>
+              <option value="18px">18px</option>
+              <option value="20px">20px</option>
+              <option value="24px">24px</option>
+              <option value="28px">28px</option>
+              <option value="32px">32px</option>
+            </select>
+
+            <label
+              title="Text Color"
+              className="inline-flex h-7 items-center gap-1 rounded border border-ink/20 bg-white px-1.5 font-ui text-[11px] font-semibold cursor-pointer hover:border-ink"
+            >
+              <span className="font-mono text-[10px]">A</span>
+              <input
+                type="color"
+                aria-label="Text Color"
+                disabled={!editor}
+                value={String(editor?.getAttributes("textStyle")?.color || "#111827")}
+                onChange={(e) => editor?.chain().focus().setColor(e.target.value).run()}
+                className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
+              />
+            </label>
+
             <span className="mx-1 h-5 w-[1px] bg-ink/15" />
 
             {btn(
@@ -244,6 +287,52 @@ export const EditorRibbon: React.FC<EditorRibbonProps> = ({
               () => editor?.chain().focus().setTextAlign("justify").run(),
               "Justify",
               <AlignJustify size={13} />
+            )}
+
+            <select
+              aria-label="Line spacing"
+              value={String(
+                editor?.getAttributes("paragraph")?.lineHeight ||
+                  editor?.getAttributes("heading")?.lineHeight ||
+                  ""
+              )}
+              onChange={(e) => {
+                if (!editor) return;
+                const val = e.target.value || null;
+                const targetType = editor.isActive("heading") ? "heading" : "paragraph";
+                editor.chain().focus().updateAttributes(targetType, { lineHeight: val }).run();
+              }}
+              className="h-7 rounded border border-ink/30 bg-cream px-1.5 font-ui text-[11px]"
+              title="Line Spacing"
+            >
+              <option value="">Spacing</option>
+              <option value="1.0">1.0</option>
+              <option value="1.15">1.15</option>
+              <option value="1.5">1.5</option>
+              <option value="2.0">2.0</option>
+            </select>
+
+            {btn(
+              false,
+              () => {
+                if (!editor) return;
+                const targetType = editor.isActive("heading") ? "heading" : "paragraph";
+                const cur = Number(editor.getAttributes(targetType)?.indent || 0);
+                editor.chain().focus().updateAttributes(targetType, { indent: Math.max(0, cur - 1) }).run();
+              },
+              "Decrease Indent",
+              <IndentDecrease size={13} />
+            )}
+            {btn(
+              false,
+              () => {
+                if (!editor) return;
+                const targetType = editor.isActive("heading") ? "heading" : "paragraph";
+                const cur = Number(editor.getAttributes(targetType)?.indent || 0);
+                editor.chain().focus().updateAttributes(targetType, { indent: Math.min(6, cur + 1) }).run();
+              },
+              "Increase Indent",
+              <IndentIncrease size={13} />
             )}
 
             <span className="mx-1 h-5 w-[1px] bg-ink/15" />

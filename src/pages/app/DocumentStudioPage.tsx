@@ -3,10 +3,13 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import type { Editor } from "@tiptap/react";
 import {
   Check,
+  Copy,
   Download,
   Eye,
   FileEdit,
+  FilePlus2,
   FileSpreadsheet,
+  FileUp,
   GitBranch,
   Maximize2,
   Minimize2,
@@ -22,17 +25,20 @@ import { AppShell } from "@/components/app/AppShell";
 import { DocumentGenerationWizard } from "@/components/documents/DocumentGenerationWizard";
 import { EditorRibbon } from "@/components/documents/EditorRibbon";
 import { ExportDialog } from "@/components/documents/ExportDialog";
-import { VisualDocumentPreviewView } from "@/components/documents/VisualDocumentPreviewView";
+import { VisualDocumentStudioView } from "@/components/documents/VisualDocumentStudioView";
 import { SharedTiptapEditor } from "@/components/documents/tiptap/SharedTiptapEditor";
 import { useProjects } from "@/context/ProjectContext";
 import type { RealProject } from "@/data/appTypes";
 import { getLatestAnalysis, getProject } from "@/lib/api";
 import {
   acceptDocumentJobApi,
+  createBlankDocumentApi,
   deleteDocumentApi,
+  duplicateDocumentApi,
   exportDocumentApi,
   getDocumentApi,
   getDocumentExportDownloadUrl,
+  importNativeDocumentApi,
   listAllDocumentsApi,
   listProjectDocumentsApi,
   listThemesApi,
@@ -69,7 +75,7 @@ export const DocumentStudioPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const templateParam = searchParams.get("template");
   const navigate = useNavigate();
-  const { activeProject, setActiveProjectDirect } = useProjects();
+  const { projects, activeProject, setActiveProjectDirect } = useProjects();
 
   const [project, setProject] = useState<RealProject | null>(activeProject);
   const [documents, setDocuments] = useState<DocumentDto[]>([]);
@@ -95,6 +101,12 @@ export const DocumentStudioPage: React.FC = () => {
   );
   const [exportOpen, setExportOpen] = useState(false);
   const [previewPdfUrl, setPreviewPdfUrl] = useState<string | null>(null);
+  const [blankModalOpen, setBlankModalOpen] = useState(false);
+  const [blankTitle, setBlankTitle] = useState("");
+  const [blankProjectId, setBlankProjectId] = useState("");
+  const [blankPageSize, setBlankPageSize] = useState<"A4" | "Letter" | "Legal">("A4");
+  const [blankOrientation, setBlankOrientation] = useState<"portrait" | "landscape">("portrait");
+  const [creatingBlank, setCreatingBlank] = useState(false);
 
   // AI Revision state
   const [revInstruction, setRevInstruction] = useState("");
@@ -340,6 +352,57 @@ export const DocumentStudioPage: React.FC = () => {
     }
   };
 
+  const handleDuplicateDoc = async (doc: DocumentDto) => {
+    try {
+      const cloned = await duplicateDocumentApi(doc.id);
+      setDocuments((prev) => [cloned, ...prev]);
+      setAllDocuments((prev) => [cloned, ...prev]);
+      navigate(`/app/documents/${cloned.id}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to duplicate document.");
+    }
+  };
+
+  const handleCreateBlank = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetPid = blankProjectId || project?.id || projects[0]?.id;
+    if (!targetPid) {
+      setError("Select or create a project before creating a blank document.");
+      return;
+    }
+    setCreatingBlank(true);
+    setError(null);
+    try {
+      const created = await createBlankDocumentApi(targetPid, {
+        title: blankTitle.trim() || "Untitled Document",
+        pageSize: blankPageSize,
+        orientation: blankOrientation,
+      });
+      setBlankModalOpen(false);
+      setBlankTitle("");
+      navigate(`/app/documents/${created.id}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create blank document.");
+    } finally {
+      setCreatingBlank(false);
+    }
+  };
+
+  const handleImportNativeFile = async (file: File) => {
+    const targetPid = project?.id || projects[0]?.id;
+    if (!targetPid) {
+      setError("Select or create a project before importing a document.");
+      return;
+    }
+    setError(null);
+    try {
+      const res = await importNativeDocumentApi(targetPid, file);
+      navigate(`/app/documents/${res.document.id}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to import document.");
+    }
+  };
+
   const handleGenerateRevision = async () => {
     if (!activeDoc || !revInstruction.trim() || revising) return;
     setRevising(true);
@@ -430,6 +493,32 @@ export const DocumentStudioPage: React.FC = () => {
           <Link to="/app/templates" className="br-btn br-btn-ghost px-3 py-2 text-xs">
             Browse Templates
           </Link>
+          <label className="br-btn br-btn-ghost cursor-pointer px-3 py-2 text-xs">
+            <FileUp size={14} />
+            <span>Import (.docx/.md/.txt)</span>
+            <input
+              type="file"
+              accept=".docx,.md,.markdown,.txt"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleImportNativeFile(f);
+                e.target.value = "";
+              }}
+            />
+          </label>
+          <button
+            type="button"
+            data-testid="create-blank-doc-btn"
+            onClick={() => {
+              setBlankProjectId(project?.id || projects[0]?.id || "");
+              setBlankModalOpen(true);
+            }}
+            className="br-btn br-btn-ghost px-3 py-2 text-xs"
+          >
+            <FilePlus2 size={14} />
+            <span>Blank Document</span>
+          </button>
           <button
             type="button"
             onClick={() => setWizardOpen(true)}
@@ -598,6 +687,14 @@ export const DocumentStudioPage: React.FC = () => {
                     )}
                     <button
                       type="button"
+                      data-testid={`duplicate-doc-${doc.id}`}
+                      onClick={() => void handleDuplicateDoc(doc)}
+                      className="br-btn br-btn-ghost px-2.5 py-1.5 text-[11px]"
+                    >
+                      <Copy size={12} /> Duplicate
+                    </button>
+                    <button
+                      type="button"
                       data-testid={`delete-doc-${doc.id}`}
                       onClick={() => {
                         if (!window.confirm(`Delete "${doc.title}"? This removes its draft, versions, and unreferenced private assets.`)) return;
@@ -619,7 +716,7 @@ export const DocumentStudioPage: React.FC = () => {
           </div>
         )
       ) : activeDoc.draft?.nativeJson?.format === "briefready_visual_document" ? (
-        <VisualDocumentPreviewView
+        <VisualDocumentStudioView
           document={activeDoc}
           onBack={() => navigate("/app/documents")}
         />
@@ -705,6 +802,14 @@ export const DocumentStudioPage: React.FC = () => {
                 className="br-btn br-btn-ghost px-2.5 py-1.5 text-[11px]"
               >
                 <Download size={12} /> Export
+              </button>
+              <button
+                type="button"
+                data-testid="editor-duplicate-doc-btn"
+                onClick={() => void handleDuplicateDoc(activeDoc)}
+                className="br-btn br-btn-ghost px-2.5 py-1.5 text-[11px]"
+              >
+                <Copy size={12} /> Duplicate
               </button>
               <button
                 type="button"
@@ -1050,6 +1155,113 @@ export const DocumentStudioPage: React.FC = () => {
         onClose={() => setExportOpen(false)}
         document={activeDoc}
       />
+
+      {blankModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/55 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={(e) => void handleCreateBlank(e)}
+            className="w-full max-w-md rounded-xl border-2 border-ink bg-cream p-5 shadow-card space-y-3"
+          >
+            <div className="flex items-center justify-between border-b border-ink/15 pb-2">
+              <h2 className="font-display text-2xl uppercase text-ink">
+                New Blank Document
+              </h2>
+              <button
+                type="button"
+                onClick={() => setBlankModalOpen(false)}
+                className="rounded p-1 hover:bg-white"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div>
+              <label className="block font-mono text-[10px] font-bold uppercase text-ink/70 mb-1">
+                Document Title
+              </label>
+              <input
+                type="text"
+                data-testid="blank-doc-title-input"
+                value={blankTitle}
+                onChange={(e) => setBlankTitle(e.target.value)}
+                placeholder="e.g., Project Kickoff Notes"
+                className="w-full rounded border border-ink bg-white px-3 py-2 font-ui text-xs"
+              />
+            </div>
+            {projects.length > 0 && (
+              <div>
+                <label className="block font-mono text-[10px] font-bold uppercase text-ink/70 mb-1">
+                  Project
+                </label>
+                <select
+                  value={blankProjectId}
+                  onChange={(e) => setBlankProjectId(e.target.value)}
+                  className="w-full rounded border border-ink bg-white px-3 py-2 font-ui text-xs"
+                >
+                  {projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-mono text-[10px] font-bold uppercase text-ink/70 mb-1">
+                  Page Size
+                </label>
+                <select
+                  value={blankPageSize}
+                  onChange={(e) =>
+                    setBlankPageSize(e.target.value as "A4" | "Letter" | "Legal")
+                  }
+                  className="w-full rounded border border-ink bg-white px-3 py-2 font-ui text-xs"
+                >
+                  <option value="A4">A4</option>
+                  <option value="Letter">Letter</option>
+                  <option value="Legal">Legal</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-mono text-[10px] font-bold uppercase text-ink/70 mb-1">
+                  Orientation
+                </label>
+                <select
+                  value={blankOrientation}
+                  onChange={(e) =>
+                    setBlankOrientation(e.target.value as "portrait" | "landscape")
+                  }
+                  className="w-full rounded border border-ink bg-white px-3 py-2 font-ui text-xs"
+                >
+                  <option value="portrait">Portrait</option>
+                  <option value="landscape">Landscape</option>
+                </select>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setBlankModalOpen(false)}
+                className="br-btn br-btn-ghost px-4 py-2 text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                data-testid="blank-doc-submit-btn"
+                disabled={creatingBlank}
+                className="br-btn br-btn-haldi px-4 py-2 text-xs disabled:opacity-50"
+              >
+                {creatingBlank ? "Creating..." : "Create & Edit"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </AppShell>
   );
 };

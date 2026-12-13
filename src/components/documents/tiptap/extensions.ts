@@ -127,3 +127,60 @@ export const BlockIdExtension = Extension.create({
     ];
   },
 });
+
+export const FontSizeExtension = Extension.create({
+  name: "fontSize",
+
+  addGlobalAttributes() {
+    return [
+      {
+        types: ["textStyle"],
+        attributes: {
+          fontSize: {
+            default: null,
+            parseHTML: (el) => el.style.fontSize || null,
+            renderHTML: (attrs) =>
+              attrs.fontSize ? { style: `font-size: ${attrs.fontSize}` } : {},
+          },
+        },
+      },
+    ];
+  },
+});
+
+export const ParagraphFormatExtension = Extension.create({
+  name: "paragraphFormat",
+
+  addGlobalAttributes() {
+    return [
+      {
+        types: ["paragraph", "heading"],
+        attributes: {
+          lineHeight: {
+            default: null,
+            parseHTML: (el) => el.style.lineHeight || null,
+            renderHTML: (attrs) =>
+              attrs.lineHeight ? { style: `line-height: ${attrs.lineHeight}` } : {},
+          },
+          indent: {
+            default: 0,
+            parseHTML: (el) => {
+              const raw = el.getAttribute("data-indent");
+              const n = raw ? Number(raw) : 0;
+              return Number.isFinite(n) && n > 0 ? Math.min(n, 6) : 0;
+            },
+            renderHTML: (attrs) => {
+              const n = Number(attrs.indent || 0);
+              if (!n || n <= 0) return {};
+              const clamped = Math.min(Math.max(Math.round(n), 1), 6);
+              return {
+                "data-indent": String(clamped),
+                style: `margin-left: ${clamped * 24}px`,
+              };
+            },
+          },
+        },
+      },
+    ];
+  },
+});
