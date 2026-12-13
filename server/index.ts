@@ -1,3 +1,4 @@
+import "./playwrightEnv.js";
 import { runtimeFontRouter } from "./documents/runtimeFontCatalog.js";
 import express, { type Request, type Response } from "express";
 import fs from "node:fs";

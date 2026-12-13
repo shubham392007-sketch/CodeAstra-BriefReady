@@ -81,8 +81,26 @@ export async function measureEditorialBlocks(input: {
               const node = item as Text;
               if (!boundaries.length) boundaries.push({ node, offset: 0 });
               if (granular) {
-                for (const segment of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(node.data)) {
-                  boundaries.push({ node, offset: segment.index + segment.segment.length });
+                const SegmenterCtor = (
+                  Intl as unknown as {
+                    Segmenter?: new (
+                      locales?: string | string[],
+                      options?: { granularity: "grapheme" | "word" | "sentence" }
+                    ) => {
+                      segment(input: string): Iterable<{ index: number; segment: string }>;
+                    };
+                  }
+                ).Segmenter;
+                if (SegmenterCtor) {
+                  for (const segment of new SegmenterCtor(undefined, { granularity: "grapheme" }).segment(node.data)) {
+                    boundaries.push({ node, offset: segment.index + segment.segment.length });
+                  }
+                } else {
+                  let offset = 0;
+                  for (const ch of node.data) {
+                    offset += ch.length;
+                    boundaries.push({ node, offset });
+                  }
                 }
                 continue;
               }
