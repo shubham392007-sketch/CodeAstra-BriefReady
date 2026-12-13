@@ -150,12 +150,15 @@ export const DocumentStudioPage: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const thms = await listThemesApi().catch(() => []);
-      setThemes(thms);
-
       const targetId = routeProjectId || id;
+      const themesPromise = listThemesApi().catch(() => []);
       if (targetId && targetId.startsWith("doc_")) {
-        const doc = await getDocumentApi(targetId);
+        const [thms, doc, allList] = await Promise.all([
+          themesPromise,
+          getDocumentApi(targetId),
+          listAllDocumentsApi().catch(() => []),
+        ]);
+        setThemes(thms);
         if (doc.editorType === "pdf") {
           navigate(`/app/pdf-editor/${doc.id}`, { replace: true });
           return;
@@ -164,30 +167,35 @@ export const DocumentStudioPage: React.FC = () => {
         setTitleInput(doc.title);
         draftRevRef.current = doc.draft?.revisionCounter ?? 1;
         setSaveStatus("saved");
-        const proj = await getProject(doc.projectId);
+        const [proj, list] = await Promise.all([
+          getProject(doc.projectId),
+          listProjectDocumentsApi(doc.projectId),
+        ]);
         setProject(proj);
         setActiveProjectDirect(proj);
-        const [list, allList] = await Promise.all([
-          listProjectDocumentsApi(doc.projectId),
-          listAllDocumentsApi().catch(() => []),
-        ]);
         setDocuments(list);
         setAllDocuments(allList.length > 0 ? allList : list);
       } else {
         setActiveDoc(null);
         const pid = routeProjectId || id || activeProject?.id;
         if (pid) {
-          const [proj, list, allList] = await Promise.all([
+          const [thms, proj, list, allList] = await Promise.all([
+            themesPromise,
             getProject(pid),
             listProjectDocumentsApi(pid),
             listAllDocumentsApi().catch(() => []),
           ]);
+          setThemes(thms);
           setProject(proj);
           setActiveProjectDirect(proj);
           setDocuments(list);
           setAllDocuments(allList.length > 0 ? allList : list);
         } else {
-          const allList = await listAllDocumentsApi().catch(() => []);
+          const [thms, allList] = await Promise.all([
+            themesPromise,
+            listAllDocumentsApi().catch(() => []),
+          ]);
+          setThemes(thms);
           setDocuments(allList);
           setAllDocuments(allList);
         }
@@ -481,6 +489,9 @@ export const DocumentStudioPage: React.FC = () => {
     includePageNumbers: true,
   };
 
+  const isVisualActiveDoc =
+    activeDoc?.draft?.nativeJson?.format === "briefready_visual_document";
+
   return (
     <AppShell
       activeSection="documents"
@@ -488,6 +499,7 @@ export const DocumentStudioPage: React.FC = () => {
       pageTitle="DOCUMENT STUDIO"
       pageDescription="Generate, edit, and revise evidence-backed project documents with Tiptap and Ollama."
       breadcrumbLabel={activeDoc ? activeDoc.title : "Document Studio"}
+      hidePageHeader={isVisualActiveDoc}
       primaryAction={
         <div className="flex flex-wrap items-center gap-2">
           <Link to="/app/templates" className="br-btn br-btn-ghost px-3 py-2 text-xs">

@@ -136,11 +136,7 @@ export function buildPoolerConfig(
     const ref = parsed.hostname
       .replace(/^db\./, "")
       .replace(/\.supabase\.co$/, "");
-    const poolerPort = Number(env.SUPABASE_DB_POOLER_PORT || 6543);
-    const effectivePort =
-      env.NODE_ENV !== "production" && env.RENDER !== "true" && poolerPort === 5432
-        ? 6543
-        : poolerPort;
+    const effectivePort = Number(env.SUPABASE_DB_POOLER_PORT || 5432);
     return {
       host:
         env.SUPABASE_DB_POOLER_HOST ||
@@ -197,18 +193,26 @@ export function getSharedPgPool(): pg.Pool {
     throw new Error("DATABASE_URL is not configured.");
   }
   if (!pool) {
-    pool = attachPoolErrorHandler(
-      new pg.Pool({
-        connectionString: process.env.DATABASE_URL,
-        ssl: buildPgSslConfig(),
-        max: Number(
-          process.env.BRIEFREADY_PG_POOL_MAX ||
-            (process.env.NODE_ENV === "production" || process.env.RENDER === "true" ? 8 : 4)
-        ),
-        idleTimeoutMillis: 30_000,
-        connectionTimeoutMillis: 15_000,
-      })
-    );
+    const preferPooler =
+      process.env.RENDER === "true" && Boolean(process.env.SUPABASE_DB_POOLER_HOST);
+    const poolerCfg = preferPooler ? buildPoolerConfig() : null;
+    if (poolerCfg) {
+      usingPooler = true;
+      pool = attachPoolErrorHandler(new pg.Pool(poolerCfg));
+    } else {
+      pool = attachPoolErrorHandler(
+        new pg.Pool({
+          connectionString: process.env.DATABASE_URL,
+          ssl: buildPgSslConfig(),
+          max: Number(
+            process.env.BRIEFREADY_PG_POOL_MAX ||
+              (process.env.NODE_ENV === "production" || process.env.RENDER === "true" ? 8 : 4)
+          ),
+          idleTimeoutMillis: 30_000,
+          connectionTimeoutMillis: 15_000,
+        })
+      );
+    }
   }
   return pool;
 }

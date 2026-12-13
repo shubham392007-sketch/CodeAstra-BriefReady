@@ -1341,46 +1341,22 @@ export interface ProjectProgressCounts {
   addressed_clarifications: number;
 }
 
-export async function computeProjectProgressCounts(
-  projectId: string
-): Promise<ProjectProgressCounts> {
-  const db = getDb();
-  const latest = await db
-    .prepare(
-      "SELECT id FROM analyses WHERE project_id = ? ORDER BY version_number DESC LIMIT 1"
-    )
-    .get<{ id: string }>(projectId);
+const EMPTY_PROGRESS_COUNTS: ProjectProgressCounts = {
+  total_requirements: 0,
+  confirmed: 0,
+  unclear: 0,
+  missing: 0,
+  conflicting: 0,
+  reviewed: 0,
+  open_clarifications: 0,
+  addressed_clarifications: 0,
+};
 
-  if (!latest) {
-    return {
-      total_requirements: 0,
-      confirmed: 0,
-      unclear: 0,
-      missing: 0,
-      conflicting: 0,
-      reviewed: 0,
-      open_clarifications: 0,
-      addressed_clarifications: 0,
-    };
-  }
-
-  const reqs = await db
-    .prepare(
-      "SELECT status, reviewed, rejected FROM requirements WHERE analysis_id = ?"
-    )
-    .all<{
-      status: string;
-      reviewed: number;
-      rejected: number;
-    }>(latest.id);
-
+function computeProgressCountsFromRows(
+  reqs: Array<{ status: string; reviewed: number; rejected: number }>,
+  clars: Array<{ status: string; workflow_status?: string }>
+): ProjectProgressCounts {
   const activeReqs = reqs.filter((r) => !r.rejected);
-  const clars = await db
-    .prepare(
-      "SELECT status, workflow_status FROM clarifications WHERE analysis_id = ?"
-    )
-    .all<{ status: string; workflow_status?: string }>(latest.id);
-
   const isClosedClar = (c: { status: string; workflow_status?: string }) => {
     const wf = c.workflow_status || c.status;
     return wf === "resolved" || wf === "closed_without_answer";
@@ -1396,6 +1372,139 @@ export async function computeProjectProgressCounts(
     open_clarifications: clars.filter((c) => !isClosedClar(c)).length,
     addressed_clarifications: clars.filter((c) => isClosedClar(c)).length,
   };
+}
+
+export async function computeProjectProgressCounts(
+  projectId: string
+): Promise<ProjectProgressCounts> {
+  const db = getDb();
+  const latest = await db
+    .prepare(
+      "SELECT id FROM analyses WHERE project_id = ? ORDER BY version_number DESC LIMIT 1"
+    )
+    .get<{ id: string }>(projectId);
+
+  if (!latest) {
+    return { ...EMPTY_PROGRESS_COUNTS };
+  }
+
+  const [reqs, clars] = await Promise.all([
+    db
+      .prepare(
+        "SELECT status, reviewed, rejected FROM requirements WHERE analysis_id = ?"
+      )
+      .all<{
+        status: string;
+        reviewed: number;
+        rejected: number;
+      }>(latest.id),
+    db
+      .prepare(
+        "SELECT status, workflow_status FROM clarifications WHERE analysis_id = ?"
+      )
+      .all<{ status: string; workflow_status?: string }>(latest.id),
+  ]);
+
+  return computeProgressCountsFromRows(reqs, clars);
+}
+
+export async function computeProjectProgressCountsBatch(
+  projectIds: string[]
+): Promise<Map<string, ProjectProgressCounts>> {
+  const result = new Map<string, ProjectProgressCounts>();
+  for (const pid of projectIds) {
+    result.set(pid, { ...EMPTY_PROGRESS_COUNTS });
+  }
+  if (projectIds.length === 0) return result;
+
+  const db = getDb();
+  const placeholders = projectIds.map(() => "?").join(", ");
+  const analysisRows = await db
+    .prepare(
+      `SELECT id, project_id, version_number
+       FROM analyses
+       WHERE project_id IN (${placeholders})
+       ORDER BY project_id, version_number DESC`
+    )
+    .all<{ id: string; project_id: string; version_number: number }>(
+      ...projectIds
+    );
+
+  const latestByProject = new Map<string, string>();
+  const projectByAnalysis = new Map<string, string>();
+  for (const row of analysisRows) {
+    if (!latestByProject.has(row.project_id)) {
+      latestByProject.set(row.project_id, row.id);
+      projectByAnalysis.set(row.id, row.project_id);
+    }
+  }
+
+  const analysisIds = Array.from(projectByAnalysis.keys());
+  if (analysisIds.length === 0) return result;
+
+  const aPlaceholders = analysisIds.map(() => "?").join(", ");
+  const [reqAggs, clarAggs] = await Promise.all([
+    db
+      .prepare(
+        `SELECT analysis_id,
+                SUM(CASE WHEN COALESCE(rejected, 0) = 0 THEN 1 ELSE 0 END) AS total_requirements,
+                SUM(CASE WHEN COALESCE(rejected, 0) = 0 AND status = 'confirmed' THEN 1 ELSE 0 END) AS confirmed,
+                SUM(CASE WHEN COALESCE(rejected, 0) = 0 AND status = 'unclear' THEN 1 ELSE 0 END) AS unclear,
+                SUM(CASE WHEN COALESCE(rejected, 0) = 0 AND status = 'missing' THEN 1 ELSE 0 END) AS missing,
+                SUM(CASE WHEN COALESCE(rejected, 0) = 0 AND status = 'conflicting' THEN 1 ELSE 0 END) AS conflicting,
+                SUM(CASE WHEN COALESCE(rejected, 0) = 0 AND COALESCE(reviewed, 0) = 1 THEN 1 ELSE 0 END) AS reviewed
+         FROM requirements
+         WHERE analysis_id IN (${aPlaceholders})
+         GROUP BY analysis_id`
+      )
+      .all<{
+        analysis_id: string;
+        total_requirements: number;
+        confirmed: number;
+        unclear: number;
+        missing: number;
+        conflicting: number;
+        reviewed: number;
+      }>(...analysisIds),
+    db
+      .prepare(
+        `SELECT analysis_id,
+                SUM(CASE WHEN COALESCE(NULLIF(workflow_status, ''), status) IN ('resolved', 'closed_without_answer') THEN 1 ELSE 0 END) AS addressed_clarifications,
+                SUM(CASE WHEN COALESCE(NULLIF(workflow_status, ''), status) NOT IN ('resolved', 'closed_without_answer') THEN 1 ELSE 0 END) AS open_clarifications
+         FROM clarifications
+         WHERE analysis_id IN (${aPlaceholders})
+         GROUP BY analysis_id`
+      )
+      .all<{
+        analysis_id: string;
+        addressed_clarifications: number;
+        open_clarifications: number;
+      }>(...analysisIds),
+  ]);
+
+  for (const r of reqAggs) {
+    const pid = projectByAnalysis.get(r.analysis_id);
+    if (!pid) continue;
+    const entry = result.get(pid);
+    if (!entry) continue;
+    entry.total_requirements = Number(r.total_requirements || 0);
+    entry.confirmed = Number(r.confirmed || 0);
+    entry.unclear = Number(r.unclear || 0);
+    entry.missing = Number(r.missing || 0);
+    entry.conflicting = Number(r.conflicting || 0);
+    entry.reviewed = Number(r.reviewed || 0);
+  }
+
+  for (const c of clarAggs) {
+    const pid = projectByAnalysis.get(c.analysis_id);
+    if (!pid) continue;
+    const entry = result.get(pid);
+    if (!entry) continue;
+    entry.addressed_clarifications = Number(c.addressed_clarifications || 0);
+    entry.open_clarifications = Number(c.open_clarifications || 0);
+  }
+
+  return result;
 }
 
 export async function getLatestAnalysisForProject(projectId: string) {
@@ -1424,24 +1533,36 @@ export async function getLatestAnalysisForProject(projectId: string) {
 
   if (!analysis) return null;
 
-  const reqs = await db
-    .prepare(
-      "SELECT * FROM requirements WHERE analysis_id = ? ORDER BY req_code ASC"
-    )
-    .all<Record<string, unknown>>(analysis.id);
+  const [reqs, clarifications, brief] = await Promise.all([
+    db
+      .prepare(
+        "SELECT * FROM requirements WHERE analysis_id = ? ORDER BY req_code ASC"
+      )
+      .all<Record<string, unknown>>(analysis.id),
+    db
+      .prepare(
+        "SELECT * FROM clarifications WHERE analysis_id = ? ORDER BY req_code ASC"
+      )
+      .all<Record<string, unknown>>(analysis.id),
+    db
+      .prepare("SELECT * FROM brief_drafts WHERE analysis_id = ? LIMIT 1")
+      .get<Record<string, unknown>>(analysis.id),
+  ]);
 
-  const clarifications = await db
-    .prepare(
-      "SELECT * FROM clarifications WHERE analysis_id = ? ORDER BY req_code ASC"
-    )
-    .all<Record<string, unknown>>(analysis.id);
-
-  const brief = await db
-    .prepare("SELECT * FROM brief_drafts WHERE analysis_id = ? LIMIT 1")
-    .get<Record<string, unknown>>(analysis.id);
+  const progressCounts = computeProgressCountsFromRows(
+    reqs.map((r) => ({
+      status: String(r.status || ""),
+      reviewed: Number(r.reviewed || 0),
+      rejected: Number(r.rejected || 0),
+    })),
+    clarifications.map((c) => ({
+      status: String(c.status || ""),
+      workflow_status: c.workflow_status ? String(c.workflow_status) : undefined,
+    }))
+  );
 
   return {
-    progress_counts: await computeProjectProgressCounts(projectId),
+    progress_counts: progressCounts,
     analysis: {
       id: analysis.id,
       project_id: analysis.project_id,

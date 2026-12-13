@@ -4354,7 +4354,7 @@ export const VisualDocumentStudioView: React.FC<
     <div
       data-testid={focusMode ? "visual-editor-focus-mode" : "visual-editor-workspace"}
       className={cn(
-        "flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden bg-cream",
+        "flex h-[calc(100dvh-7.25rem)] min-h-[520px] min-w-0 flex-1 flex-col overflow-hidden rounded-lg border-2 border-ink bg-cream shadow-card",
         focusMode && "editor-focus-mode"
       )}
     >
@@ -4870,7 +4870,7 @@ export const VisualDocumentStudioView: React.FC<
             ref={scrollContainerRef}
             data-precision-surface="true"
             style={{ cursor: isPanning ? "grabbing" : spacePressed ? "grab" : undefined }}
-            className="flex-1 min-h-0 min-w-0 overflow-auto overscroll-contain bg-cream-2/65"
+            className="flex-1 min-h-0 min-w-0 overflow-auto bg-cream-2/65"
           >
             {surfaceError ? (
               <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">

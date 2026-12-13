@@ -169,14 +169,27 @@ const inflightGets = new Map<string, Promise<unknown>>();
 
 export function getTtlForApiPath(url: string): number {
   if (
+    /\/(?:jobs|worker|messages|notifications|unread-count|conversations|health)(?:[/?]|$)/.test(
+      url
+    )
+  ) {
+    return 0;
+  }
+  if (
     /\/api\/(?:themes|visual-designs|fonts\/catalog|design-elements|design-graphics)(?:[/?]|$)/.test(
       url
     )
   ) {
     return 60_000;
   }
+  if (/\/api\/projects\/capabilities(?:[/?]|$)/.test(url)) {
+    return 30_000;
+  }
   if (/\/api\/auth\/me(?:[/?]|$)/.test(url)) {
-    return 10_000;
+    return 15_000;
+  }
+  if (/\/api\/(?:projects|history|workspaces|marketplace|documents|custom-templates)(?:[/?]|$)/.test(url)) {
+    return 6_000;
   }
   return 2_500;
 }

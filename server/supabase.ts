@@ -222,6 +222,10 @@ const verifiedTokenCache = new Map<
   string,
   { user: VerifiedSupabaseUser; expiresAtMs: number }
 >();
+const inflightTokenVerifications = new Map<
+  string,
+  Promise<VerifiedSupabaseUser | null>
+>();
 
 export function clearVerifiedTokenCacheForUser(userId: string): void {
   for (const [key, entry] of verifiedTokenCache.entries()) {
@@ -287,88 +291,101 @@ export async function verifySupabaseAccessToken(
   if (cached) {
     verifiedTokenCache.delete(cacheKey);
   }
-  const client = createSupabaseUserClient(token);
-  const profileCols =
-    "id, email, full_name, avatar_url, role, auth_provider, onboarding_completed, account_status";
 
-  // Run JWT verification and RLS-scoped profile fetch in parallel when sub is present;
-  // never trust speculativeSub unless getUser() confirms authUser.id === speculativeSub.
-  const [userRes, speculativeProfileRes] = await Promise.all([
-    client.auth.getUser(token),
-    speculativeSub
-      ? client
-          .from("profiles")
-          .select(profileCols)
-          .eq("id", speculativeSub)
-          .maybeSingle()
-      : Promise.resolve(null),
-  ]);
-
-  const { data, error } = userRes;
-  if (error || !data.user) return null;
-
-  const authUser = data.user;
-  const meta = (authUser.user_metadata ?? {}) as Record<string, unknown>;
-  const appMeta = (authUser.app_metadata ?? {}) as Record<string, unknown>;
-  const email = (authUser.email || "").trim().toLowerCase();
-
-  let displayName = resolveDisplayNameFromMetadata(meta, email);
-  let avatarUrl = resolveAvatarFromMetadata(meta);
-  let authProvider = normalizeProvider(appMeta.provider);
-  let onboardingCompleted = false;
-  let accountStatus: "active" | "suspended" | "deleted" = "active";
-
-  const profileQueryRes =
-    speculativeProfileRes && speculativeSub === authUser.id
-      ? speculativeProfileRes
-      : await client
-          .from("profiles")
-          .select(profileCols)
-          .eq("id", authUser.id)
-          .maybeSingle();
-
-  const { data: profile, error: profileErr } = profileQueryRes;
-
-  if (profileErr || !profile) {
-    return null;
+  const inflight = inflightTokenVerifications.get(cacheKey);
+  if (inflight) {
+    return inflight;
   }
 
-  if (
-    profile.account_status !== "active" ||
-    (profile.role !== "freelancer" && profile.role !== "client")
-  ) {
-    return null;
-  }
-  const role: UserRole = profile.role;
-  if (typeof profile.full_name === "string" && profile.full_name.trim()) {
-    displayName = profile.full_name.trim();
-  }
-  if (typeof profile.avatar_url === "string" && profile.avatar_url.trim()) {
-    avatarUrl = profile.avatar_url.trim();
-  }
-  authProvider = normalizeProvider(profile.auth_provider);
-  onboardingCompleted = Boolean(profile.onboarding_completed);
-  accountStatus = profile.account_status;
+  const verifyPromise = (async (): Promise<VerifiedSupabaseUser | null> => {
+    const client = createSupabaseUserClient(token);
+    const profileCols =
+      "id, email, full_name, avatar_url, role, auth_provider, onboarding_completed, account_status";
 
-  const verified: VerifiedSupabaseUser = {
-    id: authUser.id,
-    email: email || (typeof profile.email === "string" ? profile.email : ""),
-    displayName,
-    avatarUrl,
-    role,
-    accountType: role,
-    authProvider,
-    onboardingCompleted,
-    accountStatus,
-  };
+    // Run JWT verification and RLS-scoped profile fetch in parallel when sub is present;
+    // never trust speculativeSub unless getUser() confirms authUser.id === speculativeSub.
+    const [userRes, speculativeProfileRes] = await Promise.all([
+      client.auth.getUser(token),
+      speculativeSub
+        ? client
+            .from("profiles")
+            .select(profileCols)
+            .eq("id", speculativeSub)
+            .maybeSingle()
+        : Promise.resolve(null),
+    ]);
 
-  if (verifiedTokenCache.size > 1000) {
-    verifiedTokenCache.clear();
-  }
-  const ttlMs = Math.min(expMs, Date.now() + 60_000);
-  verifiedTokenCache.set(cacheKey, { user: verified, expiresAtMs: ttlMs });
+    const { data, error } = userRes;
+    if (error || !data.user) return null;
 
-  return verified;
+    const authUser = data.user;
+    const meta = (authUser.user_metadata ?? {}) as Record<string, unknown>;
+    const appMeta = (authUser.app_metadata ?? {}) as Record<string, unknown>;
+    const email = (authUser.email || "").trim().toLowerCase();
+
+    let displayName = resolveDisplayNameFromMetadata(meta, email);
+    let avatarUrl = resolveAvatarFromMetadata(meta);
+    let authProvider = normalizeProvider(appMeta.provider);
+    let onboardingCompleted = false;
+    let accountStatus: "active" | "suspended" | "deleted" = "active";
+
+    const profileQueryRes =
+      speculativeProfileRes && speculativeSub === authUser.id
+        ? speculativeProfileRes
+        : await client
+            .from("profiles")
+            .select(profileCols)
+            .eq("id", authUser.id)
+            .maybeSingle();
+
+    const { data: profile, error: profileErr } = profileQueryRes;
+
+    if (profileErr || !profile) {
+      return null;
+    }
+
+    if (
+      profile.account_status !== "active" ||
+      (profile.role !== "freelancer" && profile.role !== "client")
+    ) {
+      return null;
+    }
+    const role: UserRole = profile.role;
+    if (typeof profile.full_name === "string" && profile.full_name.trim()) {
+      displayName = profile.full_name.trim();
+    }
+    if (typeof profile.avatar_url === "string" && profile.avatar_url.trim()) {
+      avatarUrl = profile.avatar_url.trim();
+    }
+    authProvider = normalizeProvider(profile.auth_provider);
+    onboardingCompleted = Boolean(profile.onboarding_completed);
+    accountStatus = profile.account_status;
+
+    const verified: VerifiedSupabaseUser = {
+      id: authUser.id,
+      email: email || (typeof profile.email === "string" ? profile.email : ""),
+      displayName,
+      avatarUrl,
+      role,
+      accountType: role,
+      authProvider,
+      onboardingCompleted,
+      accountStatus,
+    };
+
+    if (verifiedTokenCache.size > 1000) {
+      verifiedTokenCache.clear();
+    }
+    const ttlMs = Math.min(expMs, Date.now() + 300_000);
+    verifiedTokenCache.set(cacheKey, { user: verified, expiresAtMs: ttlMs });
+
+    return verified;
+  })().finally(() => {
+    inflightTokenVerifications.delete(cacheKey);
+  });
+
+  inflightTokenVerifications.set(cacheKey, verifyPromise);
+  return verifyPromise;
 }
 
 export function sanitizeStorageFilename(filename: string): string {

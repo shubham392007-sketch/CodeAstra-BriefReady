@@ -14,7 +14,10 @@ import {
 } from "../cloudSync.js";
 import { decryptSecret, encryptSecret } from "../crypto.js";
 import { getDb, isPostgresAuthoritative, withTransaction } from "../db.js";
-import { computeProjectProgressCounts } from "../reasoning/engine.js";
+import {
+  computeProjectProgressCounts,
+  computeProjectProgressCountsBatch,
+} from "../reasoning/engine.js";
 import {
   DEFAULT_OFFLINE_MODEL,
   DEFAULT_OLLAMA_BASE_URL,
@@ -107,32 +110,49 @@ projectsRouter.get("/", async (req: Request, res: Response) => {
 
   const db = getDb();
   const accessible = await listAccessibleProjectsForUser(req.user!.id);
+  const projectIds = accessible.map((a) => a.project.id);
 
-  const items = await Promise.all(
-    accessible.map(async ({ project: p, access }) => {
-      const [cfg, countRow, progressCounts] = await Promise.all([
-        db
-          .prepare("SELECT * FROM project_processing_config WHERE project_id = ?")
-          .get<ConfigRow>(p.id),
-        db
-          .prepare(
-            "SELECT COUNT(*) as total FROM source_documents WHERE project_id = ?"
-          )
-          .get<{ total: number }>(p.id),
-        computeProjectProgressCounts(p.id),
-      ]);
-      return {
-        ...p,
-        source_count: Number(countRow?.total ?? 0),
-        processing_config: cfg ? sanitizeConfig(cfg) : null,
-        progress_counts: progressCounts,
-        access_role: access.workspaceRole,
-        project_permission: access.projectPermission,
-        is_shared: !access.isOwner,
-        workspace_name: access.workspaceName,
-      };
-    })
+  if (projectIds.length === 0) {
+    res.json({ projects: [] });
+    return;
+  }
+
+  const placeholders = projectIds.map(() => "?").join(", ");
+  const [cfgRows, countRows, progressMap] = await Promise.all([
+    db
+      .prepare(
+        `SELECT * FROM project_processing_config WHERE project_id IN (${placeholders})`
+      )
+      .all<ConfigRow>(...projectIds),
+    db
+      .prepare(
+        `SELECT project_id, COUNT(*) as total
+         FROM source_documents
+         WHERE project_id IN (${placeholders})
+         GROUP BY project_id`
+      )
+      .all<{ project_id: string; total: number }>(...projectIds),
+    computeProjectProgressCountsBatch(projectIds),
+  ]);
+
+  const cfgByProject = new Map(cfgRows.map((c) => [c.project_id, c]));
+  const countByProject = new Map(
+    countRows.map((r) => [r.project_id, Number(r.total ?? 0)])
   );
+
+  const items = accessible.map(({ project: p, access }) => {
+    const cfg = cfgByProject.get(p.id);
+    return {
+      ...p,
+      source_count: countByProject.get(p.id) ?? 0,
+      processing_config: cfg ? sanitizeConfig(cfg) : null,
+      progress_counts: progressMap.get(p.id),
+      access_role: access.workspaceRole,
+      project_permission: access.projectPermission,
+      is_shared: !access.isOwner,
+      workspace_name: access.workspaceName,
+    };
+  });
 
   res.json({ projects: items });
 });
@@ -357,29 +377,34 @@ projectsRouter.post("/", async (req: Request, res: Response) => {
 projectsRouter.get("/:id", async (req: Request, res: Response) => {
   const projectId = paramStr(req.params.id);
   const db = getDb();
-  const localCheck = await db
-    .prepare("SELECT id FROM projects WHERE id = ?")
-    .get(projectId);
-  if (!localCheck) {
-    await hydrateWorkspacesForUser(req.user!.id).catch(() => undefined);
-    await hydrateUserFromCloud(req.user!.id, true);
+  if (!isPostgresAuthoritative()) {
+    const localCheck = await db
+      .prepare("SELECT id FROM projects WHERE id = ?")
+      .get(projectId);
+    if (!localCheck) {
+      await hydrateWorkspacesForUser(req.user!.id).catch(() => undefined);
+      await hydrateUserFromCloud(req.user!.id, true);
+    }
   }
   const access = await assertProjectAccess(projectId, req.user!.id, res, "read");
   if (!access) return;
   const project = access.project;
-  const cfg = await db
-    .prepare("SELECT * FROM project_processing_config WHERE project_id = ?")
-    .get<ConfigRow>(project.id);
-  const countRow = await db
-    .prepare("SELECT COUNT(*) as total FROM source_documents WHERE project_id = ?")
-    .get<{ total: number }>(project.id);
+  const [cfg, countRow, progressCounts] = await Promise.all([
+    db
+      .prepare("SELECT * FROM project_processing_config WHERE project_id = ?")
+      .get<ConfigRow>(project.id),
+    db
+      .prepare("SELECT COUNT(*) as total FROM source_documents WHERE project_id = ?")
+      .get<{ total: number }>(project.id),
+    computeProjectProgressCounts(project.id),
+  ]);
 
   res.json({
     project: {
       ...project,
       source_count: Number(countRow?.total ?? 0),
       processing_config: cfg ? sanitizeConfig(cfg) : null,
-      progress_counts: await computeProjectProgressCounts(project.id),
+      progress_counts: progressCounts,
       access_role: access.workspaceRole,
       project_permission: access.projectPermission,
       is_shared: !access.isOwner,

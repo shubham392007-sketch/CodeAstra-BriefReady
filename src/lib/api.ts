@@ -29,7 +29,10 @@ import type {
 
 import {
   ApiError,
+  cachedGet,
   createAuthenticatedExecutor,
+  getTtlForApiPath,
+  invalidateGetCache,
   mapHttpError,
   resolveApiUrl,
 } from "@/lib/apiClientCore";
@@ -120,6 +123,7 @@ const executeAuthenticated = createAuthenticatedExecutor({
     return data.session?.access_token;
   },
   onAuthFailure: async () => {
+    invalidateGetCache();
     if (supabase) {
       await supabase.auth.signOut().catch(() => undefined);
     }
@@ -155,12 +159,27 @@ async function authenticatedFetch(
 }
 
 async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await authenticatedFetch(url, init);
-  const data = (await res.json().catch(() => ({}))) as { error?: unknown };
-  if (!res.ok) {
-    throw mapHttpError(res.status, data);
+  const method = (init?.method ?? "GET").toUpperCase();
+  const runFetch = async (): Promise<T> => {
+    const res = await authenticatedFetch(url, init);
+    const data = (await res.json().catch(() => ({}))) as { error?: unknown };
+    if (!res.ok) {
+      throw mapHttpError(res.status, data);
+    }
+    return data as T;
+  };
+
+  if (method === "GET") {
+    const ttlMs = getTtlForApiPath(url);
+    if (ttlMs > 0) {
+      return cachedGet(`api:${url}`, ttlMs, runFetch);
+    }
+    return runFetch();
   }
-  return data as T;
+
+  const result = await runFetch();
+  invalidateGetCache();
+  return result;
 }
 
 export async function fetchSessionUser(): Promise<WorkspaceUser> {

@@ -128,6 +128,35 @@ export async function ensureOwnerWorkspace(user: {
   const normalizedEmail = (user.email || "").trim().toLowerCase();
   const cleanName = (user.displayName || "").trim() || "Freelancer";
 
+  // Fast read-only check avoids opening a BEGIN/COMMIT transaction on every read endpoint.
+  const db = getDb();
+  const [fastWs, fastMember, unlinkedProject] = await Promise.all([
+    db
+      .prepare("SELECT * FROM workspaces WHERE owner_id = ?")
+      .get<WorkspaceRow>(user.id),
+    db
+      .prepare(
+        "SELECT * FROM workspace_members WHERE user_id = ? AND role = 'owner' AND status = 'active' LIMIT 1"
+      )
+      .get<WorkspaceMemberRow>(user.id),
+    db
+      .prepare(
+        "SELECT 1 AS hit FROM projects WHERE owner_id = ? AND (workspace_id IS NULL OR workspace_id = '') LIMIT 1"
+      )
+      .get<{ hit: number }>(user.id),
+  ]);
+
+  if (
+    fastWs &&
+    fastMember &&
+    fastMember.workspace_id === fastWs.id &&
+    (normalizedEmail === "" || fastMember.email === normalizedEmail) &&
+    fastMember.display_name === cleanName &&
+    !unlinkedProject
+  ) {
+    return fastWs;
+  }
+
   return withTransaction(async (tx) => {
     let ws = await tx
       .prepare("SELECT * FROM workspaces WHERE owner_id = ?")
@@ -438,16 +467,24 @@ export async function listAccessibleProjectsForUser(userId: string): Promise<Arr
   access: ResolvedProjectAccess;
 }>> {
   const db = getDb();
-  const candidates = await db
+  // Resolve projects + workspace + membership + selected-project grant in a single query
+  // (eliminating N sequential resolveProjectAccess() roundtrips).
+  const rows = await db
     .prepare(
-      `SELECT DISTINCT p.*
+      `SELECT DISTINCT
+         p.*,
+         w.id AS resolved_ws_id,
+         w.name AS resolved_ws_name,
+         wm.role AS member_role,
+         wm.project_scope AS member_scope,
+         wpa.permission AS grant_permission
        FROM projects p
        LEFT JOIN workspaces w
          ON (w.id = p.workspace_id OR (p.workspace_id IS NULL AND w.owner_id = p.owner_id))
        LEFT JOIN workspace_members wm
          ON wm.workspace_id = w.id AND wm.user_id = ? AND wm.status = 'active'
        LEFT JOIN workspace_project_access wpa
-         ON wpa.project_id = p.id AND wpa.user_id = ?
+         ON wpa.workspace_id = w.id AND wpa.project_id = p.id AND wpa.user_id = ?
        WHERE p.owner_id = ?
           OR (
             wm.id IS NOT NULL
@@ -459,14 +496,93 @@ export async function listAccessibleProjectsForUser(userId: string): Promise<Arr
           )
        ORDER BY p.updated_at DESC`
     )
-    .all<ProjectRow>(userId, userId, userId);
+    .all<
+      ProjectRow & {
+        resolved_ws_id: string | null;
+        resolved_ws_name: string | null;
+        member_role: WorkspaceRole | null;
+        member_scope: ProjectScope | null;
+        grant_permission: ProjectPermission | null;
+      }
+    >(userId, userId, userId);
 
   const result: Array<{ project: ProjectRow; access: ResolvedProjectAccess }> = [];
-  for (const proj of candidates) {
-    const resolved = await resolveProjectAccess(proj.id, userId);
-    if (resolved.found && resolved.access?.canRead) {
-      result.push({ project: proj, access: resolved.access });
+  for (const row of rows) {
+    const {
+      resolved_ws_id,
+      resolved_ws_name,
+      member_role,
+      member_scope,
+      grant_permission,
+      ...project
+    } = row;
+
+    if (project.owner_id === userId) {
+      result.push({
+        project,
+        access: {
+          project,
+          workspaceId: resolved_ws_id ?? project.workspace_id ?? null,
+          workspaceName: resolved_ws_name ?? null,
+          workspaceRole: "owner",
+          projectPermission: "editor",
+          isOwner: true,
+          canRead: true,
+          canEdit: true,
+          canManageConfig: true,
+          canDeleteProject: true,
+        },
+      });
+      continue;
     }
+
+    if (!resolved_ws_id || !member_role) continue;
+    if (member_role === "owner") {
+      result.push({
+        project,
+        access: {
+          project,
+          workspaceId: resolved_ws_id,
+          workspaceName: resolved_ws_name ?? null,
+          workspaceRole: "owner",
+          projectPermission: "editor",
+          isOwner: true,
+          canRead: true,
+          canEdit: true,
+          canManageConfig: true,
+          canDeleteProject: true,
+        },
+      });
+      continue;
+    }
+
+    if (member_scope === "none") continue;
+    let effectivePermission: ProjectPermission;
+    if (member_scope === "all") {
+      effectivePermission = maxProjectPermissionForRole(member_role);
+    } else if (grant_permission) {
+      effectivePermission = clampProjectPermission(member_role, grant_permission);
+    } else {
+      continue;
+    }
+
+    const canEdit = effectivePermission === "editor" && member_role !== "viewer";
+    const canManageConfig = canEdit && member_role === "admin";
+    result.push({
+      project,
+      access: {
+        project,
+        workspaceId: resolved_ws_id,
+        workspaceName: resolved_ws_name ?? null,
+        workspaceRole: member_role,
+        projectPermission: effectivePermission,
+        isOwner: false,
+        canRead: true,
+        canEdit,
+        canManageConfig,
+        canDeleteProject: false,
+      },
+    });
   }
   return result;
 }

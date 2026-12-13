@@ -153,6 +153,118 @@ export function serializeDocument(
   };
 }
 
+function serializeSummaryDraft(d: DocumentDraftRow) {
+  let summaryNative: Record<string, unknown> | null = null;
+  if (d.native_json) {
+    try {
+      const parsed = JSON.parse(d.native_json) as Record<string, unknown> & {
+        _summaryPageCount?: unknown;
+      };
+      if (parsed && typeof parsed === "object") {
+        const pageCount = Number(parsed._summaryPageCount ?? 0);
+        const { _summaryPageCount: _discard, ...rest } = parsed;
+        if (Number.isFinite(pageCount) && pageCount > 0 && !Array.isArray(rest.editablePages)) {
+          rest.editablePages = Array.from({ length: pageCount }, (_, idx) => ({
+            pageIndex: idx,
+          }));
+        }
+        summaryNative = rest;
+      }
+    } catch {
+      summaryNative = null;
+    }
+  }
+  return {
+    documentId: d.document_id,
+    baseVersionId: d.base_version_id,
+    revisionCounter: d.revision_counter,
+    nativeJson: summaryNative,
+    draftPdfAssetId: d.draft_pdf_asset_id,
+    themeConfiguration: JSON.parse(d.theme_configuration_json) as ThemeConfig,
+    pageConfiguration: JSON.parse(d.page_configuration_json) as PageConfig,
+    evidenceMappings: [] as EvidenceMappingEntry[],
+    updatedBy: d.updated_by,
+    updatedAt: d.updated_at,
+  };
+}
+
+async function hydrateDocumentsWithDraftsAndVersions(rows: DocumentRow[]) {
+  if (rows.length === 0) return [];
+  const db = getDb();
+  const docIds = rows.map((r) => r.id);
+  const docPlaceholders = docIds.map(() => "?").join(", ");
+  const versionIds = Array.from(
+    new Set(rows.map((r) => r.current_version_id).filter((v): v is string => Boolean(v)))
+  );
+  const verPlaceholders = versionIds.map(() => "?").join(", ");
+
+  const draftSql =
+    db.dialect === "postgres"
+      ? `SELECT document_id, base_version_id, revision_counter, draft_pdf_asset_id,
+                theme_configuration_json, page_configuration_json,
+                '[]' AS evidence_mappings_json,
+                updated_by, updated_at,
+                CASE
+                  WHEN native_json IS NULL THEN NULL
+                  ELSE jsonb_build_object(
+                    'format', (native_json::jsonb)->>'format',
+                    'pdfNeedsSync', CASE
+                      WHEN ((native_json::jsonb)->>'pdfNeedsSync') = 'true' THEN true
+                      ELSE false
+                    END,
+                    'visualDesign', jsonb_build_object(
+                      'name', (native_json::jsonb)->'visualDesign'->>'name'
+                    ),
+                    '_summaryPageCount', CASE
+                      WHEN jsonb_typeof((native_json::jsonb)->'editablePages') = 'array'
+                        THEN jsonb_array_length((native_json::jsonb)->'editablePages')
+                      ELSE 0
+                    END
+                  )::text
+                END AS native_json
+         FROM document_drafts
+         WHERE document_id IN (${docPlaceholders})`
+      : `SELECT * FROM document_drafts WHERE document_id IN (${docPlaceholders})`;
+
+  const versionSql =
+    db.dialect === "postgres"
+      ? `SELECT id, document_id, version_number, parent_version_id,
+                restored_from_version_id, change_type, change_summary,
+                revision_instruction, NULL::text AS native_json,
+                pdf_asset_id, template_version_id,
+                theme_snapshot_json, page_configuration_snapshot_json,
+                '[]' AS evidence_snapshot_json,
+                referenced_asset_ids_json, schema_version, content_hash,
+                version_name, version_description, source_draft_revision,
+                document_title_snapshot, page_count_snapshot,
+                created_by, created_at
+         FROM document_versions
+         WHERE id IN (${verPlaceholders})`
+      : `SELECT * FROM document_versions WHERE id IN (${verPlaceholders})`;
+
+  const [drafts, versions] = await Promise.all([
+    db.prepare(draftSql).all<DocumentDraftRow>(...docIds),
+    versionIds.length > 0
+      ? db.prepare(versionSql).all<DocumentVersionRow>(...versionIds)
+      : Promise.resolve([] as DocumentVersionRow[]),
+  ]);
+
+  const draftByDoc = new Map(drafts.map((d) => [d.document_id, d]));
+  const verById = new Map(versions.map((v) => [v.id, v]));
+
+  return rows.map((doc) => {
+    const draft = draftByDoc.get(doc.id);
+    const ver = doc.current_version_id ? verById.get(doc.current_version_id) : undefined;
+    if (db.dialect === "postgres") {
+      return {
+        ...serializeDocument(doc, undefined, ver),
+        draft: draft ? serializeSummaryDraft(draft) : undefined,
+      };
+    }
+    return serializeDocument(doc, draft, ver);
+  });
+}
+
 export async function listProjectDocuments(projectId: string, ownerId: string) {
   const db = getDb();
   const rows = (await db
@@ -163,18 +275,7 @@ export async function listProjectDocuments(projectId: string, ownerId: string) {
     )
     .all(projectId, ownerId)) as unknown as DocumentRow[];
 
-  const draftStmt = db.prepare("SELECT * FROM document_drafts WHERE document_id = ?");
-  const verStmt = db.prepare("SELECT * FROM document_versions WHERE id = ?");
-
-  return Promise.all(
-    rows.map(async (doc) => {
-      const draft = (await draftStmt.get(doc.id)) as DocumentDraftRow | undefined;
-      const ver = doc.current_version_id
-        ? ((await verStmt.get(doc.current_version_id)) as DocumentVersionRow | undefined)
-        : undefined;
-      return serializeDocument(doc, draft, ver);
-    })
-  );
+  return hydrateDocumentsWithDraftsAndVersions(rows);
 }
 
 export async function listAllOwnerDocuments(ownerId: string) {
@@ -189,21 +290,11 @@ export async function listAllOwnerDocuments(ownerId: string) {
     )
     .all(ownerId)) as unknown as Array<DocumentRow & { project_name?: string | null }>;
 
-  const draftStmt = db.prepare("SELECT * FROM document_drafts WHERE document_id = ?");
-  const verStmt = db.prepare("SELECT * FROM document_versions WHERE id = ?");
-
-  return Promise.all(
-    rows.map(async (doc) => {
-      const draft = (await draftStmt.get(doc.id)) as DocumentDraftRow | undefined;
-      const ver = doc.current_version_id
-        ? ((await verStmt.get(doc.current_version_id)) as DocumentVersionRow | undefined)
-        : undefined;
-      return {
-        ...serializeDocument(doc, draft, ver),
-        projectName: doc.project_name ?? null,
-      };
-    })
-  );
+  const hydrated = await hydrateDocumentsWithDraftsAndVersions(rows);
+  return hydrated.map((item, idx) => ({
+    ...item,
+    projectName: rows[idx]?.project_name ?? null,
+  }));
 }
 
 export async function getAuthorizedDocument(documentId: string, ownerId: string) {

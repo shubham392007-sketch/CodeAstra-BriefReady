@@ -10,7 +10,7 @@ import {
   syncProjectToCloud,
   triggerProjectCloudSync,
 } from "../cloudSync.js";
-import { getDb, withTransaction } from "../db.js";
+import { getDb, isPostgresAuthoritative, withTransaction } from "../db.js";
 import { shouldUseRemoteLocalWorker } from "../intelligence/pipeline.js";
 import {
   cancelAnalysisJob,
@@ -323,7 +323,7 @@ analysisRouter.patch("/requirements/:reqId", async (req: Request, res: Response)
     nextDesc !== existing.description ||
     nextStatus !== existing.status;
 
-  await withTransaction(async (tx) => {
+  const updatedProgress = await withTransaction(async (tx) => {
     await tx
       .prepare(
         `UPDATE requirements
@@ -415,7 +415,50 @@ analysisRouter.patch("/requirements/:reqId", async (req: Request, res: Response)
       }
     }
 
-    const counts = await computeProjectProgressCounts(project.id);
+    const analysisIdStr = String(existing.analysis_id);
+    const [reqAgg, clarAgg] = await Promise.all([
+      tx
+        .prepare(
+          `SELECT
+             SUM(CASE WHEN COALESCE(rejected, 0) = 0 THEN 1 ELSE 0 END) AS total_requirements,
+             SUM(CASE WHEN COALESCE(rejected, 0) = 0 AND status = 'confirmed' THEN 1 ELSE 0 END) AS confirmed,
+             SUM(CASE WHEN COALESCE(rejected, 0) = 0 AND status = 'unclear' THEN 1 ELSE 0 END) AS unclear,
+             SUM(CASE WHEN COALESCE(rejected, 0) = 0 AND status = 'missing' THEN 1 ELSE 0 END) AS missing,
+             SUM(CASE WHEN COALESCE(rejected, 0) = 0 AND status = 'conflicting' THEN 1 ELSE 0 END) AS conflicting,
+             SUM(CASE WHEN COALESCE(rejected, 0) = 0 AND COALESCE(reviewed, 0) = 1 THEN 1 ELSE 0 END) AS reviewed
+           FROM requirements WHERE analysis_id = ?`
+        )
+        .get<{
+          total_requirements: number;
+          confirmed: number;
+          unclear: number;
+          missing: number;
+          conflicting: number;
+          reviewed: number;
+        }>(analysisIdStr),
+      tx
+        .prepare(
+          `SELECT
+             SUM(CASE WHEN COALESCE(NULLIF(workflow_status, ''), status) IN ('resolved', 'closed_without_answer') THEN 1 ELSE 0 END) AS addressed_clarifications,
+             SUM(CASE WHEN COALESCE(NULLIF(workflow_status, ''), status) NOT IN ('resolved', 'closed_without_answer') THEN 1 ELSE 0 END) AS open_clarifications
+           FROM clarifications WHERE analysis_id = ?`
+        )
+        .get<{
+          addressed_clarifications: number;
+          open_clarifications: number;
+        }>(analysisIdStr),
+    ]);
+
+    const counts = {
+      total_requirements: Number(reqAgg?.total_requirements || 0),
+      confirmed: Number(reqAgg?.confirmed || 0),
+      unclear: Number(reqAgg?.unclear || 0),
+      missing: Number(reqAgg?.missing || 0),
+      conflicting: Number(reqAgg?.conflicting || 0),
+      reviewed: Number(reqAgg?.reviewed || 0),
+      open_clarifications: Number(clarAgg?.open_clarifications || 0),
+      addressed_clarifications: Number(clarAgg?.addressed_clarifications || 0),
+    };
     const hasOpen =
       counts.unclear + counts.missing + counts.conflicting > 0;
     await tx
@@ -423,39 +466,42 @@ analysisRouter.patch("/requirements/:reqId", async (req: Request, res: Response)
         "UPDATE projects SET status_label = ?, updated_at = ? WHERE id = ?"
       )
       .run(hasOpen ? "Needs Clarification" : "Brief Ready", now, project.id);
+    return counts;
   });
 
-  const updated = (await db
-    .prepare("SELECT * FROM requirements WHERE id = ?")
-    .get<Record<string, unknown>>(reqId))!;
-  const clarifications = await db
-    .prepare(
-      "SELECT * FROM clarifications WHERE analysis_id = ? ORDER BY req_code ASC"
-    )
-    .all(String(existing.analysis_id));
+  const [updated, clarifications] = await Promise.all([
+    db
+      .prepare("SELECT * FROM requirements WHERE id = ?")
+      .get<Record<string, unknown>>(reqId),
+    db
+      .prepare(
+        "SELECT * FROM clarifications WHERE analysis_id = ? ORDER BY req_code ASC"
+      )
+      .all(String(existing.analysis_id)),
+  ]);
 
   res.json({
     requirement: {
-      ...updated,
-      evidence: JSON.parse(String(updated.evidence_json || "[]")),
-      ambiguity: updated.ambiguity_json
-        ? JSON.parse(String(updated.ambiguity_json))
+      ...updated!,
+      evidence: JSON.parse(String(updated!.evidence_json || "[]")),
+      ambiguity: updated!.ambiguity_json
+        ? JSON.parse(String(updated!.ambiguity_json))
         : null,
-      conflicts: JSON.parse(String(updated.conflicts_json || "[]")),
+      conflicts: JSON.parse(String(updated!.conflicts_json || "[]")),
       validation_warnings: JSON.parse(
-        String(updated.validation_warnings_json || "[]")
+        String(updated!.validation_warnings_json || "[]")
       ),
-      clarification_needed: Boolean(updated.clarification_needed),
-      user_approved: Boolean(updated.user_approved),
-      manually_edited: Boolean(updated.manually_edited),
-      reviewed: Boolean(updated.reviewed),
-      rejected: Boolean(updated.rejected),
-      original_llm: updated.original_llm_json
-        ? JSON.parse(String(updated.original_llm_json))
+      clarification_needed: Boolean(updated!.clarification_needed),
+      user_approved: Boolean(updated!.user_approved),
+      manually_edited: Boolean(updated!.manually_edited),
+      reviewed: Boolean(updated!.reviewed),
+      rejected: Boolean(updated!.rejected),
+      original_llm: updated!.original_llm_json
+        ? JSON.parse(String(updated!.original_llm_json))
         : null,
     },
     clarifications,
-    progress_counts: await computeProjectProgressCounts(project.id),
+    progress_counts: updatedProgress,
   });
 });
 
@@ -1060,11 +1106,13 @@ export const globalHistoryRouter = Router();
 globalHistoryRouter.use(requireUser);
 
 globalHistoryRouter.get("/", async (req: Request, res: Response) => {
-  await hydrateWorkspacesForUser(req.user!.id).catch(() => undefined);
-  if (!(await hasLocalProjectsForUser(req.user!.id))) {
-    await hydrateUserFromCloud(req.user!.id);
-  } else {
-    void hydrateUserFromCloud(req.user!.id);
+  if (!isPostgresAuthoritative()) {
+    await hydrateWorkspacesForUser(req.user!.id).catch(() => undefined);
+    if (!(await hasLocalProjectsForUser(req.user!.id))) {
+      await hydrateUserFromCloud(req.user!.id);
+    } else {
+      void hydrateUserFromCloud(req.user!.id);
+    }
   }
   const accessibleIds = (await listAccessibleProjectsForUser(req.user!.id)).map(
     (entry) => entry.project.id
