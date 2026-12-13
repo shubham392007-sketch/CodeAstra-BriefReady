@@ -145,7 +145,7 @@ export function buildPoolerConfig(
       ssl: buildPgSslConfig(env),
       max: Number(env.BRIEFREADY_PG_POOL_MAX || 8),
       idleTimeoutMillis: 30_000,
-      connectionTimeoutMillis: 8_000,
+      connectionTimeoutMillis: 20_000,
     };
   } catch {
     return null;
@@ -194,7 +194,7 @@ export function getSharedPgPool(): pg.Pool {
         ssl: buildPgSslConfig(),
         max: Number(process.env.BRIEFREADY_PG_POOL_MAX || 8),
         idleTimeoutMillis: 30_000,
-        connectionTimeoutMillis: 5_000,
+        connectionTimeoutMillis: 15_000,
       })
     );
   }
@@ -211,17 +211,19 @@ export async function connectPgWithFallback(): Promise<
     return await attachClientErrorHandler(await getSharedPgPool().connect());
   } catch (err) {
     const code = (err as { code?: string })?.code;
+    const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
     const poolerCfg = buildPoolerConfig();
     if (
       poolerCfg &&
       (code === "ENOTFOUND" ||
         code === "EAI_AGAIN" ||
         code === "ENETUNREACH" ||
-        code === "ETIMEDOUT")
+        code === "ETIMEDOUT" ||
+        msg.includes("timeout"))
     ) {
       logStructured("info", "PGPool", {
         event: "pooler_fallback",
-        reason: code,
+        reason: code || "connection_timeout",
         host: poolerCfg.host,
         port: poolerCfg.port,
       });
