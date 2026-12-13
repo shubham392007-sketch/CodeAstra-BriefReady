@@ -115,19 +115,40 @@ def is_simple_rect_or_rule(d):
 
 def drawing_to_svg_path(d, ox, oy):
     parts = []
+    cur_x = cur_y = sub_x = sub_y = None
+
+    def same_pt(x, y):
+        return cur_x is not None and abs(cur_x - x) <= 0.06 and abs(cur_y - y) <= 0.06
+
+    def close_if_returned():
+        if sub_x is not None and cur_x is not None and abs(cur_x - sub_x) <= 0.06 and abs(cur_y - sub_y) <= 0.06:
+            if parts and parts[-1] != "Z":
+                parts.append("Z")
+
     for item in d.get("items", []):
         op = item[0]
         if op == "l":
             p1, p2 = item[1], item[2]
-            parts.append(f"M{(p1.x - ox)*SCALE:.2f},{(p1.y - oy)*SCALE:.2f} L{(p2.x - ox)*SCALE:.2f},{(p2.y - oy)*SCALE:.2f}")
+            x1, y1 = (p1.x - ox) * SCALE, (p1.y - oy) * SCALE
+            x2, y2 = (p2.x - ox) * SCALE, (p2.y - oy) * SCALE
+            if not same_pt(x1, y1):
+                close_if_returned()
+                parts.append(f"M{x1:.2f},{y1:.2f}")
+                sub_x, sub_y = x1, y1
+            parts.append(f"L{x2:.2f},{y2:.2f}")
+            cur_x, cur_y = x2, y2
         elif op == "c":
             p1, p2, p3, p4 = item[1], item[2], item[3], item[4]
-            parts.append(
-                f"M{(p1.x - ox)*SCALE:.2f},{(p1.y - oy)*SCALE:.2f} "
-                f"C{(p2.x - ox)*SCALE:.2f},{(p2.y - oy)*SCALE:.2f} "
-                f"{(p3.x - ox)*SCALE:.2f},{(p3.y - oy)*SCALE:.2f} "
-                f"{(p4.x - ox)*SCALE:.2f},{(p4.y - oy)*SCALE:.2f}"
-            )
+            x1, y1 = (p1.x - ox) * SCALE, (p1.y - oy) * SCALE
+            x2, y2 = (p2.x - ox) * SCALE, (p2.y - oy) * SCALE
+            x3, y3 = (p3.x - ox) * SCALE, (p3.y - oy) * SCALE
+            x4, y4 = (p4.x - ox) * SCALE, (p4.y - oy) * SCALE
+            if not same_pt(x1, y1):
+                close_if_returned()
+                parts.append(f"M{x1:.2f},{y1:.2f}")
+                sub_x, sub_y = x1, y1
+            parts.append(f"C{x2:.2f},{y2:.2f} {x3:.2f},{y3:.2f} {x4:.2f},{y4:.2f}")
+            cur_x, cur_y = x4, y4
         elif op == "re":
             r = item[1]
             x = (r.x0 - ox) * SCALE
@@ -135,6 +156,7 @@ def drawing_to_svg_path(d, ox, oy):
             w = r.width * SCALE
             h = r.height * SCALE
             parts.append(f"M{x:.2f},{y:.2f} h{w:.2f} v{h:.2f} h{-w:.2f} Z")
+            cur_x = cur_y = sub_x = sub_y = None
         elif op == "qu":
             q = item[1]
             pts = [q.ul, q.ur, q.lr, q.ll]
@@ -143,8 +165,10 @@ def drawing_to_svg_path(d, ox, oy):
                 + " ".join(f"L{(pt.x - ox)*SCALE:.2f},{(pt.y - oy)*SCALE:.2f}" for pt in pts[1:])
                 + " Z"
             )
+            cur_x = cur_y = sub_x = sub_y = None
     if not parts:
         return ""
+    close_if_returned()
     d_attr = " ".join(parts)
     if d.get("closePath") and not d_attr.endswith("Z"):
         d_attr += " Z"
@@ -164,9 +188,9 @@ def drawing_to_svg_path(d, ox, oy):
     dashes = d.get("dashes") or ""
     dash_attr = ""
     if dashes and stroke_hex:
-        nums = re.findall(r"[\d.]+", str(dashes))
-        if nums:
-            dash_vals = " ".join(f"{float(n)*SCALE:.2f}" for n in nums)
+        nums = [float(n) for n in re.findall(r"[\d.]+", str(dashes))]
+        if nums and any(n > 0 for n in nums):
+            dash_vals = " ".join(f"{n*SCALE:.2f}" for n in nums)
             dash_attr = f' stroke-dasharray="{dash_vals}"'
 
     linecap = d.get("lineCap")

@@ -113,9 +113,18 @@ export function renderPresentationBlocks(
     style: PresentationDesignStyle;
     containerWidthPx: number;
     showRequirementIds?: boolean;
+    variant?: "briefready-report";
   }
 ): PresentationBlock[] {
-  const { style, containerWidthPx, showRequirementIds = false } = opts;
+  const { style, containerWidthPx, showRequirementIds = false, variant } = opts;
+  const isBr = variant === "briefready-report";
+  const pillColors = (status: string) => {
+    const s = status.toLowerCase();
+    if (s.includes("confirm") || s.includes("resolv") || s.includes("verif")) return { bg: "#DDF1E4", border: "#102747", text: "#102747" };
+    if (s.includes("unclear") || s.includes("partial") || s.includes("open")) return { bg: "#FFF0C2", border: "#102747", text: "#102747" };
+    if (s.includes("conflict")) return { bg: "#FCEAEA", border: "#102747", text: "#8B1E1E" };
+    return { bg: "#F6DDEB", border: "#102747", text: "#102747" };
+  };
   const reqByCode = new Map(adapted.requirements.map((r) => [r.reqCode, r]));
   const reqById = new Map(adapted.requirements.map((r) => [r.id, r]));
   const clarById = new Map(adapted.clarifications.map((c) => [c.id, c]));
@@ -151,7 +160,9 @@ export function renderPresentationBlocks(
         const h = estimateTextHeightPx(clean, containerWidthPx, fs, lh) + 14;
         out.push({
           plainText: clean,
-          html: `<div style="margin:10px 0 4px 0;font-size:${fs}px;line-height:${lh}px;font-weight:700;color:${ink};">${escHtml(clean)}</div>`,
+          html: isBr
+            ? `<div style="display:flex;align-items:center;gap:8px;margin:10px 0 5px 0;font-size:${fs}px;line-height:${lh}px;font-weight:700;color:#102747;"><span style="display:inline-block;width:9px;height:9px;background:#F5C542;flex-shrink:0;"></span><span>${escHtml(clean)}</span></div>`
+            : `<div style="margin:10px 0 4px 0;font-size:${fs}px;line-height:${lh}px;font-weight:700;color:${ink};">${escHtml(clean)}</div>`,
           estimatedHeightPx: h,
         });
         break;
@@ -220,11 +231,23 @@ export function renderPresentationBlocks(
         const descH = estimateTextHeightPx(desc, containerWidthPx, 11, 16);
         const h = 14 + titleH + descH + 16;
 
-        // Editorial or Proposal specification row — clean typography + hairline rule, no grey card/neon badges
+        // Editorial or Proposal specification row — clean typography + hairline rule, or BriefReady PDF rounded pastel pill
+        const badge = pillColors(statusText);
         out.push({
           plainText,
           reqCode: req.reqCode,
-          html: `<div data-req-code="${escHtml(req.reqCode)}" style="margin:0 0 9px 0;padding:0 0 8px 0;border-bottom:1px solid ${border};">
+          html: isBr
+            ? `<div data-req-code="${escHtml(req.reqCode)}" style="display:flex;gap:12px;align-items:flex-start;margin:0 0 6px 0;padding:8px 10px;border:1px solid #C9D1DD;border-left:4px solid #102747;background:#FFFFFF;">
+                <div style="flex:1;min-width:0;">
+                  <div style="font-size:11.5px;line-height:15px;font-weight:700;color:#102747;margin:0 0 2px 0;">${showRequirementIds ? `<span style="font-family:'DejaVu Sans Mono',monospace;font-size:9.5px;background:#F4F5F7;padding:1px 4px;margin-right:6px;">${escHtml(req.reqCode)}</span>` : ""}${escHtml(title)}</div>
+                  <div style="font-size:10.5px;line-height:15px;color:#28282D;">${escHtml(desc)}</div>
+                </div>
+                <div style="flex-shrink:0;text-align:right;max-width:165px;">
+                  <span style="display:inline-block;padding:2px 9px;border-radius:999px;font-size:8.5px;font-weight:700;background:${badge.bg};border:1px solid ${badge.border};color:${badge.text};white-space:nowrap;">${escHtml(statusText)}</span>
+                  <div style="font-size:8px;color:#5B6B85;margin-top:3px;text-transform:uppercase;letter-spacing:0.04em;">${escHtml([priorityText, categoryText].filter(Boolean).join(" · "))}</div>
+                </div>
+              </div>`
+            : `<div data-req-code="${escHtml(req.reqCode)}" style="margin:0 0 9px 0;padding:0 0 8px 0;border-bottom:1px solid ${border};">
             <div style="font-size:9px;font-weight:600;letter-spacing:0.05em;text-transform:uppercase;color:${muted};margin-bottom:2px;">${
               showRequirementIds
                 ? `<span style="color:${accent};margin-right:6px;">${escHtml(req.reqCode)}</span>`
@@ -257,9 +280,16 @@ export function renderPresentationBlocks(
         const plainText = `${metaLine}\n${question}\n${ans}`;
         const qH = estimateTextHeightPx(question, containerWidthPx - 12, 11.5, 16);
         const aH = estimateTextHeightPx(ans, containerWidthPx - 12, 11, 15.5);
+        const clrBar = c.resolutionStatus.status.toLowerCase() === "resolved" ? "#2E7D4F" : "#F5C542";
         out.push({
           plainText,
-          html: `<div style="margin:0 0 9px 0;padding:2px 0 6px 10px;border-left:2px solid ${accent};">
+          html: isBr
+            ? `<div style="margin:0 0 8px 0;padding:8px 12px;background:#F4F5F7;border-left:5px solid ${clrBar};">
+                <div style="font-size:8.5px;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;color:#5B6B85;">${escHtml(metaLine)}</div>
+                <div style="font-size:11px;line-height:15.5px;font-weight:700;color:#102747;margin:2px 0;">${escHtml(question)}</div>
+                <div style="font-size:10.5px;line-height:15px;color:#28282D;">${escHtml(c.clientResponse ? `Response: ${ans}` : ans)}</div>
+              </div>`
+            : `<div style="margin:0 0 9px 0;padding:2px 0 6px 10px;border-left:2px solid ${accent};">
             <div style="font-size:9px;font-weight:600;letter-spacing:0.05em;text-transform:uppercase;color:${muted};">${escHtml(metaLine)}</div>
             <div style="font-size:11.5px;line-height:16px;font-weight:700;color:${ink};margin:2px 0;">${escHtml(question)}</div>
             <div style="font-size:11px;line-height:15.5px;color:${bodyColor};">${escHtml(c.clientResponse ? `Response: ${ans}` : ans)}</div>
@@ -279,7 +309,12 @@ export function renderPresentationBlocks(
         const qH = estimateTextHeightPx(quote, containerWidthPx - 14, 11, 16);
         out.push({
           plainText,
-          html: `<blockquote style="margin:0 0 9px 0;padding:2px 0 2px 12px;border-left:2px solid ${accent};">
+          html: isBr
+            ? `<blockquote style="margin:0 0 8px 0;padding:8px 12px;background:#F4F5F7;border-left:5px solid #F5C542;">
+                <div style="font-size:10.5px;line-height:15.5px;font-style:italic;color:#102747;">&ldquo;${escHtml(quote)}&rdquo;</div>
+                <div style="font-size:8.5px;color:#5B6B85;margin-top:3px;">&mdash; ${escHtml(attribution)}</div>
+              </blockquote>`
+            : `<blockquote style="margin:0 0 9px 0;padding:2px 0 2px 12px;border-left:2px solid ${accent};">
             <div style="font-size:11px;line-height:16px;font-style:italic;color:${ink};">&ldquo;${escHtml(quote)}&rdquo;</div>
             <div style="font-size:9.5px;color:${muted};margin-top:3px;">&mdash; ${escHtml(attribution)}</div>
           </blockquote>`,
@@ -334,15 +369,18 @@ export function renderPresentationBlocks(
         if (items.length === 0) break;
         const plainText = items.map((it) => `${it.value} ${it.label}`).join(" | ");
         const cells = items
-          .map(
-            (it) =>
-              `<div style="flex:1;min-width:88px;padding-right:10px;"><div style="font-size:17px;line-height:22px;font-weight:700;${style === "studio" ? "color:var(--document-secondary);background:var(--document-primary);padding:2px 4px;" : `color:${accent};`}">${escHtml(it.value)}</div><div style="font-size:9.5px;line-height:13px;color:${muted};margin-top:1px;">${escHtml(it.label)}</div></div>`
+          .map((it) =>
+            isBr
+              ? `<div style="flex:1;min-width:100px;background:#FFFFFF;border:1px solid #C9D1DD;border-top:4px solid #F5C542;padding:8px 10px;"><div style="font-family:var(--font-heading, Anton, Impact, sans-serif);font-size:20px;line-height:24px;color:#102747;">${escHtml(it.value)}</div><div style="font-family:'DejaVu Sans Mono',monospace;font-size:8px;line-height:11px;color:#5B6B85;text-transform:uppercase;letter-spacing:0.04em;margin-top:2px;">${escHtml(it.label)}</div></div>`
+              : `<div style="flex:1;min-width:88px;padding-right:10px;"><div style="font-size:17px;line-height:22px;font-weight:700;${style === "studio" ? "color:var(--document-secondary);background:var(--document-primary);padding:2px 4px;" : `color:${accent};`}">${escHtml(it.value)}</div><div style="font-size:9.5px;line-height:13px;color:${muted};margin-top:1px;">${escHtml(it.label)}</div></div>`
           )
           .join("");
         out.push({
           plainText,
-          html: `<div style="display:flex;gap:12px;flex-wrap:wrap;margin:6px 0 10px 0;padding:8px 0;border-top:1px solid ${border};border-bottom:1px solid ${border};">${cells}</div>`,
-          estimatedHeightPx: 58,
+          html: isBr
+            ? `<div style="display:flex;gap:10px;flex-wrap:wrap;margin:6px 0 10px 0;">${cells}</div>`
+            : `<div style="display:flex;gap:12px;flex-wrap:wrap;margin:6px 0 10px 0;padding:8px 0;border-top:1px solid ${border};border-bottom:1px solid ${border};">${cells}</div>`,
+          estimatedHeightPx: isBr ? 68 : 58,
         });
         break;
       }
@@ -372,18 +410,20 @@ export function renderPresentationBlocks(
           ...rows.map((r) => r.join(" | ")),
         ].join("\n");
         const ths = headers
-          .map(
-            (h) =>
-              `<th style="text-align:left;padding:5px 7px;border-bottom:1.5px solid ${ink};font-size:10px;font-weight:700;color:${ink};">${escHtml(h)}</th>`
+          .map((h) =>
+            isBr
+              ? `<th style="text-align:left;padding:6px 8px;background:#102747;color:#FFFFFF;border:1px solid #102747;font-size:9.5px;font-weight:700;">${escHtml(h)}</th>`
+              : `<th style="text-align:left;padding:5px 7px;border-bottom:1.5px solid ${ink};font-size:10px;font-weight:700;color:${ink};">${escHtml(h)}</th>`
           )
           .join("");
         const trs = rows
           .map(
             (r, idx) =>
-              `<tr style="background:${idx % 2 === 1 ? "#FAF9F7" : "transparent"};">${r
-                .map(
-                  (cell) =>
-                    `<td style="padding:5px 7px;border-bottom:1px solid ${border};font-size:10.5px;line-height:14px;color:${bodyColor};vertical-align:top;">${escHtml(cell)}</td>`
+              `<tr style="background:${isBr ? (idx % 2 === 1 ? "#F4F5F7" : "#FFFFFF") : idx % 2 === 1 ? "#FAF9F7" : "transparent"};">${r
+                .map((cell) =>
+                  isBr
+                    ? `<td style="padding:5px 8px;border:1px solid #C9D1DD;font-size:10px;line-height:14px;color:#28282D;vertical-align:top;">${escHtml(cell)}</td>`
+                    : `<td style="padding:5px 7px;border-bottom:1px solid ${border};font-size:10.5px;line-height:14px;color:${bodyColor};vertical-align:top;">${escHtml(cell)}</td>`
                 )
                 .join("")}</tr>`
           )
