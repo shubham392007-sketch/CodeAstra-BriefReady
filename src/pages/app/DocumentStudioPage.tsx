@@ -33,6 +33,7 @@ import {
   exportDocumentApi,
   getDocumentApi,
   getDocumentExportDownloadUrl,
+  listAllDocumentsApi,
   listProjectDocumentsApi,
   listThemesApi,
   openNativeAsPdfApi,
@@ -72,6 +73,8 @@ export const DocumentStudioPage: React.FC = () => {
 
   const [project, setProject] = useState<RealProject | null>(activeProject);
   const [documents, setDocuments] = useState<DocumentDto[]>([]);
+  const [allDocuments, setAllDocuments] = useState<DocumentDto[]>([]);
+  const [libraryScope, setLibraryScope] = useState<"all" | "project">("all");
   const [activeDoc, setActiveDoc] = useState<DocumentDto | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -152,21 +155,29 @@ export const DocumentStudioPage: React.FC = () => {
         const proj = await getProject(doc.projectId);
         setProject(proj);
         setActiveProjectDirect(proj);
-        const list = await listProjectDocumentsApi(doc.projectId);
+        const [list, allList] = await Promise.all([
+          listProjectDocumentsApi(doc.projectId),
+          listAllDocumentsApi().catch(() => []),
+        ]);
         setDocuments(list);
+        setAllDocuments(allList.length > 0 ? allList : list);
       } else {
         setActiveDoc(null);
         const pid = routeProjectId || id || activeProject?.id;
         if (pid) {
-          const [proj, list] = await Promise.all([
+          const [proj, list, allList] = await Promise.all([
             getProject(pid),
             listProjectDocumentsApi(pid),
+            listAllDocumentsApi().catch(() => []),
           ]);
           setProject(proj);
           setActiveProjectDirect(proj);
           setDocuments(list);
+          setAllDocuments(allList.length > 0 ? allList : list);
         } else {
-          setDocuments([]);
+          const allList = await listAllDocumentsApi().catch(() => []);
+          setDocuments(allList);
+          setAllDocuments(allList);
         }
       }
     } catch (err) {
@@ -442,7 +453,7 @@ export const DocumentStudioPage: React.FC = () => {
       {loading ? (
         <div className="h-64 animate-pulse rounded-lg border-2 border-ink/20 bg-cream-2" />
       ) : !activeDoc ? (
-        documents.length === 0 ? (
+        allDocuments.length === 0 && documents.length === 0 ? (
           <div className="rounded-lg border-2 border-dashed border-ink/45 bg-cream-2 p-10 text-center shadow-sticker">
             <FileEdit size={34} className="mx-auto text-ink/70" />
             <h2 className="mt-3 font-display text-3xl uppercase text-ink">
@@ -476,11 +487,39 @@ export const DocumentStudioPage: React.FC = () => {
           </div>
         ) : (
           <div className="space-y-3">
-            <h2 className="font-display text-2xl uppercase text-ink">
-              PROJECT DOCUMENT LIBRARY ({documents.length})
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-display text-2xl uppercase text-ink">
+                {libraryScope === "all"
+                  ? `ALL DOCUMENTS (${allDocuments.length})`
+                  : `PROJECT DOCUMENT LIBRARY (${documents.length})`}
+              </h2>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setLibraryScope("all")}
+                  className={cn(
+                    "br-btn px-3 py-1.5 text-[11px]",
+                    libraryScope === "all" ? "br-btn-haldi" : "br-btn-ghost"
+                  )}
+                >
+                  All Projects ({allDocuments.length})
+                </button>
+                {project && (
+                  <button
+                    type="button"
+                    onClick={() => setLibraryScope("project")}
+                    className={cn(
+                      "br-btn px-3 py-1.5 text-[11px]",
+                      libraryScope === "project" ? "br-btn-haldi" : "br-btn-ghost"
+                    )}
+                  >
+                    Current Project ({documents.length})
+                  </button>
+                )}
+              </div>
+            </div>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-              {documents.map((doc) => (
+              {(libraryScope === "all" ? allDocuments : documents).map((doc) => (
                 <article
                   key={doc.id}
                   className="flex flex-col justify-between rounded-lg border-2 border-ink bg-white p-4 shadow-card"
@@ -502,6 +541,27 @@ export const DocumentStudioPage: React.FC = () => {
                     <h3 className="mt-2 font-display text-2xl uppercase text-ink">
                       {doc.title}
                     </h3>
+                    {libraryScope === "all" && doc.projectName && (
+                      <p className="mt-0.5 font-ui text-[11px] font-bold text-ink/70">
+                        Project: {doc.projectName}
+                      </p>
+                    )}
+                    {(() => {
+                      const native = doc.draft?.nativeJson as
+                        | { visualDesign?: { name?: string } }
+                        | null
+                        | undefined;
+                      const summaryMatch = doc.currentVersion?.changeSummary?.match(
+                        /using\s+(.+?)\s+\(/i
+                      );
+                      const templateName =
+                        native?.visualDesign?.name || summaryMatch?.[1] || null;
+                      return templateName ? (
+                        <p className="mt-1 font-ui text-xs font-semibold text-ink/80">
+                          Template: {templateName}
+                        </p>
+                      ) : null;
+                    })()}
                     <p className="mt-1 font-mono text-[10px] text-ink/65">
                       Updated {new Date(doc.updatedAt).toLocaleString()}
                     </p>
@@ -544,6 +604,7 @@ export const DocumentStudioPage: React.FC = () => {
                         void deleteDocumentApi(doc.id)
                           .then(() => {
                             setDocuments((prev) => prev.filter((item) => item.id !== doc.id));
+                            setAllDocuments((prev) => prev.filter((item) => item.id !== doc.id));
                           })
                           .catch((err) => setError(err instanceof Error ? err.message : "Failed to delete document."));
                       }}

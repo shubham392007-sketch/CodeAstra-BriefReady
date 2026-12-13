@@ -11,6 +11,7 @@ import {
   getAuthorizedDocument,
   getDocumentVersion,
   importPdfIntoProject,
+  listAllOwnerDocuments,
   listDocumentVersions,
   listProjectDocuments,
   restoreDocumentVersion,
@@ -440,6 +441,8 @@ documentsRouter.post("/visual-documents", async (req: Request, res: Response) =>
       });
       return;
     }
+
+    void syncDocumentEcosystemToCloud(projectId.trim(), req.user!.id).catch(() => undefined);
 
     res.status(result.deduplicated ? 200 : 201).json({
       document: result.document,
@@ -1139,6 +1142,11 @@ documentsRouter.get(
 );
 
 // ---------- Project Documents ----------
+documentsRouter.get("/documents", async (req: Request, res: Response) => {
+  const documents = await listAllOwnerDocuments(req.user!.id);
+  res.json({ documents });
+});
+
 documentsRouter.get("/projects/:projectId/documents", async (req: Request, res: Response) => {
   const project = await assertProjectOwnership(paramStr(req.params.projectId), req.user!.id, res);
   if (!project) return;
