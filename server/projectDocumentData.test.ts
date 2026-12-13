@@ -13,6 +13,7 @@ const { closeDbForTest, getDb } = await import("./db.js");
 const { ProjectDocumentDataSchema } = await import(
   "./services/projectDocumentDataService.js"
 );
+const { createSupabaseTestUser } = await import("./testAuthHelper.js");
 
 const app = createApp();
 const server = app.listen(0, "127.0.0.1");
@@ -20,19 +21,12 @@ await new Promise<void>((resolve) => server.once("listening", resolve));
 const addr = server.address() as { port: number };
 const baseUrl = `http://127.0.0.1:${addr.port}`;
 
-async function registerAndLogin(email: string, displayName: string) {
-  const res = await fetch(`${baseUrl}/api/auth/register`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password: "Password123!", display_name: displayName }),
-  });
-  assert.equal(res.status, 201);
-  return (await res.json()) as { user: { id: string }; token: string };
-}
-
 test("Level 1 Document Data Foundation: UrbanThread complete data, preservation, missing fields & auth isolation", async () => {
-  const owner = await registerAndLogin("urbanthread@example.com", "Alex Rivera");
-  const other = await registerAndLogin("outsider@example.com", "Other Freelancer");
+  const ownerSession = await createSupabaseTestUser("Alex Rivera", "urbanthread");
+  const otherSession = await createSupabaseTestUser("Other Freelancer", "outsider");
+  const owner = { user: { id: ownerSession.user.id }, token: ownerSession.token };
+  const other = { user: { id: otherSession.user.id }, token: otherSession.token };
+  try {
   const db = getDb();
   const now = "2026-12-07T12:00:00.000Z";
 
@@ -232,6 +226,10 @@ test("Level 1 Document Data Foundation: UrbanThread complete data, preservation,
   assert.equal(minData.brief, null);
   assert.equal(minData.requirements.length, 0);
   assert.equal(minData.project.clientName, null);
+  } finally {
+    await ownerSession.cleanup();
+    await otherSession.cleanup();
+  }
 });
 
 test.after(() => {

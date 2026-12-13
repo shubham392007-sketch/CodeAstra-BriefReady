@@ -34,7 +34,7 @@ const {
   ModelNarrativeOutputSchema,
 } = await import("./documents/types.js");
 
-function seedProject() {
+async function seedProject() {
   const db = getDb();
   const now = new Date().toISOString();
   const uid = `u_${Math.random().toString(36).slice(2, 8)}`;
@@ -42,9 +42,6 @@ function seedProject() {
   const aid = `a_${Math.random().toString(36).slice(2, 8)}`;
   const sid = `s_${Math.random().toString(36).slice(2, 8)}`;
 
-  db.prepare(
-    "INSERT INTO users (id, email, password_hash, display_name, created_at) VALUES (?,?,?,?,?)"
-  ).run(uid, `${uid}@example.com`, "x", "Reg Tester", now);
   db.prepare(
     "INSERT INTO projects (id, owner_id, name, client_name, category, description, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)"
   ).run(pid, uid, "Hello", "Client Hello", "Project Proposal", "Hello project", now, now);
@@ -70,7 +67,7 @@ function seedProject() {
     "INSERT INTO requirements (id,analysis_id,project_id,req_code,title,description,category,status,priority,evidence_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
   ).run(req2Id, aid, pid, "REQ-002", "Launch Date", "Launch date not confirmed", "Timeline", "unclear", "medium", ev, now, now);
 
-  return { uid, pid, req1Id, req2Id, ctx: buildAuthorizedProjectContext(pid) };
+  return { uid, pid, req1Id, req2Id, ctx: await buildAuthorizedProjectContext(pid) };
 }
 
 test("Test A: Incorrect table alias { text } normalizes to { value } while preserving evidenceIds", () => {
@@ -137,8 +134,8 @@ test("Test C: Unexpected empty property name in table cell is rejected explicitl
   assert.throws(() => normalizeGeneratedDocument(raw), NormalizationConflictError);
 });
 
-test("Test D & E: Unresolved item aliases (reason/label) and status enumeration", () => {
-  const { req2Id, ctx } = seedProject();
+test("Test D & E: Unresolved item aliases (reason/label) and status enumeration", async () => {
+  const { req2Id, ctx } = await seedProject();
   const raw = {
     title: "Unresolved Doc",
     sections: [{ sectionId: "executive_summary", blocks: [{ type: "paragraph", text: "Overview" }] }],
@@ -170,9 +167,9 @@ test("Test D & E: Unresolved item aliases (reason/label) and status enumeration"
   }
 });
 
-test("Test F: Deterministic table assembly for General Project Proposal passes canonical schema", () => {
-  const { uid, req2Id, ctx } = seedProject();
-  const tplFound = getAuthorizedTemplate("std_01_general_project_proposal", uid);
+test("Test F: Deterministic table assembly for General Project Proposal passes canonical schema", async () => {
+  const { uid, req2Id, ctx } = await seedProject();
+  const tplFound = await getAuthorizedTemplate("std_01_general_project_proposal", uid);
   assert.ok(tplFound && tplFound !== "forbidden");
   const sections = tplFound.template.currentVersion!.semanticSections;
 
@@ -271,7 +268,7 @@ test("Test H: Outgoing Ollama HTTP request passes JSON Schema object in format, 
 });
 
 test("Test I & J: Invalid generation returns structured error; AI revision normalizes aliases & never overwrites on failure", async () => {
-  const { uid, pid } = seedProject();
+  const { uid, pid } = await seedProject();
 
   // Test I: Failing generation throws DocumentGenerationError (no raw Zod array leaked)
   await assert.rejects(
@@ -306,11 +303,11 @@ test("Test I & J: Invalid generation returns structured error; AI revision norma
     }),
   });
 
-  const before = getAuthorizedDocument(gen.document.id, uid);
+  const before = await getAuthorizedDocument(gen.document.id, uid);
   assert.ok(before && before !== "forbidden");
   const beforeRevCounter = before.draftRow!.revision_counter;
 
-  const tplFound = getAuthorizedTemplate("std_01_general_project_proposal", uid);
+  const tplFound = await getAuthorizedTemplate("std_01_general_project_proposal", uid);
   assert.ok(tplFound && tplFound !== "forbidden");
   const reqSections = tplFound.template.currentVersion!.semanticSections;
 
@@ -365,7 +362,7 @@ test("Test I & J: Invalid generation returns structured error; AI revision norma
     DocumentGenerationError
   );
 
-  const after = getAuthorizedDocument(gen.document.id, uid);
+  const after = await getAuthorizedDocument(gen.document.id, uid);
   assert.ok(after && after !== "forbidden");
   assert.equal(after.draftRow!.revision_counter, beforeRevCounter);
 });
