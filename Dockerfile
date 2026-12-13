@@ -19,6 +19,9 @@ COPY server/requirements.txt ./server/requirements.txt
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r server/requirements.txt
 
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/render/.cache/ms-playwright
+RUN mkdir -p /opt/render/.cache/ms-playwright
+
 COPY package.json package-lock.json ./
 COPY scripts/prepare-pdfium.mjs ./scripts/prepare-pdfium.mjs
 RUN npm ci --omit=dev && npx playwright install --with-deps chromium
@@ -27,6 +30,7 @@ COPY server ./server
 COPY src/lib/fontCatalogTypes.ts ./src/lib/fontCatalogTypes.ts
 COPY public/font-catalog ./public/font-catalog
 COPY public/design-library ./public/design-library
+COPY public/visual-design-previews ./public/visual-design-previews
 COPY public/dictionaries ./public/dictionaries
 
 ENV NODE_ENV=production

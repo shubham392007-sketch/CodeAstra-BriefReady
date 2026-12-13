@@ -140,16 +140,30 @@ export async function saveFileAsset(input: {
     now
   );
 
-  // Best-effort deduplicated private Supabase storage when configured
+  // Durable private Supabase storage when configured
   if (isSupabaseConfigured()) {
-    const dedupKey = `assets/sha256/${sha256}${ext}`;
-    void uploadPrivateStorageObject({
-      useAdmin: true,
-      bucket: BUCKET_GENERATED,
-      objectPath: dedupKey,
-      buffer: input.buffer,
-      contentType: input.contentType,
-    }).catch(() => {});
+    const dedupKey = `assets/sha256/${sha256.slice(0, 2)}/${sha256}${ext}`;
+    const objectKey = `assets/${sanitizeFilename(input.ownerId)}/${storageKey}`;
+    const safeUpload = async (objectPath: string) => {
+      try {
+        await uploadPrivateStorageObject({
+          useAdmin: true,
+          bucket: BUCKET_GENERATED,
+          objectPath,
+          buffer: input.buffer,
+          contentType: input.contentType,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!/already exists/i.test(msg)) {
+          console.warn(
+            "[BriefReady:Storage] Failed to upload generated file asset to Supabase Storage:",
+            msg
+          );
+        }
+      }
+    };
+    await Promise.all([safeUpload(dedupKey), safeUpload(objectKey)]);
   }
 
   return {
@@ -177,18 +191,7 @@ export async function readFileAssetBuffer(assetId: string): Promise<{
   meta: StoredFileAsset;
   buffer: Buffer;
 }> {
-  const meta = await getFileAssetMeta(assetId);
-  if (!meta) {
-    throw new Error("File asset not found.");
-  }
-  const fullPath = resolveAssetPath(meta.storage_key);
-  if (!fs.existsSync(fullPath)) {
-    throw new Error("File asset bytes are missing from storage.");
-  }
-  return {
-    meta,
-    buffer: fs.readFileSync(fullPath),
-  };
+  return readFileAssetBufferAsync(assetId);
 }
 
 export async function readFileAssetBufferAsync(assetId: string): Promise<{
@@ -205,7 +208,10 @@ export async function readFileAssetBufferAsync(assetId: string): Promise<{
   }
   if (isSupabaseConfigured()) {
     const ext = path.extname(meta.original_filename || meta.storage_key) || "";
-    const candidates = [`assets/sha256/${meta.sha256}${ext}`, `assets/${meta.storage_key}`];
+    const candidates = [
+      `assets/${sanitizeFilename(meta.owner_id)}/${meta.storage_key}`,
+      `assets/sha256/${meta.sha256.slice(0, 2)}/${meta.sha256}${ext}`,
+    ];
     for (const remoteKey of candidates) {
       try {
         const buf = await downloadPrivateStorageObject({
@@ -257,9 +263,10 @@ export async function deleteUnreferencedFileAssets(assetIds: string[]): Promise<
     }
 
     const otherSameSha = await db.prepare("SELECT 1 FROM file_assets WHERE sha256 = ? LIMIT 1").get(row.sha256);
+    remoteKeysToRemove.push(`assets/${sanitizeFilename(row.owner_id)}/${row.storage_key}`);
     if (!otherSameSha) {
       const ext = path.extname(row.original_filename || row.storage_key) || "";
-      remoteKeysToRemove.push(`assets/sha256/${row.sha256}${ext}`, `assets/${row.storage_key}`);
+      remoteKeysToRemove.push(`assets/sha256/${row.sha256.slice(0, 2)}/${row.sha256}${ext}`);
     }
   }
 

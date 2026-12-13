@@ -603,6 +603,7 @@ export const VisualDocumentStudioView: React.FC<
     )
   );
   const [pdfLoading, setPdfLoading] = useState(false);
+  const [pdfOpened, setPdfOpened] = useState(false);
   const [syncingPdf, setSyncingPdf] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [surfaceError, setSurfaceError] = useState<string | null>(null);
@@ -3790,6 +3791,7 @@ export const VisualDocumentStudioView: React.FC<
   const loadPdfInViewer = useCallback(
     async (docId: string, docTitle: string) => {
       setPdfLoading(true);
+      setPdfOpened(false);
       setError(null);
       try {
         const { buffer, pageCount: pc } = await fetchSavedVisualDocumentPdf(docId);
@@ -3810,6 +3812,7 @@ export const VisualDocumentStudioView: React.FC<
         if (openRes?.documentId) {
           docMgr.setActiveDocument(openRes.documentId);
         }
+        setPdfOpened(true);
         const zoom = registry.getPlugin<ZoomPlugin>("zoom")?.provides();
         zoom?.requestZoom("fit-page" as never);
       } catch (err) {
@@ -4957,10 +4960,33 @@ export const VisualDocumentStudioView: React.FC<
           data-precision-surface="true"
           className="relative flex-1 min-h-0 min-w-0 overflow-hidden bg-cream-2"
         >
-          {pdfLoading && (
-            <div className="absolute right-4 top-3 z-20 inline-flex items-center gap-2 rounded-full border-2 border-ink bg-cream px-3 py-1 font-mono text-[10px] font-bold shadow-sticker">
-              <Loader2 size={12} className="animate-spin" />
-              <span>Loading synchronized PDF...</span>
+          {(pdfLoading || !pdfOpened) && (
+            <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-cream/95 p-6 text-center">
+              {error && !pdfLoading ? (
+                <>
+                  <AlertTriangle size={28} className="text-kesari" />
+                  <p className="max-w-md font-ui text-xs font-semibold text-ink">
+                    {error}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void loadPdfInViewer(doc.id, titleInputRef.current || doc.title)}
+                    className="br-btn br-btn-haldi px-4 py-2 text-xs font-bold"
+                  >
+                    Retry PDF Preview
+                  </button>
+                </>
+              ) : (
+                <>
+                  <Loader2 size={28} className="animate-spin text-ink" />
+                  <p className="font-display text-xl uppercase text-ink">
+                    Rendering Synchronized PDF...
+                  </p>
+                  <p className="font-ui text-xs text-ink/70">
+                    Loading document pages for preview.
+                  </p>
+                </>
+              )}
             </div>
           )}
           <PDFViewer

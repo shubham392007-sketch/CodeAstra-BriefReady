@@ -16,6 +16,7 @@
     "start:prod": "node dist-server/index.js",
     "typecheck:server": "tsc -p tsconfig.server.json --noEmit",
     "build:server": "tsc -p tsconfig.server.json",
+    "build:render": "npm run build:server && npx playwright install chromium",
     "preflight": "tsx server/scripts/preflight.ts",
     "worker:start": "tsx server/worker/localWorker.ts",
     "worker:admin": "tsx server/scripts/worker-admin.ts",

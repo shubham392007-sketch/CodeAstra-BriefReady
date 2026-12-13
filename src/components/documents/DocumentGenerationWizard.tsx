@@ -112,6 +112,7 @@ export const DocumentGenerationWizard: React.FC<
     "project"
   );
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewOpened, setPreviewOpened] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewPageCount, setPreviewPageCount] = useState<number>(1);
   const [approvedPreview, setApprovedPreview] = useState<{
@@ -357,6 +358,7 @@ export const DocumentGenerationWizard: React.FC<
       if (openResult?.documentId) {
         docMgr.setActiveDocument(openResult.documentId);
       }
+      setPreviewOpened(true);
       const zoomPlugin = registry.getPlugin<ZoomPlugin>("zoom")?.provides();
       zoomPlugin?.requestZoom("fit-page" as never);
     },
@@ -404,6 +406,7 @@ export const DocumentGenerationWizard: React.FC<
     const requestFingerprint = currentFingerprintRef.current;
 
     setPreviewLoading(true);
+    setPreviewOpened(false);
     setPreviewError(null);
     setCreateError(null);
     setStaleWarning(null);
@@ -1105,15 +1108,34 @@ export const DocumentGenerationWizard: React.FC<
               </div>
 
               <div className="relative h-[400px] w-full overflow-hidden rounded-xl border border-ink/25 bg-[#D5D2CB]">
-                {previewLoading && (
-                  <div className="absolute right-4 top-3 z-20 inline-flex items-center gap-2 rounded-full border border-ink bg-cream px-3 py-1 font-mono text-[10px] font-bold shadow">
-                    <Loader2 size={12} className="animate-spin" />
-                    <span>Rendering live preview...</span>
-                  </div>
-                )}
-                {previewError && (
-                  <div className="absolute inset-x-4 top-4 z-20 rounded-lg border border-red-400 bg-red-50 px-3 py-2 text-xs text-red-800">
-                    {previewError}
+                {(previewLoading || previewError || !previewOpened) && (
+                  <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-cream/95 p-6 text-center">
+                    {previewError ? (
+                      <>
+                        <div className="max-w-lg rounded-lg border-2 border-red-400 bg-red-50 px-4 py-3 text-left text-xs text-red-900">
+                          {previewError}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void loadLivePreview()}
+                          className="rounded-lg border-2 border-ink bg-haldi px-3.5 py-1.5 font-ui text-xs font-bold text-ink hover:brightness-95"
+                        >
+                          Retry Live Preview
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <Loader2 size={28} className="animate-spin text-ink" />
+                        <div>
+                          <p className="font-display text-xl uppercase text-ink">
+                            Rendering Live Preview...
+                          </p>
+                          <p className="mt-1 font-ui text-xs text-ink/70">
+                            Applying layout, project content, and typography.
+                          </p>
+                        </div>
+                      </>
+                    )}
                   </div>
                 )}
                 <PDFViewer
