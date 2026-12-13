@@ -1,0 +1,20 @@
+BriefReady Illustrated Technical Report — Extracted Vector Illustration Collection
+Source: BriefReady-round 2 pdf.pdf (CodeAstra / BriefReady 2026)
+
+Copyright (c) 2026 CodeAstra / BriefReady. All rights reserved.
+
+These vector illustrations, diagram components, workflow icons, badges, and
+hand-drawn decorative accents were extracted and deduplicated from the
+authoritative BriefReady Round 2 Technical Implementation Report PDF using
+PyMuPDF and converted into sanitized, recolorable SVG assets.
+
+Permitted Use:
+- Use, customization, recolouring, resizing, rotation, and export within
+  BriefReady documents, templates, and client deliverables created on the
+  BriefReady platform.
+- Preserve source provenance metadata ("briefready-report") when indexing
+  or bundling catalog shards.
+
+Restrictions:
+- Do not redistribute as a standalone third-party icon pack outside BriefReady
+  without explicit written permission from CodeAstra / BriefReady.

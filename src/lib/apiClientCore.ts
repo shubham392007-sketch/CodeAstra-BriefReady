@@ -158,3 +158,75 @@ export function createAuthenticatedExecutor(adapter: AuthSessionAdapter) {
     return retried;
   };
 }
+
+interface GetCacheEntry {
+  expiresAt: number;
+  value: unknown;
+}
+
+const getResponseCache = new Map<string, GetCacheEntry>();
+const inflightGets = new Map<string, Promise<unknown>>();
+
+export function getTtlForApiPath(url: string): number {
+  if (
+    /\/api\/(?:themes|visual-designs|fonts\/catalog|design-elements|design-graphics)(?:[/?]|$)/.test(
+      url
+    )
+  ) {
+    return 60_000;
+  }
+  if (/\/api\/auth\/me(?:[/?]|$)/.test(url)) {
+    return 10_000;
+  }
+  return 2_500;
+}
+
+export function invalidateGetCache(prefix?: string): void {
+  if (!prefix) {
+    getResponseCache.clear();
+    return;
+  }
+  for (const key of getResponseCache.keys()) {
+    if (key.includes(prefix)) {
+      getResponseCache.delete(key);
+    }
+  }
+}
+
+export async function cachedGet<T>(
+  key: string,
+  ttlMs: number,
+  fetcher: () => Promise<T>
+): Promise<T> {
+  const now = Date.now();
+  const cached = getResponseCache.get(key);
+  if (cached && now < cached.expiresAt) {
+    return cached.value as T;
+  }
+
+  const inflight = inflightGets.get(key);
+  if (inflight) {
+    return inflight as Promise<T>;
+  }
+
+  const promise = fetcher()
+    .then((value) => {
+      if (ttlMs > 0) {
+        if (getResponseCache.size > 250) {
+          const oldest = getResponseCache.keys().next().value;
+          if (oldest !== undefined) getResponseCache.delete(oldest);
+        }
+        getResponseCache.set(key, {
+          expiresAt: Date.now() + ttlMs,
+          value,
+        });
+      }
+      return value;
+    })
+    .finally(() => {
+      inflightGets.delete(key);
+    });
+
+  inflightGets.set(key, promise);
+  return promise;
+}

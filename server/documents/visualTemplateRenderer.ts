@@ -35,7 +35,7 @@ import {
 const execFileAsync = promisify(execFile);
 
 export const VISUAL_PREVIEW_FIXTURE_VERSION = "1.0.0";
-export const VISUAL_RENDERER_VERSION = "2.3.0";
+export const VISUAL_RENDERER_VERSION = "2.3.1";
 
 const PREVIEW_CACHE_DIR = path.resolve(
   path.dirname(STORAGE_DIR),
@@ -1268,6 +1268,35 @@ export function getProjectCompositionPack(design: VisualDocumentTemplate): Loade
 }
 
 function bindSourceLayout(pack: LoadedTemplatePack, adapted: AdaptedDocumentContent, width: number, height: number) {
+  if (pack.manifest.id === "pack_tech_briefready_report") {
+    const project = adapted.project;
+    const summaryText = adapted.executiveSummary?.trim() || "";
+    const descText = project.description?.trim() || "";
+    const clientText = project.clientName?.trim() || "";
+    const catText = project.category?.trim() || "TECHNICAL REPORT";
+
+    const coverHtml = `<section class="fig-page studio-sheet br-report-page" data-page-id="source-cover" data-fig-node-id="source-cover" data-page-name="Cover" style="position:relative;width:${width}px;height:${height}px;background:var(--document-background, #ffffff);overflow:hidden;">
+      <div class="fig-node br-dot-grid" data-fig-node-id="br:cov:grid" data-editable="false" data-locked="true" data-canvas-object="true" data-element-kind="shape" style="position:absolute;left:0px;top:0px;width:${width}px;height:${height}px;z-index:0;"></div>
+      <div class="fig-node fig-shape" data-fig-node-id="br:cov:card" data-editable="true" data-locked="false" data-canvas-object="true" data-element-kind="shape" style="position:absolute;left:48px;top:36px;width:${Math.max(400, width - 96)}px;height:${Math.max(600, height - 72)}px;background-color:#ffffff;border:1px solid #E2E8F0;z-index:1;"></div>
+      <div class="fig-node fig-shape" data-fig-node-id="br:cov:accent" data-editable="true" data-locked="false" data-canvas-object="true" data-element-kind="shape" style="position:absolute;left:64px;top:64px;width:8px;height:140px;background-color:var(--document-accent, #F5C542);z-index:2;"></div>
+      <div class="fig-node fig-text" data-fig-node-id="br:cov:brand" data-editable="true" data-locked="false" data-canvas-object="true" data-element-kind="text" data-flow="fixed" style="position:absolute;left:88px;top:64px;width:${width - 176}px;min-height:28px;font-family:var(--font-heading, Anton, sans-serif);font-size:22px;color:var(--document-primary, #102747);letter-spacing:0.06em;z-index:10;">${esc(catText.toUpperCase())}</div>
+      <div class="fig-node fig-text" data-fig-node-id="br:cov:title" data-editable="true" data-locked="false" data-canvas-object="true" data-element-kind="text" data-flow="fixed" style="position:absolute;left:88px;top:106px;width:${width - 176}px;min-height:110px;font-family:var(--font-heading, Anton, sans-serif);font-size:46px;line-height:1.06;color:var(--document-heading, #102747);text-transform:uppercase;z-index:10;">${esc(project.name)}</div>
+      ${descText ? `<div class="fig-node fig-text" data-fig-node-id="br:cov:subtitle" data-editable="true" data-locked="false" data-canvas-object="true" data-element-kind="text" data-flow="fixed" style="position:absolute;left:88px;top:232px;width:${width - 176}px;min-height:48px;font-family:var(--font-body, Inter, sans-serif);font-size:15px;line-height:1.45;color:var(--document-text, #28282D);z-index:10;">${esc(descText)}</div>` : ""}
+      ${summaryText ? `<div class="fig-node fig-shape" data-fig-node-id="br:cov:callout-bg" data-editable="true" data-locked="false" data-canvas-object="true" data-element-kind="shape" style="position:absolute;left:88px;top:312px;width:${width - 176}px;height:132px;background-color:var(--document-secondary, #F4F5F7);border-left:6px solid var(--document-accent, #F5C542);z-index:2;"></div>
+      <div class="fig-node fig-text" data-fig-node-id="br:cov:callout-lbl" data-editable="true" data-locked="false" data-canvas-object="true" data-element-kind="text" data-flow="fixed" style="position:absolute;left:108px;top:326px;width:240px;min-height:16px;font-family:'DejaVu Sans Mono', monospace;font-size:10px;color:#5B6B85;letter-spacing:0.08em;z-index:10;">EXECUTIVE OVERVIEW</div>
+      <div class="fig-node fig-text" data-fig-node-id="br:cov:callout-body" data-editable="true" data-locked="false" data-canvas-object="true" data-element-kind="text" data-flow="fixed" style="position:absolute;left:108px;top:348px;width:${width - 216}px;min-height:84px;font-family:var(--font-body, Inter, sans-serif);font-size:12px;line-height:1.45;color:var(--document-text, #28282D);z-index:10;">${esc(summaryText.slice(0, 340))}${summaryText.length > 340 ? "…" : ""}</div>` : ""}
+      <div class="fig-node fig-shape" data-fig-node-id="br:cov:meta-1" data-editable="true" data-locked="false" data-canvas-object="true" data-element-kind="shape" style="position:absolute;left:88px;top:476px;width:${Math.round((width - 196) / 2)}px;height:86px;background-color:#FFFFFF;border:1px solid #CBD5E1;border-top:4px solid var(--document-primary, #102747);z-index:2;"></div>
+      <div class="fig-node fig-text" data-fig-node-id="br:cov:meta-1-txt" data-editable="true" data-locked="false" data-canvas-object="true" data-element-kind="text" data-flow="fixed" style="position:absolute;left:104px;top:492px;width:${Math.round((width - 228) / 2)}px;min-height:54px;font-family:var(--font-body, Inter, sans-serif);font-size:12px;line-height:1.45;color:var(--document-text, #28282D);z-index:10;">${clientText ? `<strong>Client:</strong> ${esc(clientText)}<br/>` : ""}<strong>Status:</strong> ${esc(project.statusLabel)}</div>
+      <div class="fig-node fig-shape" data-fig-node-id="br:cov:meta-2" data-editable="true" data-locked="false" data-canvas-object="true" data-element-kind="shape" style="position:absolute;left:${88 + Math.round((width - 196) / 2) + 20}px;top:476px;width:${Math.round((width - 196) / 2)}px;height:86px;background-color:#FFFFFF;border:1px solid #CBD5E1;border-top:4px solid var(--document-accent, #F5C542);z-index:2;"></div>
+      <div class="fig-node fig-text" data-fig-node-id="br:cov:meta-2-txt" data-editable="true" data-locked="false" data-canvas-object="true" data-element-kind="text" data-flow="fixed" style="position:absolute;left:${104 + Math.round((width - 196) / 2) + 20}px;top:492px;width:${Math.round((width - 228) / 2)}px;min-height:54px;font-family:var(--font-body, Inter, sans-serif);font-size:12px;line-height:1.45;color:var(--document-text, #28282D);z-index:10;"><strong>Date:</strong> ${esc(project.dateLabel)}<br/><strong>Prepared with:</strong> BriefReady</div>
+    </section>`;
+
+    return {
+      headingHtml: `<div class="br-sec-banner">{{HEADING}}</div>`,
+      coverHtml,
+    };
+  }
+
   const dom = new JSDOM(pack.layoutHtml);
   try {
     const { document, NodeFilter } = dom.window;

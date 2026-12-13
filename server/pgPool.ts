@@ -134,17 +134,24 @@ export function buildPoolerConfig(
     const ref = parsed.hostname
       .replace(/^db\./, "")
       .replace(/\.supabase\.co$/, "");
+    const poolerPort = Number(env.SUPABASE_DB_POOLER_PORT || 6543);
+    const effectivePort =
+      env.NODE_ENV !== "production" && env.RENDER !== "true" && poolerPort === 5432
+        ? 6543
+        : poolerPort;
     return {
       host:
         env.SUPABASE_DB_POOLER_HOST ||
         "aws-1-ap-northeast-2.pooler.supabase.com",
-      port: Number(env.SUPABASE_DB_POOLER_PORT || 5432),
+      port: effectivePort,
       database: parsed.pathname.replace(/^\//, "") || "postgres",
       user: `postgres.${ref}`,
       password: decodeURIComponent(parsed.password),
       ssl: buildPgSslConfig(env),
-      max: Number(env.BRIEFREADY_PG_POOL_MAX || 8),
-      idleTimeoutMillis: 30_000,
+      max: Number(
+        env.BRIEFREADY_PG_POOL_MAX || (effectivePort === 6543 ? 10 : 5)
+      ),
+      idleTimeoutMillis: 60_000,
       connectionTimeoutMillis: 8_000,
     };
   } catch {
@@ -192,8 +199,11 @@ export function getSharedPgPool(): pg.Pool {
       new pg.Pool({
         connectionString: process.env.DATABASE_URL,
         ssl: buildPgSslConfig(),
-        max: Number(process.env.BRIEFREADY_PG_POOL_MAX || 8),
-        idleTimeoutMillis: 30_000,
+        max: Number(
+          process.env.BRIEFREADY_PG_POOL_MAX ||
+            (process.env.NODE_ENV === "production" || process.env.RENDER === "true" ? 8 : 3)
+        ),
+        idleTimeoutMillis: 10_000,
         connectionTimeoutMillis: 5_000,
       })
     );

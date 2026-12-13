@@ -7,7 +7,7 @@ import { sanitizeVisualHtml } from "./documents/visualDocumentService.js";
 test("pinned Iconify collections include notices and contain one stored body per exact asset", () => {
   const root = "public/design-library/";
   const catalog = JSON.parse(readFileSync(root + "index.json", "utf8"));
-  assert.deepEqual(Object.keys(catalog.sources), ["lucide", "tabler", "ph", "material-symbols", "bi", "ri", "heroicons"]);
+  assert.deepEqual(Object.keys(catalog.sources), ["lucide", "tabler", "ph", "material-symbols", "bi", "ri", "heroicons", "briefready-report"]);
   const stored = new Set<string>();
   const bodies = new Set<string>();
   const shards = new Map<string, Record<string, [string, string]>>();

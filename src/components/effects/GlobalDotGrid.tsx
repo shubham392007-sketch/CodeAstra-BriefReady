@@ -19,7 +19,17 @@ export const GlobalDotGrid: React.FC = () => {
   const timersRef = useRef<number[]>([]);
 
   useEffect(() => {
-    preloadAllCursorAssets();
+    const idleWin = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    let idleId: number | undefined;
+    let fallbackTimer: number | undefined;
+    if (typeof idleWin.requestIdleCallback === "function") {
+      idleId = idleWin.requestIdleCallback(() => preloadAllCursorAssets(), { timeout: 1500 });
+    } else {
+      fallbackTimer = window.setTimeout(() => preloadAllCursorAssets(), 300);
+    }
 
     const fineQuery = window.matchMedia("(hover: hover) and (pointer: fine)");
     const update = () => {
@@ -33,6 +43,12 @@ export const GlobalDotGrid: React.FC = () => {
 
     const timers = timersRef.current;
     return () => {
+      if (idleId !== undefined && typeof idleWin.cancelIdleCallback === "function") {
+        idleWin.cancelIdleCallback(idleId);
+      }
+      if (fallbackTimer !== undefined) {
+        window.clearTimeout(fallbackTimer);
+      }
       fineQuery.removeEventListener("change", update);
       window.removeEventListener("resize", update);
       timers.forEach((id) => window.clearTimeout(id));

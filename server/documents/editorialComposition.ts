@@ -131,7 +131,9 @@ export function createEditorialComposition(layout: Layout, adapted: AdaptedDocum
   }
 
   function studioPage(id: string, name: string, body: string) {
-    return `<section class="fig-page studio-sheet" data-page-id="${id}" data-fig-node-id="${id}" data-page-name="${name}" style="width:${width}px;height:${height}px"><div class="fig-canvas" style="position:relative;width:${width}px;height:${height}px;background:var(--document-background)">${body}</div></section>`;
+    const cls = source ? "fig-page studio-sheet source-editorial-page" : "fig-page studio-sheet";
+    const canvasBg = source ? "transparent" : "var(--document-background)";
+    return `<section class="${cls}" data-page-id="${id}" data-fig-node-id="${id}" data-page-name="${name}" style="width:${width}px;height:${height}px;background-color:var(--document-background)"><div class="fig-canvas" style="position:relative;width:${width}px;height:${height}px;background:${canvasBg}">${body}</div></section>`;
   }
 
   function shape(id: string, x: number, y: number, w: number, h: number, background: string) {
@@ -156,7 +158,7 @@ export function createEditorialComposition(layout: Layout, adapted: AdaptedDocum
         object(`${pageId}-header`, escHtml(adapted.project.name), 39, undefined, undefined, inset + (studio ? 48 : 0), width - inset * 2 - (studio ? 48 : 0)),
       ].join("");
       const number = appearance?.showPageNumbers === false || appearance?.showFooter === false ? "" :
-        object(`${pageId}-footer`, `<div style="text-align:right;font-weight:700;color:var(--document-secondary)">${pageNumber}</div>`, height - 50, undefined, undefined, width - inset - 44, 44);
+        object(`${pageId}-footer`, `<div style="text-align:right;font-weight:700;color:var(--document-primary, #102747)">${pageNumber}</div>`, height - 50, undefined, undefined, width - inset - 44, 44);
       return studioPage(pageId, studio ? "Studio Report" : "Project content", head + body + number);
     }
     return `<section class="fig-page" data-fig-node-id="${pageId}" data-page-id="${pageId}" data-page-name="Project information"><div class="fig-canvas" style="width:${width}px;height:${height}px;background:#fff;color:#18171c"><div class="fig-node" data-fig-node-id="${pageId}-rule" style="left:0;top:0;width:${width}px;height:4px;background:var(--document-primary)"></div>${object(`${pageId}-header`, escHtml(adapted.project.name), 31)}${body}${object(`${pageId}-footer`, String(pageNumber).padStart(2, "0"), height - 40)}</div></section>`;

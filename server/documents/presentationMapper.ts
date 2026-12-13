@@ -125,7 +125,7 @@ export function renderPresentationBlocks(
   const accent = style === "studio" ? "var(--document-primary)" : style === "proposal" ? "#0B66FF" : "#FE695A";
   const ink = style === "studio" ? "var(--document-heading)" : style === "proposal" ? "#161E24" : "#1F2937";
   const bodyColor = style === "studio" ? "var(--document-text)" : style === "proposal" ? "#334155" : "#2C2C2C";
-  const muted = style === "studio" ? "var(--document-secondary)" : style === "proposal" ? "#64748B" : "#6B7280";
+  const muted = style === "studio" ? "#5B6B85" : style === "proposal" ? "#64748B" : "#6B7280";
   const border = style === "studio" ? "var(--document-table-border)" : style === "proposal" ? "#E2E8F0" : "#E5E7EB";
 
   const out: PresentationBlock[] = [];

@@ -51,7 +51,17 @@ export const CustomCursorProvider: React.FC<{ children: React.ReactNode }> = ({
   const velocityRotate = useTransform(xVel, [-900, 0, 900], [-6, 0, 6]);
 
   useEffect(() => {
-    preloadAllCursorAssets();
+    const idleWin = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    let idleId: number | undefined;
+    let fallbackTimer: number | undefined;
+    if (typeof idleWin.requestIdleCallback === "function") {
+      idleId = idleWin.requestIdleCallback(() => preloadAllCursorAssets(), { timeout: 1500 });
+    } else {
+      fallbackTimer = window.setTimeout(() => preloadAllCursorAssets(), 300);
+    }
 
     const finePointerQuery = window.matchMedia(
       "(hover: hover) and (pointer: fine)"
@@ -71,6 +81,12 @@ export const CustomCursorProvider: React.FC<{ children: React.ReactNode }> = ({
     window.addEventListener("resize", updateCapability, { passive: true });
 
     return () => {
+      if (idleId !== undefined && typeof idleWin.cancelIdleCallback === "function") {
+        idleWin.cancelIdleCallback(idleId);
+      }
+      if (fallbackTimer !== undefined) {
+        window.clearTimeout(fallbackTimer);
+      }
       finePointerQuery.removeEventListener("change", updateCapability);
       window.removeEventListener("resize", updateCapability);
     };
