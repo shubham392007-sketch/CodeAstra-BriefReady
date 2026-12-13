@@ -53,11 +53,13 @@ export const DesignThumbnail: React.FC<{
   alt: string;
   className?: string;
 }> = ({ url, alt, className }) => {
-  const [src, setSrc] = useState<string | null>(null);
+  const isStaticPreview = url.startsWith("/visual-design-previews/");
+  const [src, setSrc] = useState<string | null>(isStaticPreview ? url : null);
 
   const thumbnailRef = useRef<HTMLDivElement>(null);
-  const [nearViewport, setNearViewport] = useState(false);
+  const [nearViewport, setNearViewport] = useState(isStaticPreview);
   useEffect(() => {
+    if (isStaticPreview) return;
     const target = thumbnailRef.current;
     if (!target || nearViewport) return;
     const observer = new IntersectionObserver(([entry]) => {
@@ -65,9 +67,13 @@ export const DesignThumbnail: React.FC<{
     }, { rootMargin: "200px" });
     observer.observe(target);
     return () => observer.disconnect();
-  }, [nearViewport]);
+  }, [nearViewport, isStaticPreview]);
 
   useEffect(() => {
+    if (isStaticPreview) {
+      setSrc(url);
+      return;
+    }
     if (!nearViewport) return;
     let active = true;
     setSrc(null);
@@ -85,7 +91,7 @@ export const DesignThumbnail: React.FC<{
       active = false;
       if (objUrl) URL.revokeObjectURL(objUrl);
     };
-  }, [url, nearViewport]);
+  }, [url, nearViewport, isStaticPreview]);
 
   if (!src) {
     return (
@@ -103,6 +109,7 @@ export const DesignThumbnail: React.FC<{
     <img
       src={src}
       alt={alt}
+      loading="lazy"
       className={cn(
         "w-full rounded border border-ink/25 bg-white object-cover object-top",
         className || "h-44"

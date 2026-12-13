@@ -247,10 +247,10 @@ export const LEGACY_BASIC_TEMPLATES: VisualDocumentTemplate[] = [
       "running_header_footer",
     ],
     previewAssets: {
-      coverThumbnail: "/api/visual-designs/vdesign_01_executive_premium/pages/1.png",
+      coverThumbnail: "/visual-design-previews/vdesign_01_executive_premium/page-1.jpg",
       interiorThumbnails: [
-        "/api/visual-designs/vdesign_01_executive_premium/pages/2.png",
-        "/api/visual-designs/vdesign_01_executive_premium/pages/3.png",
+        "/visual-design-previews/vdesign_01_executive_premium/page-2.jpg",
+        "/visual-design-previews/vdesign_01_executive_premium/page-3.jpg",
       ],
       previewDocument: "/api/visual-designs/vdesign_01_executive_premium/preview.pdf",
     },
@@ -318,10 +318,10 @@ export const LEGACY_BASIC_TEMPLATES: VisualDocumentTemplate[] = [
       "running_header_footer",
     ],
     previewAssets: {
-      coverThumbnail: "/api/visual-designs/vdesign_02_biz_report/pages/1.png",
+      coverThumbnail: "/visual-design-previews/vdesign_02_biz_report/page-1.jpg",
       interiorThumbnails: [
-        "/api/visual-designs/vdesign_02_biz_report/pages/2.png",
-        "/api/visual-designs/vdesign_02_biz_report/pages/3.png",
+        "/visual-design-previews/vdesign_02_biz_report/page-2.jpg",
+        "/visual-design-previews/vdesign_02_biz_report/page-3.jpg",
       ],
       previewDocument: "/api/visual-designs/vdesign_02_biz_report/preview.pdf",
     },
@@ -386,10 +386,10 @@ export const LEGACY_BASIC_TEMPLATES: VisualDocumentTemplate[] = [
       "running_header_footer",
     ],
     previewAssets: {
-      coverThumbnail: "/api/visual-designs/vdesign_03_creative_editorial/pages/1.png",
+      coverThumbnail: "/visual-design-previews/vdesign_03_creative_editorial/page-1.jpg",
       interiorThumbnails: [
-        "/api/visual-designs/vdesign_03_creative_editorial/pages/2.png",
-        "/api/visual-designs/vdesign_03_creative_editorial/pages/3.png",
+        "/visual-design-previews/vdesign_03_creative_editorial/page-2.jpg",
+        "/visual-design-previews/vdesign_03_creative_editorial/page-3.jpg",
       ],
       previewDocument: "/api/visual-designs/vdesign_03_creative_editorial/preview.pdf",
     },
@@ -456,10 +456,10 @@ export const LEGACY_BASIC_TEMPLATES: VisualDocumentTemplate[] = [
       "running_header_footer",
     ],
     previewAssets: {
-      coverThumbnail: "/api/visual-designs/vdesign_04_corporate_proposal/pages/1.png",
+      coverThumbnail: "/visual-design-previews/vdesign_04_corporate_proposal/page-1.jpg",
       interiorThumbnails: [
-        "/api/visual-designs/vdesign_04_corporate_proposal/pages/2.png",
-        "/api/visual-designs/vdesign_04_corporate_proposal/pages/3.png",
+        "/visual-design-previews/vdesign_04_corporate_proposal/page-2.jpg",
+        "/visual-design-previews/vdesign_04_corporate_proposal/page-3.jpg",
       ],
       previewDocument: "/api/visual-designs/vdesign_04_corporate_proposal/preview.pdf",
     },
@@ -526,10 +526,10 @@ export const LEGACY_BASIC_TEMPLATES: VisualDocumentTemplate[] = [
       "running_header_footer",
     ],
     previewAssets: {
-      coverThumbnail: "/api/visual-designs/vdesign_05_creative_brochure/pages/1.png",
+      coverThumbnail: "/visual-design-previews/vdesign_05_creative_brochure/page-1.jpg",
       interiorThumbnails: [
-        "/api/visual-designs/vdesign_05_creative_brochure/pages/2.png",
-        "/api/visual-designs/vdesign_05_creative_brochure/pages/3.png",
+        "/visual-design-previews/vdesign_05_creative_brochure/page-2.jpg",
+        "/visual-design-previews/vdesign_05_creative_brochure/page-3.jpg",
       ],
       previewDocument: "/api/visual-designs/vdesign_05_creative_brochure/preview.pdf",
     },
@@ -596,10 +596,10 @@ export const LEGACY_BASIC_TEMPLATES: VisualDocumentTemplate[] = [
       "running_header_footer",
     ],
     previewAssets: {
-      coverThumbnail: "/api/visual-designs/vdesign_06_technical_pro/pages/1.png",
+      coverThumbnail: "/visual-design-previews/vdesign_06_technical_pro/page-1.jpg",
       interiorThumbnails: [
-        "/api/visual-designs/vdesign_06_technical_pro/pages/2.png",
-        "/api/visual-designs/vdesign_06_technical_pro/pages/3.png",
+        "/visual-design-previews/vdesign_06_technical_pro/page-2.jpg",
+        "/visual-design-previews/vdesign_06_technical_pro/page-3.jpg",
       ],
       previewDocument: "/api/visual-designs/vdesign_06_technical_pro/preview.pdf",
     },
@@ -665,10 +665,10 @@ export const LEGACY_BASIC_TEMPLATES: VisualDocumentTemplate[] = [
       "running_header_footer",
     ],
     previewAssets: {
-      coverThumbnail: "/api/visual-designs/vdesign_07_modern_whitepaper/pages/1.png",
+      coverThumbnail: "/visual-design-previews/vdesign_07_modern_whitepaper/page-1.jpg",
       interiorThumbnails: [
-        "/api/visual-designs/vdesign_07_modern_whitepaper/pages/2.png",
-        "/api/visual-designs/vdesign_07_modern_whitepaper/pages/3.png",
+        "/visual-design-previews/vdesign_07_modern_whitepaper/page-2.jpg",
+        "/visual-design-previews/vdesign_07_modern_whitepaper/page-3.jpg",
       ],
       previewDocument: "/api/visual-designs/vdesign_07_modern_whitepaper/preview.pdf",
     },
@@ -733,10 +733,10 @@ export const LEGACY_BASIC_TEMPLATES: VisualDocumentTemplate[] = [
       "running_header_footer",
     ],
     previewAssets: {
-      coverThumbnail: "/api/visual-designs/vdesign_08_modern_minimalist/pages/1.png",
+      coverThumbnail: "/visual-design-previews/vdesign_08_modern_minimalist/page-1.jpg",
       interiorThumbnails: [
-        "/api/visual-designs/vdesign_08_modern_minimalist/pages/2.png",
-        "/api/visual-designs/vdesign_08_modern_minimalist/pages/3.png",
+        "/visual-design-previews/vdesign_08_modern_minimalist/page-2.jpg",
+        "/visual-design-previews/vdesign_08_modern_minimalist/page-3.jpg",
       ],
       previewDocument: "/api/visual-designs/vdesign_08_modern_minimalist/preview.pdf",
     },

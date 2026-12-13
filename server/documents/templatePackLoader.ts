@@ -186,10 +186,10 @@ export function packToVisualDocumentTemplate(
     customizableProperties: m.customizableProperties,
     supportedComponents: m.supportedComponents,
     previewAssets: {
-      coverThumbnail: `/api/visual-designs/${m.id}/pages/1.png`,
+      coverThumbnail: `/visual-design-previews/${m.id}/page-1.jpg`,
       interiorThumbnails: [
-        `/api/visual-designs/${m.id}/pages/2.png`,
-        `/api/visual-designs/${m.id}/pages/3.png`,
+        `/visual-design-previews/${m.id}/page-2.jpg`,
+        `/visual-design-previews/${m.id}/page-3.jpg`,
       ],
       previewDocument: `/api/visual-designs/${m.id}/preview.pdf`,
     },
