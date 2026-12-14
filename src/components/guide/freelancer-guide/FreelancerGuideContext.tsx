@@ -14,6 +14,10 @@ import {
   findBestGuideStepForPath,
 } from "./freelancerGuideData";
 import {
+  isScreenshotCached,
+  preloadGuideScreenshots,
+} from "../shared/GuideScreenshotStage";
+import {
   createDefaultGuideProgress,
   fetchRoleGuideProgress,
   loadAuthAttentionAck,
@@ -45,10 +49,12 @@ export interface FreelancerGuideContextValue {
   isExpanded: boolean;
   isTocOpen: boolean;
   isPlaying: boolean;
+  isCurrentImageLoaded: boolean;
   isHelpPulsing: boolean;
   showOnboardingTooltip: boolean;
   welcomeMessage: string;
   triggerRef: React.RefObject<HTMLButtonElement | null>;
+  setCurrentImageLoaded: (ready: boolean) => void;
   openGuide: (opts?: {
     stepIndex?: number;
     matchCurrentPage?: boolean;
@@ -106,6 +112,7 @@ export const FreelancerGuideProvider: React.FC<FreelancerGuideProviderProps> = (
   const [viewMode, setViewMode] = useState<GuideViewMode>("tour");
   const [activeLevel, setActiveLevelState] = useState<GuideLearningLevel | "all">("all");
   const [activeAnnotationIndex, setActiveAnnotationIndex] = useState(0);
+  const [isCurrentImageLoaded, setCurrentImageLoaded] = useState(false);
   const [isHelpPulsing, setIsHelpPulsing] = useState(false);
   const [showOnboardingTooltip, setShowOnboardingTooltip] = useState(false);
 
@@ -233,11 +240,15 @@ export const FreelancerGuideProvider: React.FC<FreelancerGuideProviderProps> = (
   const goToStep = useCallback(
     (index: number) => {
       const clamped = Math.max(0, Math.min(steps.length - 1, index));
+      const targetStep = steps[clamped];
       setViewMode("tour");
       setActiveAnnotationIndex(0);
+      setCurrentImageLoaded(
+        targetStep ? isScreenshotCached(targetStep.screenshotUrl) : false
+      );
       markStepSeen(clamped);
     },
-    [steps.length, markStepSeen]
+    [steps, markStepSeen]
   );
 
   const setActiveLevel = useCallback(
@@ -403,8 +414,22 @@ export const FreelancerGuideProvider: React.FC<FreelancerGuideProviderProps> = (
     goToStep(matched);
   }, [currentPath, goToStep]);
 
+  // Preload current + upcoming Freelancer screenshots immediately when opened
   useEffect(() => {
-    if (!isOpen || !isPlaying || viewMode !== "tour") return;
+    if (!isAuthorizedFreelancer || !isOpen) return;
+    const idx = progress.currentStepIndex;
+    const priorityUrls = [
+      steps[idx]?.screenshotUrl,
+      steps[idx + 1]?.screenshotUrl,
+      steps[idx + 2]?.screenshotUrl,
+      steps[idx + 3]?.screenshotUrl,
+      ...steps.map((s) => s.screenshotUrl),
+    ].filter((u): u is string => Boolean(u));
+    preloadGuideScreenshots(priorityUrls);
+  }, [isAuthorizedFreelancer, isOpen, progress.currentStepIndex, steps]);
+
+  useEffect(() => {
+    if (!isOpen || !isPlaying || viewMode !== "tour" || !isCurrentImageLoaded) return;
     const step = steps[progress.currentStepIndex];
     if (!step) {
       setIsPlaying(false);
@@ -429,6 +454,7 @@ export const FreelancerGuideProvider: React.FC<FreelancerGuideProviderProps> = (
     activeAnnotationIndex,
     filteredStepIndices,
     goToStep,
+    isCurrentImageLoaded,
     isOpen,
     isPlaying,
     progress.currentStepIndex,
@@ -455,10 +481,12 @@ export const FreelancerGuideProvider: React.FC<FreelancerGuideProviderProps> = (
       isExpanded,
       isTocOpen,
       isPlaying,
+      isCurrentImageLoaded,
       isHelpPulsing,
       showOnboardingTooltip,
       welcomeMessage: FREELANCER_WELCOME_MESSAGE,
       triggerRef,
+      setCurrentImageLoaded,
       openGuide,
       closeGuide,
       setViewMode,
@@ -492,6 +520,7 @@ export const FreelancerGuideProvider: React.FC<FreelancerGuideProviderProps> = (
       isOpen,
       isPlaying,
       isTocOpen,
+      isCurrentImageLoaded,
       jumpToCurrentScreen,
       nextStep,
       openGuide,

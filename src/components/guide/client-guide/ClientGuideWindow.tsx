@@ -50,6 +50,7 @@ export const ClientGuideWindow: React.FC<ClientGuideWindowProps> = ({
     isTocOpen,
     isPlaying,
     welcomeMessage,
+    setCurrentImageLoaded,
     closeGuide,
     setViewMode,
     setActiveLevel,
@@ -528,6 +529,7 @@ export const ClientGuideWindow: React.FC<ClientGuideWindowProps> = ({
                     step={currentStep}
                     activeAnnotationIndex={activeAnnotationIndex}
                     onSelectAnnotation={setAnnotationIndex}
+                    onImageReadyChange={setCurrentImageLoaded}
                     accent="mor"
                   />
 

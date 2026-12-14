@@ -1,13 +1,44 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
-import { AlertCircle, MousePointer2, ZoomIn, ZoomOut } from "lucide-react";
+import { AlertCircle, MousePointer2, RefreshCw, ZoomIn, ZoomOut } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { GuideAnnotation, GuideStep } from "./guideTypes";
+
+const LOADED_SCREENSHOT_URLS = new Set<string>();
+const IN_FLIGHT_PRELOADS = new Set<string>();
+
+export function isScreenshotCached(url: string): boolean {
+  return LOADED_SCREENSHOT_URLS.has(url);
+}
+
+export function preloadGuideScreenshots(urls: string[]): void {
+  if (typeof window === "undefined" || typeof Image === "undefined") return;
+  for (const raw of urls) {
+    const url = (raw || "").trim();
+    if (!url || LOADED_SCREENSHOT_URLS.has(url) || IN_FLIGHT_PRELOADS.has(url)) {
+      continue;
+    }
+    IN_FLIGHT_PRELOADS.add(url);
+    const img = new Image();
+    img.decoding = "async";
+    img.onload = () => {
+      IN_FLIGHT_PRELOADS.delete(url);
+      if (img.naturalWidth > 0) {
+        LOADED_SCREENSHOT_URLS.add(url);
+      }
+    };
+    img.onerror = () => {
+      IN_FLIGHT_PRELOADS.delete(url);
+    };
+    img.src = url;
+  }
+}
 
 interface GuideScreenshotStageProps {
   step: GuideStep;
   activeAnnotationIndex: number;
   onSelectAnnotation: (index: number) => void;
+  onImageReadyChange?: (ready: boolean) => void;
   accent?: "haldi" | "mor";
 }
 
@@ -15,16 +46,31 @@ export const GuideScreenshotStage: React.FC<GuideScreenshotStageProps> = ({
   step,
   activeAnnotationIndex,
   onSelectAnnotation,
+  onImageReadyChange,
   accent = "haldi",
 }) => {
   const reducedMotion = useReducedMotion();
-  const [imgState, setImgState] = useState<"loading" | "loaded" | "error">("loading");
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const [retryKey, setRetryKey] = useState(0);
+  const [imgState, setImgState] = useState<"loading" | "loaded" | "error">(() =>
+    LOADED_SCREENSHOT_URLS.has(step.screenshotUrl) ? "loaded" : "loading"
+  );
   const [zoomed, setZoomed] = useState(false);
 
   useEffect(() => {
-    setImgState("loading");
     setZoomed(false);
-  }, [step.screenshotUrl]);
+    const alreadyReady =
+      LOADED_SCREENSHOT_URLS.has(step.screenshotUrl) ||
+      Boolean(imgRef.current?.complete && imgRef.current.naturalWidth > 0);
+    if (alreadyReady) {
+      LOADED_SCREENSHOT_URLS.add(step.screenshotUrl);
+      setImgState("loaded");
+      onImageReadyChange?.(true);
+    } else {
+      setImgState("loading");
+      onImageReadyChange?.(false);
+    }
+  }, [step.screenshotUrl, retryKey, onImageReadyChange]);
 
   const activeAnnotation: GuideAnnotation | undefined =
     step.annotations[activeAnnotationIndex] ?? step.annotations[0];
@@ -41,7 +87,10 @@ export const GuideScreenshotStage: React.FC<GuideScreenshotStageProps> = ({
         )}
       >
         {imgState === "loading" && (
-          <div className="absolute inset-0 flex items-center justify-center bg-cream-2 font-mono text-[11px] font-bold uppercase text-ink/60">
+          <div
+            data-testid="guide-preview-loading"
+            className="absolute inset-0 z-10 flex items-center justify-center bg-cream-2 font-mono text-[11px] font-bold uppercase text-ink/60"
+          >
             Loading screen preview...
           </div>
         )}
@@ -55,6 +104,14 @@ export const GuideScreenshotStage: React.FC<GuideScreenshotStageProps> = ({
             <p className="font-mono text-[10px] text-ink/65">
               Expected asset: {step.screenshotUrl}
             </p>
+            <button
+              type="button"
+              onClick={() => setRetryKey((k) => k + 1)}
+              className="br-btn br-btn-ghost mt-1 px-3 py-1 text-[10px]"
+            >
+              <RefreshCw size={11} />
+              <span>Retry Preview</span>
+            </button>
           </div>
         ) : (
           <div
@@ -65,11 +122,21 @@ export const GuideScreenshotStage: React.FC<GuideScreenshotStageProps> = ({
             }}
           >
             <img
+              ref={imgRef}
+              key={`${step.screenshotUrl}-${retryKey}`}
               src={step.screenshotUrl}
               alt={step.screenshotAlt}
-              loading="lazy"
-              onLoad={() => setImgState("loaded")}
-              onError={() => setImgState("error")}
+              loading="eager"
+              decoding="async"
+              onLoad={() => {
+                LOADED_SCREENSHOT_URLS.add(step.screenshotUrl);
+                setImgState("loaded");
+                onImageReadyChange?.(true);
+              }}
+              onError={() => {
+                setImgState("error");
+                onImageReadyChange?.(false);
+              }}
               className="block h-auto w-full select-none"
             />
 

@@ -52,6 +52,7 @@ export const FreelancerGuideWindow: React.FC<FreelancerGuideWindowProps> = ({
     isTocOpen,
     isPlaying,
     welcomeMessage,
+    setCurrentImageLoaded,
     closeGuide,
     setViewMode,
     setActiveLevel,
@@ -534,6 +535,7 @@ export const FreelancerGuideWindow: React.FC<FreelancerGuideWindowProps> = ({
                     step={currentStep}
                     activeAnnotationIndex={activeAnnotationIndex}
                     onSelectAnnotation={setAnnotationIndex}
+                    onImageReadyChange={setCurrentImageLoaded}
                     accent="haldi"
                   />
 
