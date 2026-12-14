@@ -65,6 +65,69 @@ type ActiveAuthAction = "email" | "google" | "github" | "demo" | null;
 const DEMO_ACCOUNT_EMAIL = "shubham392007@gmail.com";
 const DEMO_ACCOUNT_PASSWORD = "Shubham@392007";
 
+type DemoAccount = {
+  name: string;
+  email: string;
+  password: string;
+  role: "freelancer" | "client";
+};
+
+const FREELANCER_DEMO_ACCOUNTS: DemoAccount[] = [
+  {
+    name: "Shubham Pokale",
+    email: "shubham392007@gmail.com",
+    password: DEMO_ACCOUNT_PASSWORD,
+    role: "freelancer",
+  },
+  {
+    name: "Rajveer Labde",
+    email: "shub392007@gmail.com",
+    password: DEMO_ACCOUNT_PASSWORD,
+    role: "freelancer",
+  },
+];
+
+const CLIENT_DEMO_ACCOUNTS: DemoAccount[] = [
+  {
+    name: "Om Ukarde",
+    email: "shubhamprojectuse392007@gmail.com",
+    password: DEMO_ACCOUNT_PASSWORD,
+    role: "client",
+  },
+  {
+    name: "Pranit Mali",
+    email: "shubhamprojectuse2@gmail.com",
+    password: DEMO_ACCOUNT_PASSWORD,
+    role: "client",
+  },
+];
+
+const DEMO_ACCOUNT_SECTIONS: Array<{
+  id: "freelancer" | "client";
+  title: string;
+  badgeClass: string;
+  hoverClass: string;
+  Icon: typeof BriefcaseBusiness;
+  accounts: DemoAccount[];
+}> = [
+  {
+    id: "freelancer",
+    title: "Freelancer Demo Accounts",
+    badgeClass: "bg-haldi text-ink",
+    hoverClass: "hover:bg-haldi/35",
+    Icon: BriefcaseBusiness,
+    accounts: FREELANCER_DEMO_ACCOUNTS,
+  },
+  {
+    id: "client",
+    title: "Client Demo Accounts",
+    badgeClass: "bg-mor text-white",
+    hoverClass: "hover:bg-mor/15",
+    Icon: Building2,
+    accounts: CLIENT_DEMO_ACCOUNTS,
+  },
+];
+
 const GoogleIcon: React.FC = () => (
   <svg aria-hidden="true" className="h-4 w-4 shrink-0" viewBox="0 0 24 24">
     <path
@@ -144,6 +207,7 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [focusedField, setFocusedField] = useState<AuthFocusedField>(null);
   const [activeAction, setActiveAction] = useState<ActiveAuthAction>(null);
+  const [activeDemoEmail, setActiveDemoEmail] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [pendingVerifyEmail, setPendingVerifyEmail] = useState<string | null>(null);
@@ -213,16 +277,22 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
     }
   };
 
-  const handleDemoLogin = async () => {
+  const handleDemoLogin = async (
+    account: Pick<DemoAccount, "email" | "password"> = {
+      email: DEMO_ACCOUNT_EMAIL,
+      password: DEMO_ACCOUNT_PASSWORD,
+    }
+  ) => {
     if (activeAction !== null) return;
     setError(null);
     setNotice(null);
     setActiveAction("demo");
+    setActiveDemoEmail(account.email);
 
     try {
       const data = await signInWithEmailPassword({
-        email: DEMO_ACCOUNT_EMAIL,
-        password: DEMO_ACCOUNT_PASSWORD,
+        email: account.email,
+        password: account.password,
       });
       if (data.session && mode !== "login" && mode !== "signup") {
         navigate(postAuthDestination, { replace: true });
@@ -231,6 +301,7 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
       setError(toSafeAuthErrorMessage(err, "login"));
     } finally {
       setActiveAction(null);
+      setActiveDemoEmail(null);
     }
   };
 
@@ -419,7 +490,7 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
             </Link>
             <button
               type="button"
-              onClick={handleDemoLogin}
+              onClick={() => void handleDemoLogin()}
               disabled={submitting}
               aria-label="Open Demo Account"
               className="br-btn br-btn-haldi px-3.5 py-2 text-xs"
@@ -803,6 +874,71 @@ export const AuthPage: React.FC<{ mode: AuthMode }> = ({ mode }) => {
                               : "Update Password"}
                     </span>
                   </button>
+                  {mode === "login" && (
+                    <div
+                      className="space-y-2.5 pt-1"
+                      data-testid="judge-demo-accounts"
+                    >
+                      {DEMO_ACCOUNT_SECTIONS.map((section) => {
+                        const SectionIcon = section.Icon;
+                        return (
+                          <div
+                            key={section.id}
+                            className="rounded-xl border-[1.5px] border-ink bg-cream-2 p-2.5"
+                          >
+                            <div className="mb-2 flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-ink">
+                                <span
+                                  className={cn(
+                                    "inline-flex h-5 w-5 items-center justify-center rounded-md border border-ink",
+                                    section.badgeClass
+                                  )}
+                                >
+                                  <SectionIcon size={11} />
+                                </span>
+                                {section.title}
+                              </span>
+                              <span className="font-mono text-[9px] uppercase tracking-wider text-ink-muted">
+                                1-Click Open
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              {section.accounts.map((account, idx) => {
+                                const isOpening =
+                                  activeAction === "demo" &&
+                                  activeDemoEmail === account.email;
+                                return (
+                                  <button
+                                    key={account.email}
+                                    type="button"
+                                    disabled={submitting}
+                                    onClick={() => void handleDemoLogin(account)}
+                                    className={cn(
+                                      "flex w-full items-center justify-between gap-2 rounded-lg border-[1.5px] border-ink bg-cream px-2.5 py-2 text-left transition-all hover:-translate-y-0.5 hover:shadow-[2px_2px_0px_0px_#141414] disabled:pointer-events-none disabled:opacity-50",
+                                      section.hoverClass
+                                    )}
+                                  >
+                                    <span className="min-w-0">
+                                      <span className="block truncate text-xs font-bold text-ink">
+                                        {idx + 1}. {account.name}
+                                      </span>
+                                      <span className="block truncate font-mono text-[10px] text-ink/60">
+                                        {isOpening ? "Opening..." : account.email}
+                                      </span>
+                                    </span>
+                                    <ArrowRight
+                                      size={13}
+                                      className="shrink-0 text-ink/70"
+                                    />
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                   {mode === "signup" && pendingVerifyEmail && (
                     <button
                       type="button"
