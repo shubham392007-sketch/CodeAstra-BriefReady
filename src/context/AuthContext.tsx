@@ -35,6 +35,7 @@ export interface AuthContextValue {
   authError: AuthErrorState | null;
   configured: boolean;
   passwordRecoveryActive: boolean;
+  lastSignInNonce: number;
   refreshSession: () => Promise<Session | null>;
   refreshProfile: () => Promise<FreelancerProfile | null>;
   signOut: () => Promise<void>;
@@ -50,6 +51,7 @@ const DEFAULT_SNAPSHOT: AuthSnapshot = {
   authStatus: isSupabaseBrowserConfigured ? "initializing" : "unauthenticated",
   authError: null,
   passwordRecoveryActive: false,
+  lastSignInNonce: 0,
 };
 
 const AuthContext = createContext<AuthContextValue>({

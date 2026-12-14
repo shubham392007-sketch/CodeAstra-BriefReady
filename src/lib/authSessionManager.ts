@@ -59,6 +59,7 @@ export interface AuthSnapshot {
   authStatus: AuthStatus;
   authError: AuthErrorState | null;
   passwordRecoveryActive: boolean;
+  lastSignInNonce: number;
 }
 
 export interface ProfileQueryResult {
@@ -160,6 +161,7 @@ export function createAuthSessionController(options: {
 
   let disposed = false;
   let hydrationSeq = 0;
+  let signInNonceCounter = 0;
   let inflightProfileForUser: { userId: string; promise: Promise<FreelancerProfile | null> } | null =
     null;
 
@@ -173,6 +175,7 @@ export function createAuthSessionController(options: {
     authStatus: client ? "initializing" : "unauthenticated",
     authError: null,
     passwordRecoveryActive: false,
+    lastSignInNonce: 0,
   };
 
   const emit = (patch: Partial<AuthSnapshot>) => {
@@ -194,12 +197,18 @@ export function createAuthSessionController(options: {
       authStatus: "unauthenticated",
       authError: null,
       passwordRecoveryActive: false,
+      lastSignInNonce: 0,
     });
   };
 
   const hydrateForSession = async (
     nextSession: Session | null,
-    opts?: { forceProfile?: boolean; verifyUser?: boolean; passwordRecovery?: boolean }
+    opts?: {
+      forceProfile?: boolean;
+      verifyUser?: boolean;
+      passwordRecovery?: boolean;
+      isFreshSignIn?: boolean;
+    }
   ): Promise<FreelancerProfile | null> => {
     if (disposed) return null;
     if (!client || !nextSession?.user?.id) {
@@ -222,6 +231,9 @@ export function createAuthSessionController(options: {
         loading: false,
         passwordRecoveryActive:
           opts?.passwordRecovery ?? state.passwordRecoveryActive,
+        lastSignInNonce: opts?.isFreshSignIn
+          ? ++signInNonceCounter
+          : state.lastSignInNonce,
       });
       return state.profile;
     }
@@ -300,6 +312,9 @@ export function createAuthSessionController(options: {
           isProfileLoading: false,
           authStatus: "authenticated",
           authError: null,
+          lastSignInNonce: opts?.isFreshSignIn
+            ? ++signInNonceCounter
+            : Math.max(1, state.lastSignInNonce || ++signInNonceCounter),
         });
         return validation.profile;
       } catch (err) {
@@ -369,7 +384,10 @@ export function createAuthSessionController(options: {
             return;
           }
           // SIGNED_IN / INITIAL_SESSION
-          void hydrateForSession(nextSession, { forceProfile: false });
+          void hydrateForSession(nextSession, {
+            forceProfile: false,
+            isFreshSignIn: event === "SIGNED_IN",
+          });
         },
         onError: (err) => {
           if (isInvalidSessionError(err)) {

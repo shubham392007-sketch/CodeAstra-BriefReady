@@ -18,7 +18,6 @@ import {
   FolderKanban,
   FolderOpen,
   GitBranch,
-  HelpCircle,
   History,
   LayoutDashboard,
   LayoutTemplate,
@@ -29,14 +28,15 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Settings,
-  ShieldCheck,
   Sparkles,
   UserRound,
   Users,
   X,
 } from "lucide-react";
 import { Logo } from "@/components/brand/Logo";
-import { PaperClipObj } from "@/components/brand/FreelancerObjects";
+import { FreelancerGuidePiP } from "@/components/guide/FreelancerGuidePiP";
+import { GuideProvider } from "@/components/guide/GuideContext";
+import { HelpTriggerButton } from "@/components/guide/HelpTriggerButton";
 import { useAuth } from "@/context/AuthContext";
 import { useProjects } from "@/context/ProjectContext";
 import { fetchSessionUser } from "@/lib/api";
@@ -265,7 +265,6 @@ export const AppLayout: React.FC = () => {
   });
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
-  const [helpOpen, setHelpOpen] = useState(false);
   const [sessionUser, setSessionUser] = useState<WorkspaceUser | null>(null);
   const [userLoading, setUserLoading] = useState(true);
   const [projectPickerOpen, setProjectPickerOpen] = useState(false);
@@ -299,7 +298,7 @@ export const AppLayout: React.FC = () => {
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
   }, [pathname]);
-  const { user: supabaseUser, signOut } = useAuth();
+  const { user: supabaseUser, session, lastSignInNonce, signOut } = useAuth();
   const {
     projects,
     activeProject,
@@ -585,6 +584,13 @@ export const AppLayout: React.FC = () => {
 
   return (
     <AppLayoutContext.Provider value={layoutCtx}>
+      <GuideProvider
+        role="freelancer"
+        userId={supabaseUser?.id ?? sessionUser?.id ?? null}
+        sessionToken={session?.access_token ?? null}
+        lastSignInNonce={lastSignInNonce}
+        currentPath={pathname}
+      >
       <div
         className={cn(
           "relative z-[1] flex w-full text-ink",
@@ -698,14 +704,7 @@ export const AppLayout: React.FC = () => {
                 </span>
               )}
 
-              <button
-                type="button"
-                onClick={() => setHelpOpen(true)}
-                aria-label="About BriefReady"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-full border-[1.5px] border-ink bg-cream text-ink hover:bg-haldi transition-colors"
-              >
-                <HelpCircle size={17} />
-              </button>
+              <HelpTriggerButton />
 
               {/* Dimensionally stable profile chip */}
               <div className="relative">
@@ -888,61 +887,15 @@ export const AppLayout: React.FC = () => {
         </div>
       )}
 
-      {/* Help Modal */}
-      {helpOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="help-modal-title"
-        >
-          <div className="relative w-full max-w-lg rounded-lg border-2 border-ink bg-cream p-6 shadow-card">
-            <PaperClipObj className="pointer-events-none absolute -top-4 right-8 h-8 w-5 rotate-12" />
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <span className="inline-flex items-center gap-1.5 rounded-[6px] border-[1.5px] border-ink bg-haldi px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-ink">
-                  <ShieldCheck size={12} /> BRIEFREADY WORKSPACE
-                </span>
-                <h2
-                  id="help-modal-title"
-                  className="mt-2 font-display text-2xl uppercase text-ink"
-                >
-                  HOW BRIEFREADY WORKS
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setHelpOpen(false)}
-                aria-label="Close help modal"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-md border-[1.5px] border-ink bg-cream-2 hover:bg-haldi"
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <div className="mt-4 space-y-3 font-ui text-sm text-ink/85">
-              <p className="rounded-md border-[1.5px] border-ink bg-cream-2 p-3 font-semibold text-ink">
-                &ldquo;Extract what is stated. Expose what is uncertain. Never
-                invent what is missing.&rdquo;
-              </p>
-              <p className="text-xs text-ink/80">
-                Each project stores its own Online (Sarvam AI) or Offline (Local
-                Ollama) configuration and preserves all sources, extracted
-                requirements, documents, templates, versions, and exports.
-              </p>
-            </div>
-            <div className="mt-5 flex justify-end">
-              <button
-                type="button"
-                onClick={() => setHelpOpen(false)}
-                className="br-btn br-btn-haldi px-5 py-2.5"
-              >
-                Got It
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Interactive Picture-in-Picture Freelancer Guide */}
+      <FreelancerGuidePiP
+        activeProjectId={effectiveProjectId}
+        onNavigateGuarded={(targetPath) =>
+          guardNavigation(() => navigate(targetPath))
+        }
+      />
 
+      </GuideProvider>
     </AppLayoutContext.Provider>
   );
 };

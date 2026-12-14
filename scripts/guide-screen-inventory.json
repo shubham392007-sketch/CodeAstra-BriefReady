@@ -1,0 +1,680 @@
+﻿[
+    {
+        "fileName":  "01-dashboard.jpg",
+        "routeLabel":  "/app/dashboard",
+        "url":  "http://localhost:5173/app/dashboard",
+        "bytes":  188508,
+        "measured":  {
+                         "helpTrigger":  {
+                                             "xPct":  85.69,
+                                             "yPct":  3.44,
+                                             "wPct":  2.5,
+                                             "hPct":  4
+                                         },
+                         "createProjectBtn":  {
+                                                  "xPct":  42.36,
+                                                  "yPct":  19.61,
+                                                  "wPct":  44.44,
+                                                  "hPct":  4.44
+                                              },
+                         "searchProjects":  {
+                                                "xPct":  31.25,
+                                                "yPct":  52.06,
+                                                "wPct":  22.22,
+                                                "hPct":  3.78
+                                            },
+                         "workspaceBtn":  {
+                                              "xPct":  51.28,
+                                              "yPct":  82.33,
+                                              "wPct":  10.91,
+                                              "hPct":  3.44
+                                          }
+                     },
+        "source":  "freelancer-guide-folder",
+        "sourceFile":  "Freelancer Guide/Screenshot 2026-12-14 130719.png"
+    },
+    {
+        "fileName":  "02-create-project-modal.jpg",
+        "routeLabel":  "/app/dashboard (Create Project Modal)",
+        "url":  "http://localhost:5173/app/dashboard",
+        "bytes":  164362,
+        "measured":  {
+                         "onlineOption":  {
+                                              "xPct":  39.65,
+                                              "yPct":  66.39,
+                                              "wPct":  19.86,
+                                              "hPct":  18.72
+                                          },
+                         "offlineOption":  {
+                                               "xPct":  60.35,
+                                               "yPct":  66.39,
+                                               "wPct":  19.86,
+                                               "hPct":  18.72
+                                           },
+                         "submitCreate":  {
+                                              "xPct":  65.97,
+                                              "yPct":  82.36,
+                                              "wPct":  11.11,
+                                              "hPct":  3.89
+                                          }
+                     },
+        "source":  "playwright-live-capture"
+    },
+    {
+        "fileName":  "03-all-projects.jpg",
+        "routeLabel":  "/app/projects",
+        "url":  "http://localhost:5173/app/projects",
+        "bytes":  185183,
+        "measured":  {
+                         "newProjectBtn":  {
+                                               "xPct":  92.41,
+                                               "yPct":  14.69,
+                                               "wPct":  10.73,
+                                               "hPct":  4.11
+                                           },
+                         "searchInput":  {
+                                             "xPct":  32.36,
+                                             "yPct":  28.28,
+                                             "wPct":  22.22,
+                                             "hPct":  3.78
+                                         },
+                         "sortSelect":  {
+                                            "xPct":  81.14,
+                                            "yPct":  28.28,
+                                            "wPct":  12.99,
+                                            "hPct":  3.44
+                                        },
+                         "openProjectBtn":  {
+                                                "xPct":  51.39,
+                                                "yPct":  54.44,
+                                                "wPct":  10.69,
+                                                "hPct":  3.44
+                                            }
+                     },
+        "source":  "freelancer-guide-folder",
+        "sourceFile":  "Freelancer Guide/Screenshot 2026-12-14 125908.png"
+    },
+    {
+        "fileName":  "04-analysis-history.jpg",
+        "routeLabel":  "/app/history",
+        "url":  "http://localhost:5173/app/history",
+        "bytes":  159528,
+        "measured":  {
+                         "firstOpenWorkspace":  {
+                                                    "xPct":  90.71,
+                                                    "yPct":  32.94,
+                                                    "wPct":  11.64,
+                                                    "hPct":  4.44
+                                                }
+                     },
+        "source":  "freelancer-guide-folder",
+        "sourceFile":  "Freelancer Guide/Screenshot 2026-12-14 125918.png"
+    },
+    {
+        "fileName":  "05-project-overview.jpg",
+        "routeLabel":  "/app/projects/prj_2d63dbc8-e8a",
+        "url":  "http://localhost:5173/app/projects/prj_2d63dbc8-e8a",
+        "bytes":  180918,
+        "measured":  {
+                         "nextWorkspaceBtn":  {
+                                                  "xPct":  63.81,
+                                                  "yPct":  12.14,
+                                                  "wPct":  21.35,
+                                                  "hPct":  4
+                                              },
+                         "onlineCard":  {
+                                            "xPct":  28.54,
+                                            "yPct":  47.17,
+                                            "wPct":  13.74,
+                                            "hPct":  21.33
+                                        },
+                         "offlineCard":  {
+                                             "xPct":  43.12,
+                                             "yPct":  47.17,
+                                             "wPct":  13.74,
+                                             "hPct":  21.33
+                                         },
+                         "sourceViewerBtn":  {
+                                                 "xPct":  87.18,
+                                                 "yPct":  40.06,
+                                                 "wPct":  10.63,
+                                                 "hPct":  3
+                                             }
+                     },
+        "source":  "freelancer-guide-folder",
+        "sourceFile":  "Freelancer Guide/Screenshot 2026-12-14 125928.png"
+    },
+    {
+        "fileName":  "06-requirement-workspace-sources.jpg",
+        "routeLabel":  "/app/workspace/prj_2d63dbc8-e8a",
+        "url":  "http://localhost:5173/app/workspace/prj_2d63dbc8-e8a",
+        "bytes":  144623,
+        "measured":  {
+                         "pasteTab":  null,
+                         "uploadTab":  null,
+                         "reRunBtn":  {
+                                          "xPct":  90.98,
+                                          "yPct":  13.25,
+                                          "wPct":  13.59,
+                                          "hPct":  4
+                                      },
+                         "addMessageBtn":  null
+                     },
+        "source":  "freelancer-guide-folder",
+        "sourceFile":  "Freelancer Guide/Screenshot 2026-12-14 125944.png"
+    },
+    {
+        "fileName":  "07-requirement-inspector.jpg",
+        "routeLabel":  "/app/workspace/prj_2d63dbc8-e8a (Inspector)",
+        "url":  "http://localhost:5173/app/workspace/prj_2d63dbc8-e8a",
+        "bytes":  198927,
+        "measured":  {
+                         "firstReqCard":  {
+                                              "xPct":  58.75,
+                                              "yPct":  10.75,
+                                              "wPct":  22.04,
+                                              "hPct":  9.83
+                                          },
+                         "markReviewedBtn":  {
+                                                 "xPct":  58.75,
+                                                 "yPct":  10.75,
+                                                 "wPct":  22.04,
+                                                 "hPct":  9.83
+                                             },
+                         "acceptBtn":  {
+                                           "xPct":  79.55,
+                                           "yPct":  78.06,
+                                           "wPct":  10.95,
+                                           "hPct":  3
+                                       },
+                         "nextClarificationsBtn":  null
+                     },
+        "source":  "playwright-live-capture"
+    },
+    {
+        "fileName":  "08-clarification-centre.jpg",
+        "routeLabel":  "/app/clarifications/prj_2d63dbc8-e8a",
+        "url":  "http://localhost:5173/app/clarifications/prj_2d63dbc8-e8a",
+        "bytes":  178481,
+        "measured":  {
+                         "copyAllBtn":  {
+                                            "xPct":  62.06,
+                                            "yPct":  15.81,
+                                            "wPct":  14.24,
+                                            "hPct":  4
+                                        },
+                         "recordResponseBtn":  {
+                                                   "xPct":  48.52,
+                                                   "yPct":  68.94,
+                                                   "wPct":  10.86,
+                                                   "hPct":  3
+                                               },
+                         "nextBriefBtn":  {
+                                              "xPct":  91.12,
+                                              "yPct":  15.81,
+                                              "wPct":  13.32,
+                                              "hPct":  4
+                                          },
+                         "searchFilter":  {
+                                              "xPct":  43.06,
+                                              "yPct":  40.5,
+                                              "wPct":  43.89,
+                                              "hPct":  3.33
+                                          }
+                     },
+        "source":  "freelancer-guide-folder",
+        "sourceFile":  "Freelancer Guide/Screenshot 2026-12-14 125956.png"
+    },
+    {
+        "fileName":  "09-brief-studio.jpg",
+        "routeLabel":  "/app/brief/prj_2d63dbc8-e8a",
+        "url":  "http://localhost:5173/app/brief/prj_2d63dbc8-e8a",
+        "bytes":  229341,
+        "measured":  {
+                         "saveBriefBtn":  {
+                                              "xPct":  72.44,
+                                              "yPct":  13.25,
+                                              "wPct":  9.18,
+                                              "hPct":  4
+                                          },
+                         "generateDocBtn":  {
+                                                "xPct":  80.44,
+                                                "yPct":  18.36,
+                                                "wPct":  14.25,
+                                                "hPct":  4
+                                            },
+                         "evidenceInspector":  {
+                                                   "xPct":  85.39,
+                                                   "yPct":  30.39,
+                                                   "wPct":  22.27,
+                                                   "hPct":  3.11
+                                               },
+                         "addSectionBtn":  {
+                                               "xPct":  27.3,
+                                               "yPct":  49.83,
+                                               "wPct":  9.61,
+                                               "hPct":  3
+                                           }
+                     },
+        "source":  "freelancer-guide-folder",
+        "sourceFile":  "Freelancer Guide/Screenshot 2026-12-14 130006.png"
+    },
+    {
+        "fileName":  "10-brief-preview.jpg",
+        "routeLabel":  "/app/brief/prj_2d63dbc8-e8a (Preview)",
+        "url":  "http://localhost:5173/app/brief/prj_2d63dbc8-e8a",
+        "bytes":  231783,
+        "measured":  {
+                         "pdfExportBtn":  {
+                                              "xPct":  34.36,
+                                              "yPct":  32.36,
+                                              "wPct":  3.47,
+                                              "hPct":  2.78
+                                          },
+                         "shareChatBtn":  {
+                                              "xPct":  53.15,
+                                              "yPct":  32.36,
+                                              "wPct":  9.94,
+                                              "hPct":  2.94
+                                          },
+                         "nextExportCentre":  {
+                                                  "xPct":  90.44,
+                                                  "yPct":  13.25,
+                                                  "wPct":  14.67,
+                                                  "hPct":  4
+                                              }
+                     },
+        "source":  "playwright-live-capture"
+    },
+    {
+        "fileName":  "11-document-studio.jpg",
+        "routeLabel":  "/app/projects/prj_2d63dbc8-e8a/documents",
+        "url":  "http://localhost:5173/app/projects/prj_2d63dbc8-e8a/documents",
+        "bytes":  206147,
+        "measured":  {
+                         "createDocBtn":  {
+                                              "xPct":  59.37,
+                                              "yPct":  18.03,
+                                              "wPct":  13.24,
+                                              "hPct":  3.56
+                                          },
+                         "browseTemplatesBtn":  {
+                                                    "xPct":  58.55,
+                                                    "yPct":  13.58,
+                                                    "wPct":  11.61,
+                                                    "hPct":  3.44
+                                                },
+                         "importDocBtn":  {
+                                              "xPct":  72.69,
+                                              "yPct":  13.58,
+                                              "wPct":  15.54,
+                                              "hPct":  3.56
+                                          },
+                         "openDocBtn":  {
+                                            "xPct":  23.58,
+                                            "yPct":  55.17,
+                                            "wPct":  4.39,
+                                            "hPct":  3
+                                        }
+                     },
+        "source":  "freelancer-guide-folder",
+        "sourceFile":  "Freelancer Guide/Screenshot 2026-12-14 130059.png"
+    },
+    {
+        "fileName":  "12-create-document-wizard.jpg",
+        "routeLabel":  "/app/documents (Create Document Wizard)",
+        "url":  "http://localhost:5173/app/projects/prj_2d63dbc8-e8a/documents",
+        "bytes":  153058,
+        "measured":  {
+                         "wizardStep1":  {
+                                             "xPct":  18.94,
+                                             "yPct":  15.03,
+                                             "wPct":  5.38,
+                                             "hPct":  2.67
+                                         },
+                         "wizardNext":  {
+                                            "xPct":  80.95,
+                                            "yPct":  92.33,
+                                            "wPct":  5.59,
+                                            "hPct":  3.56
+                                        }
+                     },
+        "source":  "playwright-live-capture"
+    },
+    {
+        "fileName":  "13-template-gallery-featured.jpg",
+        "routeLabel":  "/app/templates",
+        "url":  "http://localhost:5173/app/templates",
+        "bytes":  174849,
+        "measured":  {
+                         "createTemplateBtn":  {
+                                                   "xPct":  91.43,
+                                                   "yPct":  14.69,
+                                                   "wPct":  12.7,
+                                                   "hPct":  3.56
+                                               },
+                         "featuredPreviewBtn":  {
+                                                    "xPct":  69.86,
+                                                    "yPct":  72.44,
+                                                    "wPct":  7.76,
+                                                    "hPct":  3.44
+                                                },
+                         "featuredCustomizeBtn":  {
+                                                      "xPct":  78.85,
+                                                      "yPct":  72.44,
+                                                      "wPct":  9.1,
+                                                      "hPct":  3.44
+                                                  },
+                         "featuredSelectBtn":  {
+                                                   "xPct":  89.52,
+                                                   "yPct":  72.44,
+                                                   "wPct":  11.13,
+                                                   "hPct":  3.44
+                                               }
+                     },
+        "source":  "freelancer-guide-folder",
+        "sourceFile":  "Freelancer Guide/Screenshot 2026-12-14 130112.png"
+    },
+    {
+        "fileName":  "14-template-gallery-collection.jpg",
+        "routeLabel":  "/app/templates (All Designs)",
+        "url":  "http://localhost:5173/app/templates",
+        "bytes":  201668,
+        "measured":  {
+                         "allVisualDesigns":  {
+                                                  "xPct":  58.96,
+                                                  "yPct":  24.06,
+                                                  "wPct":  77.64,
+                                                  "hPct":  3.56
+                                              },
+                         "cardPreviewBtn":  {
+                                                "xPct":  69.86,
+                                                "yPct":  10.22,
+                                                "wPct":  7.76,
+                                                "hPct":  3.44
+                                            },
+                         "cardSelectBtn":  {
+                                               "xPct":  89.52,
+                                               "yPct":  10.22,
+                                               "wPct":  11.13,
+                                               "hPct":  3.44
+                                           }
+                     },
+        "source":  "freelancer-guide-folder",
+        "sourceFile":  "Freelancer Guide/Screenshot 2026-12-14 130121.png"
+    },
+    {
+        "fileName":  "15-template-designer.jpg",
+        "routeLabel":  "/app/templates/new",
+        "url":  "http://localhost:5173/app/templates/new",
+        "bytes":  150263,
+        "measured":  {
+                         "saveTemplateBtn":  {
+                                                 "xPct":  89.83,
+                                                 "yPct":  14.69,
+                                                 "wPct":  15.89,
+                                                 "hPct":  3.56
+                                             }
+                     },
+        "source":  "playwright-live-capture"
+    },
+    {
+        "fileName":  "16-pdf-editor-library.jpg",
+        "routeLabel":  "/app/pdf-editor",
+        "url":  "http://localhost:5173/app/pdf-editor/prj_2d63dbc8-e8a",
+        "bytes":  113786,
+        "measured":  {
+                         "uploadPdfDropzone":  {
+                                                   "xPct":  58.96,
+                                                   "yPct":  36.61,
+                                                   "wPct":  71.81,
+                                                   "hPct":  4
+                                               },
+                         "visualDocsSection":  {
+                                                   "xPct":  58.96,
+                                                   "yPct":  51.94,
+                                                   "wPct":  77.64,
+                                                   "hPct":  3.56
+                                               }
+                     },
+        "source":  "playwright-live-capture"
+    },
+    {
+        "fileName":  "17-advanced-pdf-editor.jpg",
+        "routeLabel":  "/app/pdf-editor/doc_defad915-975",
+        "url":  "http://localhost:5173/app/pdf-editor/doc_68231c7a-9ab",
+        "bytes":  187247,
+        "measured":  {
+                         "insertTab":  {
+                                           "xPct":  28.05,
+                                           "yPct":  12.72,
+                                           "wPct":  5.25,
+                                           "hPct":  3.11
+                                       },
+                         "saveBtn":  {
+                                         "xPct":  84.67,
+                                         "yPct":  8.11,
+                                         "wPct":  5.91,
+                                         "hPct":  3.56
+                                     },
+                         "exportBtn":  {
+                                           "xPct":  91.8,
+                                           "yPct":  8.11,
+                                           "wPct":  7.24,
+                                           "hPct":  3.56
+                                       },
+                         "previewToggle":  {
+                                               "xPct":  78.05,
+                                               "yPct":  8.11,
+                                               "wPct":  5.78,
+                                               "hPct":  3.11
+                                           }
+                     },
+        "source":  "freelancer-guide-folder",
+        "sourceFile":  "Freelancer Guide/Screenshot 2026-12-14 130208.png"
+    },
+    {
+        "fileName":  "18-export-centre.jpg",
+        "routeLabel":  "/app/exports",
+        "url":  "http://localhost:5173/app/exports",
+        "bytes":  179290,
+        "measured":  {
+                         "docExportTab":  {
+                                              "xPct":  26.11,
+                                              "yPct":  29.28,
+                                              "wPct":  11.11,
+                                              "hPct":  3.56
+                                          },
+                         "dataExportTab":  {
+                                               "xPct":  38.22,
+                                               "yPct":  29.28,
+                                               "wPct":  13.11,
+                                               "hPct":  3.56
+                                           },
+                         "zipBundleTab":  {
+                                              "xPct":  49.08,
+                                              "yPct":  29.28,
+                                              "wPct":  8.61,
+                                              "hPct":  3.56
+                                          },
+                         "pdfFormatCard":  {
+                                               "xPct":  27.46,
+                                               "yPct":  68.36,
+                                               "wPct":  14.64,
+                                               "hPct":  21.72
+                                           }
+                     },
+        "source":  "freelancer-guide-folder",
+        "sourceFile":  "Freelancer Guide/Screenshot 2026-12-14 130225.png"
+    },
+    {
+        "fileName":  "19-version-history.jpg",
+        "routeLabel":  "/app/versions",
+        "url":  "http://localhost:5173/app/versions",
+        "bytes":  172675,
+        "measured":  {
+                         "openAdvancedEditorBtn":  {
+                                                       "xPct":  76.84,
+                                                       "yPct":  31.61,
+                                                       "wPct":  16.1,
+                                                       "hPct":  3
+                                                   },
+                         "restoreBtn":  {
+                                            "xPct":  32.66,
+                                            "yPct":  51.17,
+                                            "wPct":  7.16,
+                                            "hPct":  2.56
+                                        },
+                         "compareTab":  {
+                                            "xPct":  69.06,
+                                            "yPct":  41.64,
+                                            "wPct":  9,
+                                            "hPct":  2.72
+                                        },
+                         "exportBtn":  {
+                                           "xPct":  40.13,
+                                           "yPct":  51.17,
+                                           "wPct":  6.68,
+                                           "hPct":  2.56
+                                       }
+                     },
+        "source":  "freelancer-guide-folder",
+        "sourceFile":  "Freelancer Guide/Screenshot 2026-12-14 130306.png"
+    },
+    {
+        "fileName":  "20-marketplace.jpg",
+        "routeLabel":  "/app/marketplace",
+        "url":  "http://localhost:5173/app/marketplace",
+        "bytes":  201496,
+        "measured":  {
+                         "postProjectBtn":  {
+                                                "xPct":  91.79,
+                                                "yPct":  14.69,
+                                                "wPct":  11.97,
+                                                "hPct":  4.11
+                                            },
+                         "myListingsTab":  {
+                                               "xPct":  36.85,
+                                               "yPct":  28.61,
+                                               "wPct":  7.92,
+                                               "hPct":  4
+                                           },
+                         "myApplicationsTab":  {
+                                                   "xPct":  46.49,
+                                                   "yPct":  28.61,
+                                                   "wPct":  10.25,
+                                                   "hPct":  4
+                                               },
+                         "searchListings":  {
+                                                "xPct":  72.64,
+                                                "yPct":  28.61,
+                                                "wPct":  17.78,
+                                                "hPct":  4
+                                            }
+                     },
+        "source":  "freelancer-guide-folder",
+        "sourceFile":  "Freelancer Guide/Screenshot 2026-12-14 130322.png"
+    },
+    {
+        "fileName":  "21-marketplace-listing-detail.jpg",
+        "routeLabel":  "/app/marketplace/mkt_3494f53f-b44a-4806-87cc-b842470a390c",
+        "url":  "http://localhost:5173/app/marketplace/mkt_3494f53f-b44a-4806-87cc-b842470a390c",
+        "bytes":  99046,
+        "measured":  {
+                         "backBtn":  {
+                                         "xPct":  90.12,
+                                         "yPct":  14.69,
+                                         "wPct":  15.32,
+                                         "hPct":  4.11
+                                     }
+                     },
+        "source":  "playwright-live-capture"
+    },
+    {
+        "fileName":  "22-messages.jpg",
+        "routeLabel":  "/app/messages",
+        "url":  "http://localhost:5173/app/messages",
+        "bytes":  81435,
+        "measured":  {
+                         "messagesHeading":  {
+                                                 "xPct":  58.96,
+                                                 "yPct":  14.5,
+                                                 "wPct":  77.64,
+                                                 "hPct":  4.44
+                                             }
+                     },
+        "source":  "playwright-live-capture"
+    },
+    {
+        "fileName":  "23-freelancer-profile.jpg",
+        "routeLabel":  "/app/profile",
+        "url":  "http://localhost:5173/app/profile",
+        "bytes":  186812,
+        "measured":  {
+                         "profilePreview":  {
+                                                "xPct":  85.97,
+                                                "yPct":  27.89,
+                                                "wPct":  20.56,
+                                                "hPct":  1.67
+                                            },
+                         "headlineInput":  {
+                                               "xPct":  34.06,
+                                               "yPct":  39.89,
+                                               "wPct":  23.68,
+                                               "hPct":  4.67
+                                           }
+                     },
+        "source":  "freelancer-guide-folder",
+        "sourceFile":  "Freelancer Guide/Screenshot 2026-12-14 130335.png"
+    },
+    {
+        "fileName":  "24-collaboration-members.jpg",
+        "routeLabel":  "/app/team",
+        "url":  "http://localhost:5173/app/team",
+        "bytes":  156598,
+        "measured":  {
+                         "inviteMemberBtn":  {
+                                                 "xPct":  92.1,
+                                                 "yPct":  14.69,
+                                                 "wPct":  11.35,
+                                                 "hPct":  4.11
+                                             },
+                         "membersTable":  {
+                                              "xPct":  37.41,
+                                              "yPct":  58.5,
+                                              "wPct":  34.53,
+                                              "hPct":  3.56
+                                          }
+                     },
+        "source":  "freelancer-guide-folder",
+        "sourceFile":  "Freelancer Guide/Screenshot 2026-12-14 130346.png"
+    },
+    {
+        "fileName":  "25-settings-preferences.jpg",
+        "routeLabel":  "/app/settings",
+        "url":  "http://localhost:5173/app/settings",
+        "bytes":  148032,
+        "measured":  {
+                         "profileTab":  {
+                                            "xPct":  29.22,
+                                            "yPct":  29.06,
+                                            "wPct":  18.16,
+                                            "hPct":  4.44
+                                        },
+                         "aiPrefsTab":  {
+                                            "xPct":  29.22,
+                                            "yPct":  38.94,
+                                            "wPct":  18.16,
+                                            "hPct":  4.22
+                                        },
+                         "saveChangesBtn":  {
+                                                "xPct":  92.18,
+                                                "yPct":  15.81,
+                                                "wPct":  11.19,
+                                                "hPct":  3.56
+                                            }
+                     },
+        "source":  "freelancer-guide-folder",
+        "sourceFile":  "Freelancer Guide/Screenshot 2026-12-14 130357.png"
+    }
+]

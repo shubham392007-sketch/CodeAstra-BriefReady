@@ -286,3 +286,27 @@ html[data-custom-cursor="active"] [contenteditable="true"] {
     width: 100% !important;
   }
 }
+
+@keyframes br-help-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(242, 223, 63, 0.9), 2px 2px 0 0 var(--ink);
+    background-color: var(--haldi);
+  }
+  50% {
+    box-shadow: 0 0 0 8px rgba(242, 223, 63, 0), 2px 2px 0 0 var(--ink);
+    background-color: #fff6a6;
+  }
+}
+
+.br-help-pulse {
+  animation: br-help-pulse 1.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .br-help-pulse {
+    animation: none !important;
+    box-shadow: 0 0 0 3px var(--haldi), 2px 2px 0 0 var(--ink);
+    background-color: var(--haldi);
+  }
+}
