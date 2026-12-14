@@ -159,20 +159,20 @@ export const ROUTE_CURSOR_MAP: Record<string, CursorAssetKey> = {
   "/reset-password": "stylus",
   "/verify-email": "stylus",
 
-  // Phase 1 & 2 App (entire working app uses the 3D USB Drive pointer)
-  "/app/dashboard": "usbDrive",
-  "/app/projects": "usbDrive",
-  "/app/history": "usbDrive",
-  "/app/exports": "usbDrive",
-  "/app/settings": "usbDrive",
-  "/app/workspace": "usbDrive",
-  "/app/clarifications": "usbDrive",
-  "/app/brief": "usbDrive",
+  // Phase 1 & 2 App (entire working app uses the 3D Pencil pointer)
+  "/app/dashboard": "pencil",
+  "/app/projects": "pencil",
+  "/app/history": "pencil",
+  "/app/exports": "pencil",
+  "/app/settings": "pencil",
+  "/app/workspace": "pencil",
+  "/app/clarifications": "pencil",
+  "/app/brief": "pencil",
 
   // Phase 3 App
-  "/app/documents": "usbDrive",
-  "/app/templates": "usbDrive",
-  "/app/pdf-editor": "usbDrive",
-  "/app/versions": "usbDrive",
-  "/app/team": "usbDrive",
+  "/app/documents": "pencil",
+  "/app/templates": "pencil",
+  "/app/pdf-editor": "pencil",
+  "/app/versions": "pencil",
+  "/app/team": "pencil",
 };

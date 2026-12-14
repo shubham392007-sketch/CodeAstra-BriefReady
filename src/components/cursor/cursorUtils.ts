@@ -7,8 +7,13 @@ import {
 
 export function getCursorForRoute(pathname: string): CursorAssetConfig {
   const normalized = pathname !== "/" ? pathname.replace(/\/+$/, "") : "/";
-  if (normalized === "/app" || normalized.startsWith("/app/")) {
-    return CURSOR_ASSETS.usbDrive;
+  if (
+    normalized === "/app" ||
+    normalized.startsWith("/app/") ||
+    normalized === "/client" ||
+    normalized.startsWith("/client/")
+  ) {
+    return CURSOR_ASSETS.pencil;
   }
   const key: CursorAssetKey | undefined = ROUTE_CURSOR_MAP[normalized];
   return CURSOR_ASSETS[key ?? "pencil"];
