@@ -37,6 +37,7 @@ import { chatIntelligenceRouter } from "./routes/chatIntelligence.js";
 import { clientRouter } from "./routes/client.js";
 import { conversationsRouter } from "./routes/conversations.js";
 import { documentsRouter } from "./routes/documents.js";
+import { guideRouter } from "./routes/guide.js";
 import { invitationsRouter } from "./routes/invitations.js";
 import { marketplaceRouter } from "./routes/marketplace.js";
 import { notificationsRouter } from "./routes/notifications.js";
@@ -679,6 +680,7 @@ export function createApp(options?: {
   app.use("/api/notifications", notificationsRouter);
   app.use("/api/projects", requireUser, requireFreelancer, projectsRouter);
   app.use("/api/client", clientRouter);
+  app.use("/api/guide", guideRouter);
   app.use("/api/marketplace", marketplaceRouter);
   app.use("/api/projects/:id/sources", requireUser, requireFreelancer, sourcesRouter);
   app.use("/api/projects/:id/chat-bridge", chatIntelligenceRouter);

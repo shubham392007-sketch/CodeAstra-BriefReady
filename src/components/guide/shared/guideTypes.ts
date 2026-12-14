@@ -1,5 +1,40 @@
 export type GuideRole = "freelancer" | "client";
 
+export type GuideLearningLevel =
+  | "quick-start"
+  | "complete-workflow"
+  | "explore-features"
+  | "advanced-usage";
+
+export type GuideViewMode = "welcome" | "tour" | "complete";
+
+export const GUIDE_LEARNING_LEVELS: Array<{
+  id: GuideLearningLevel;
+  label: string;
+  description: string;
+}> = [
+  {
+    id: "quick-start",
+    label: "Quick Start",
+    description: "Essential core screens to get productive fast.",
+  },
+  {
+    id: "complete-workflow",
+    label: "Complete Workflow",
+    description: "Full end-to-end journey from start to finish.",
+  },
+  {
+    id: "explore-features",
+    label: "Explore Features",
+    description: "Secondary tools, libraries, and collaboration views.",
+  },
+  {
+    id: "advanced-usage",
+    label: "Advanced Usage",
+    description: "Power controls, versioning, permissions, and security.",
+  },
+];
+
 export type GuideSectionId =
   | "getting-started"
   | "project-creation"
@@ -61,6 +96,7 @@ export interface GuidePracticeAction {
 export interface GuideStep {
   id: string;
   sectionId: GuideSectionId;
+  level: GuideLearningLevel;
   title: string;
   routeLabel: string;
   routePrefixes: string[];

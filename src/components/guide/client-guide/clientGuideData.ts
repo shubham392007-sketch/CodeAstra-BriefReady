@@ -1,4 +1,15 @@
-import type { GuideSection, GuideStep } from "./guideTypes";
+﻿import type { GuideSection, GuideStep } from "../shared/guideTypes";
+
+export const CLIENT_WELCOME_MESSAGE =
+  "Welcome to BriefReady. Learn how to discover talented freelancers, publish opportunities and manage your collaborations.";
+
+export const CLIENT_WORKFLOW_STAGES = [
+  { id: "discover", label: "1. Discover Talent", detail: "Filter opt-in freelancers & portfolios", targetStepIndex: 2 },
+  { id: "publish", label: "2. Publish Opportunity", detail: "Scope, skills, budget & attachments", targetStepIndex: 4 },
+  { id: "review", label: "3. Review Applications", detail: "Clarify questions, shortlist or accept", targetStepIndex: 7 },
+  { id: "chat", label: "4. Conversations", detail: "Synced Realtime threads & files", targetStepIndex: 9 },
+  { id: "projects", label: "5. My Projects", detail: "Track active collaborations to delivery", targetStepIndex: 11 },
+];
 
 export const CLIENT_GUIDE_SECTIONS: GuideSection[] = [
   {
@@ -98,6 +109,7 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
   {
     id: "client-step-01-welcome-dashboard",
     sectionId: "client-welcome",
+    level: "quick-start",
     title: "Welcome & Client Workspace Overview",
     routeLabel: "/client/dashboard",
     routePrefixes: ["/client/dashboard"],
@@ -105,7 +117,7 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
     screenshotAlt:
       "BriefReady Client Hiring Dashboard showing sidebar navigation, KPI summary cards, and Recommended Next Actions",
     whatThisScreenIs:
-      "Your Client Hiring Dashboard (`/client/dashboard`)—the command center of your Client Account connecting Freelancer Marketplace, Opportunities, Applications, Conversations, and My Projects.",
+      "Your Client Hiring Dashboard (`/client/dashboard`)â€”the command center of your Client Account connecting Freelancer Marketplace, Opportunities, Applications, Conversations, and My Projects.",
     whyYouNeedIt:
       "Shows live hiring numbers, recommended next steps, and one-click shortcuts before you publish a new brief or review proposals.",
     keyControls: [
@@ -141,7 +153,7 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
       {
         mistake: "Looking for Freelancer AI Requirement Workspace tools inside a Client Account.",
         resolution:
-          "Client Accounts focus on hiring, opportunities, applications, messaging, and client-project tracking—freelancers run separate AI requirement analysis inside their own `/app` workspace.",
+          "Client Accounts focus on hiring, opportunities, applications, messaging, and client-project trackingâ€”freelancers run separate AI requirement analysis inside their own `/app` workspace.",
       },
     ],
     nextRecommendedAction:
@@ -151,7 +163,7 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
         id: "cli-help",
         order: 1,
         label: "Client Guide (?)",
-        detail: "Stays anchored in the top bar—open anytime for contextual walkthroughs without losing form data.",
+        detail: "Stays anchored in the top barâ€”open anytime for contextual walkthroughs without losing form data.",
         xPct: 86.2,
         yPct: 4.9,
         wPct: 3.2,
@@ -192,12 +204,13 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
       label: "Open Client Dashboard",
       description: "Inspect live KPI cards and recommended actions.",
       targetPath: "/client/dashboard",
-      safeNote: "Read-only navigation — does not create or alter any opportunity or application.",
+      safeNote: "Read-only navigation â€” does not create or alter any opportunity or application.",
     },
   },
   {
     id: "client-step-02-dashboard-activity",
     sectionId: "client-dashboard",
+    level: "quick-start",
     title: "Dashboard Recent Applications & Active Listings",
     routeLabel: "/client/dashboard (Activity Feeds)",
     routePrefixes: ["/client/dashboard"],
@@ -214,7 +227,7 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
         purpose: "Open View Application, inspect Profile, Shortlist, Request Changes, Accept, or Decline.",
       },
       {
-        name: "View All → / Manage → Links",
+        name: "View All â†’ / Manage â†’ Links",
         purpose: "Opens the complete Applications Inbox (`/client/applications`) or My Opportunities (`/client/opportunities`).",
       },
       {
@@ -225,7 +238,7 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
     howToUseSteps: [
       "Review applicant headline, skill tags, and proposal preview in Recent Applications.",
       "Click View Application to inspect full proposal text and suggested scope questions before deciding.",
-      "In Active Opportunities, check the application counter (`1 APPLICATION · DUE 18 AUG`) and click Applications to compare candidates.",
+      "In Active Opportunities, check the application counter (`1 APPLICATION Â· DUE 18 AUG`) and click Applications to compare candidates.",
     ],
     prerequisites: ["At least one published opportunity or incoming proposal."],
     whatHappensAfter:
@@ -277,12 +290,13 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
       label: "Go to Dashboard",
       description: "Scroll your dashboard activity feeds safely.",
       targetPath: "/client/dashboard",
-      safeNote: "Safe navigation — triggers no application or opportunity mutations.",
+      safeNote: "Safe navigation â€” triggers no application or opportunity mutations.",
     },
   },
   {
     id: "client-step-03-discover-filters",
     sectionId: "client-discover",
+    level: "explore-features",
     title: "Search & Filter Freelancers",
     routeLabel: "/client/marketplace",
     routePrefixes: ["/client/marketplace"],
@@ -367,12 +381,13 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
       label: "Browse Freelancers",
       description: "Explore the live Freelancer Marketplace filters.",
       targetPath: "/client/marketplace",
-      safeNote: "Safe navigation — browsing does not invite or message anyone.",
+      safeNote: "Safe navigation â€” browsing does not invite or message anyone.",
     },
   },
   {
     id: "client-step-04-freelancer-cards-profiles",
     sectionId: "client-profiles-shortlist",
+    level: "explore-features",
     title: "Evaluate Freelancer Cards, Profiles & Bookmarking",
     routeLabel: "/client/marketplace & /client/freelancers/:id",
     routePrefixes: ["/client/marketplace", "/client/freelancers/"],
@@ -416,7 +431,7 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
       {
         mistake: "Assuming external portfolio links are automatically verified by BriefReady.",
         resolution:
-          "Review GitHub/LinkedIn links manually—BriefReady validates HTTP/HTTPS format, not third-party ownership.",
+          "Review GitHub/LinkedIn links manuallyâ€”BriefReady validates HTTP/HTTPS format, not third-party ownership.",
       },
     ],
     nextRecommendedAction:
@@ -467,12 +482,13 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
       label: "Compare Freelancer Cards",
       description: "Inspect discoverable talent on Freelancer Marketplace.",
       targetPath: "/client/marketplace",
-      safeNote: "Safe navigation — does not bookmark or message anyone automatically.",
+      safeNote: "Safe navigation â€” does not bookmark or message anyone automatically.",
     },
   },
   {
     id: "client-step-05-create-opp-scope",
     sectionId: "client-create-opportunity",
+    level: "quick-start",
     title: "Create Opportunity: Core Details & Scope",
     routeLabel: "/client/opportunities/new",
     routePrefixes: ["/client/opportunities/new", "/client/opportunities/"],
@@ -494,7 +510,7 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
       },
       {
         name: "Short Description *",
-        purpose: "A crisp 1–2 sentence overview displayed directly on Marketplace cards.",
+        purpose: "A crisp 1â€“2 sentence overview displayed directly on Marketplace cards.",
       },
       {
         name: "Detailed Project Requirements *",
@@ -546,7 +562,7 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
         id: "opp-short-desc",
         order: 3,
         label: "Short Description *",
-        detail: "Appears as the 1–2 sentence preview on Marketplace opportunity cards.",
+        detail: "Appears as the 1â€“2 sentence preview on Marketplace opportunity cards.",
         xPct: 58.0,
         yPct: 61.5,
         wPct: 74.0,
@@ -567,12 +583,13 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
       label: "Open Create Opportunity",
       description: "Inspect the opportunity form cleanly.",
       targetPath: "/client/opportunities/new",
-      safeNote: "Safe navigation — does not publish an opportunity unless you click Publish.",
+      safeNote: "Safe navigation â€” does not publish an opportunity unless you click Publish.",
     },
   },
   {
     id: "client-step-06-create-opp-publish",
     sectionId: "client-create-opportunity",
+    level: "complete-workflow",
     title: "Create Opportunity: Skills, Budget, Attachments & Publish",
     routeLabel: "/client/opportunities/new (Budget & Actions)",
     routePrefixes: ["/client/opportunities/new", "/client/opportunities/"],
@@ -597,7 +614,7 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
         purpose: "Specifies estimated duration (`4-6 weeks`), optional target date, Remote / Hybrid / Onsite preference, and location context.",
       },
       {
-        name: "Attachments (Up to 5 files · Max 10 MB each)",
+        name: "Attachments (Up to 5 files Â· Max 10 MB each)",
         purpose: "Accepts `.pdf`, `.docx`, `.txt`, `.png`, `.jpg` scope briefs or wireframes.",
       },
       {
@@ -673,6 +690,7 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
   {
     id: "client-step-07-my-opportunities",
     sectionId: "client-manage-opportunities",
+    level: "complete-workflow",
     title: "Manage My Opportunities (Open, Drafts, Paused, Closed)",
     routeLabel: "/client/opportunities",
     routePrefixes: ["/client/opportunities"],
@@ -682,7 +700,7 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
     whatThisScreenIs:
       "Your opportunity lifecycle manager (`/client/opportunities`) displaying every listing you have drafted, published, paused, or closed along with live application counts.",
     whyYouNeedIt:
-      "Gives you control over marketplace visibility—temporarily pause listings when reviewing a large batch of applicants, edit scope anytime, or close filled roles.",
+      "Gives you control over marketplace visibilityâ€”temporarily pause listings when reviewing a large batch of applicants, edit scope anytime, or close filled roles.",
     keyControls: [
       {
         name: "Lifecycle Tabs (All / Open / Drafts / Paused / Closed)",
@@ -716,7 +734,7 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
       {
         mistake: "Looking for unfinished drafts inside Open or Closed tabs.",
         resolution:
-          "Switch to the Drafts tab—unsaved/unpublished drafts are stored privately there.",
+          "Switch to the Drafts tabâ€”unsaved/unpublished drafts are stored privately there.",
       },
     ],
     nextRecommendedAction:
@@ -757,12 +775,13 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
       label: "Open My Opportunities",
       description: "Inspect your Open, Drafts, Paused, and Closed listings.",
       targetPath: "/client/opportunities",
-      safeNote: "Safe navigation — does not pause, close, or publish any listing.",
+      safeNote: "Safe navigation â€” does not pause, close, or publish any listing.",
     },
   },
   {
     id: "client-step-08-applications-inbox",
     sectionId: "client-applications",
+    level: "quick-start",
     title: "Review Applications & Acceptance Workflow",
     routeLabel: "/client/applications",
     routePrefixes: ["/client/applications"],
@@ -776,7 +795,7 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
     keyControls: [
       {
         name: "Status Filters & Opportunity Selector",
-        purpose: "Filters applicants across All, Pending Review, Shortlisted, Changes Requested, Accepted, and Declined—and scopes to a single opportunity.",
+        purpose: "Filters applicants across All, Pending Review, Shortlisted, Changes Requested, Accepted, and Declinedâ€”and scopes to a single opportunity.",
       },
       {
         name: "Evaluate (`/client/applications/:id`) & Chat",
@@ -795,7 +814,7 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
       "Filter by Pending Review or pick a specific opportunity from the dropdown.",
       "Read both the freelancer's proposal approach and their Suggested Changes / clarifying questions.",
       "Click Chat to clarify details first, or Evaluate for full profile/skill review.",
-      "Important: When you click **Accept**, BriefReady creates a linked collaboration record inside your **My Projects** (`/client/projects`) and updates the conversation—the freelancer accesses this engagement there, and must separately create their own Freelancer AI Workspace project (`/app/projects`) if they want to run Sarvam/Ollama requirement extraction.",
+      "Important: When you click **Accept**, BriefReady creates a linked collaboration record inside your **My Projects** (`/client/projects`) and updates the conversationâ€”the freelancer accesses this engagement there, and must separately create their own Freelancer AI Workspace project (`/app/projects`) if they want to run Sarvam/Ollama requirement extraction.",
     ],
     prerequisites: ["At least one published opportunity receiving applications."],
     whatHappensAfter:
@@ -857,12 +876,13 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
       label: "Open Applications Inbox",
       description: "Inspect incoming freelancer proposals and statuses.",
       targetPath: "/client/applications",
-      safeNote: "Safe navigation — does not accept, decline, or shortlist any applicant.",
+      safeNote: "Safe navigation â€” does not accept, decline, or shortlist any applicant.",
     },
   },
   {
     id: "client-step-09-shortlisted",
     sectionId: "client-shortlist-hire",
+    level: "explore-features",
     title: "Shortlisted Freelancers & Final Selection",
     routeLabel: "/client/shortlisted",
     routePrefixes: ["/client/shortlisted"],
@@ -872,7 +892,7 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
     whatThisScreenIs:
       "Your focused **Shortlisted Freelancers** hub (`/client/shortlisted`) uniting candidates bookmarked from Freelancer Marketplace or shortlisted from incoming Applications.",
     whyYouNeedIt:
-      "Gives you a quiet comparison staging area before clicking final Accept—keeping exploration separate from commitment.",
+      "Gives you a quiet comparison staging area before clicking final Acceptâ€”keeping exploration separate from commitment.",
     keyControls: [
       {
         name: "Browse Freelancers / Explore Talent",
@@ -902,7 +922,7 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
       {
         mistake: "Thinking Shortlisting automatically notifies the freelancer or starts the project.",
         resolution:
-          "Shortlisting is purely for your private candidate comparison—to hire someone, message them and click Accept on their application.",
+          "Shortlisting is purely for your private candidate comparisonâ€”to hire someone, message them and click Accept on their application.",
       },
     ],
     nextRecommendedAction:
@@ -933,12 +953,13 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
       label: "Open Shortlisted Freelancers",
       description: "Inspect your shortlisted candidate stage.",
       targetPath: "/client/shortlisted",
-      safeNote: "Safe navigation — makes no modifications to shortlist entries.",
+      safeNote: "Safe navigation â€” makes no modifications to shortlist entries.",
     },
   },
   {
     id: "client-step-10-conversations-inbox",
     sectionId: "client-conversations",
+    level: "complete-workflow",
     title: "Conversations: Thread Inbox, Search & Sync Status",
     routeLabel: "/client/conversations",
     routePrefixes: ["/client/conversations"],
@@ -1029,12 +1050,13 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
       label: "Open Conversations",
       description: "Browse your client-freelancer conversation inbox.",
       targetPath: "/client/conversations",
-      safeNote: "Safe navigation — does not send, delete, or archive any message.",
+      safeNote: "Safe navigation â€” does not send, delete, or archive any message.",
     },
   },
   {
     id: "client-step-11-conversations-composer",
     sectionId: "client-conversations",
+    level: "explore-features",
     title: "Conversations: Messaging, Attachments & Shortcuts",
     routeLabel: "/client/conversations/:id (Composer)",
     routePrefixes: ["/client/conversations/"],
@@ -1114,12 +1136,13 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
       label: "Open Active Conversation",
       description: "Inspect your active conversation composer.",
       targetPath: "/client/conversations",
-      safeNote: "Safe navigation — does not send any message automatically.",
+      safeNote: "Safe navigation â€” does not send any message automatically.",
     },
   },
   {
     id: "client-step-12-my-projects",
     sectionId: "client-projects",
+    level: "complete-workflow",
     title: "My Projects: Accepted Collaborations & Statuses",
     routeLabel: "/client/projects & /client/projects/:id",
     routePrefixes: ["/client/projects"],
@@ -1154,7 +1177,7 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
     whatHappensAfter:
       "Updating project status or details inside `/client/projects/:id` persists cleanly to Supabase and updates dashboard `Active Projects` KPIs.",
     expectedResult:
-      "Full lifecycle oversight from kickoff (`Pending Start` → `Active`) through `Completed`.",
+      "Full lifecycle oversight from kickoff (`Pending Start` â†’ `Active`) through `Completed`.",
     commonMistakes: [
       {
         mistake: "Expecting an uploaded WhatsApp/PDF AI requirement analysis inside `/client/projects/:id`.",
@@ -1200,12 +1223,13 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
       label: "Open My Projects",
       description: "Inspect your active and pending project collaborations.",
       targetPath: "/client/projects",
-      safeNote: "Safe navigation — creates or changes no project status.",
+      safeNote: "Safe navigation â€” creates or changes no project status.",
     },
   },
   {
     id: "client-step-13-client-profile",
     sectionId: "client-profile",
+    level: "advanced-usage",
     title: "Client Profile & Organization Credibility",
     routeLabel: "/client/profile",
     routePrefixes: ["/client/profile"],
@@ -1215,7 +1239,7 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
     whatThisScreenIs:
       "Your organization identity manager (`/client/profile`) paired with a live **Account & Preview** card showing exactly how freelancers see your company profile.",
     whyYouNeedIt:
-      "Freelancers evaluate client seriousness before applying—an accurate organization name, client type, industry, background, timezone, and contact preference raise proposal quality significantly.",
+      "Freelancers evaluate client seriousness before applyingâ€”an accurate organization name, client type, industry, background, timezone, and contact preference raise proposal quality significantly.",
     keyControls: [
       {
         name: "Full Name, Organization Name, Client Type & Industry",
@@ -1227,7 +1251,7 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
       },
       {
         name: "Contact Preferences, Timezone & Location Visibility Toggle",
-        purpose: "Scroll below Organization Background to configure preferred contact channels, timezone (e.g., IST/UTC), and whether location context shows on posted opportunities—plus Save Profile.",
+        purpose: "Scroll below Organization Background to configure preferred contact channels, timezone (e.g., IST/UTC), and whether location context shows on posted opportunitiesâ€”plus Save Profile.",
       },
       {
         name: "Live Account & Preview Card",
@@ -1290,12 +1314,13 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
       label: "Open Client Profile",
       description: "Inspect or edit your organization profile safely.",
       targetPath: "/client/profile",
-      safeNote: "Safe navigation — changes only persist when you explicitly click Save.",
+      safeNote: "Safe navigation â€” changes only persist when you explicitly click Save.",
     },
   },
   {
     id: "client-step-14-client-settings",
     sectionId: "client-settings",
+    level: "advanced-usage",
     title: "Client Settings, Security & Account Lifecycle",
     routeLabel: "/client/settings",
     routePrefixes: ["/client/settings"],
@@ -1380,12 +1405,13 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
       label: "Open Client Settings",
       description: "Inspect account identity and security settings safely.",
       targetPath: "/client/settings",
-      safeNote: "Safe navigation — does not update password or trigger sign-out.",
+      safeNote: "Safe navigation â€” does not update password or trigger sign-out.",
     },
   },
   {
     id: "client-step-15-complete-workflow",
     sectionId: "client-complete-workflow",
+    level: "advanced-usage",
     title: "Complete Client Hiring Workflow Recap",
     routeLabel: "/client/dashboard (End-to-End Flow)",
     routePrefixes: ["/client/dashboard"],
@@ -1393,7 +1419,7 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
     screenshotAlt:
       "BriefReady Client Hiring Dashboard summarizing the full workflow from discovery and opportunity publishing through hiring and project tracking",
     whatThisScreenIs:
-      "The full end-to-end BriefReady Client hiring loop—connecting organization setup, freelancer discovery, structured opportunity publishing, proposal triage, synced messaging, and project delivery tracking.",
+      "The full end-to-end BriefReady Client hiring loopâ€”connecting organization setup, freelancer discovery, structured opportunity publishing, proposal triage, synced messaging, and project delivery tracking.",
     whyYouNeedIt:
       "Ensures every engagement starts with transparent scope, clear budget expectations, auditable decisions, and clean separation between client hiring (`client_projects`) and freelancer AI brief analysis (`/app`).",
     keyControls: [
@@ -1411,14 +1437,14 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
       },
       {
         name: "4. Accept & Collaborate",
-        purpose: "Click Accept to provision a tracked project in My Projects (`/client/projects`), then manage milestones from Pending Start → Active → Completed.",
+        purpose: "Click Accept to provision a tracked project in My Projects (`/client/projects`), then manage milestones from Pending Start â†’ Active â†’ Completed.",
       },
     ],
     howToUseSteps: [
       "Complete your Client Profile so top freelancers trust your briefs.",
       "Browse Freelancer Marketplace to shortlist contenders or invite specific talent.",
       "Publish a detailed Opportunity with clear deliverables, budget, and timeline.",
-      "Evaluate Applications carefully—message or Request Changes first, Shortlist finalists, and click Accept when ready to start collaboration inside My Projects.",
+      "Evaluate Applications carefullyâ€”message or Request Changes first, Shortlist finalists, and click Accept when ready to start collaboration inside My Projects.",
     ],
     prerequisites: ["Authenticated BriefReady Client Account."],
     whatHappensAfter:
@@ -1460,7 +1486,7 @@ export const CLIENT_GUIDE_STEPS: GuideStep[] = [
       label: "Return to Hiring Dashboard",
       description: "Go to your Client Hiring Dashboard ready to work.",
       targetPath: "/client/dashboard",
-      safeNote: "Safe navigation — ready for your real hiring workflow.",
+      safeNote: "Safe navigation â€” ready for your real hiring workflow.",
     },
   },
 ];
@@ -1482,3 +1508,4 @@ export function findBestClientGuideStepForPath(pathname: string): number {
   if (clean.startsWith("/client/settings")) return 13;
   return 0;
 }
+

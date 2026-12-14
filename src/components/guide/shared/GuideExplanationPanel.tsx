@@ -10,18 +10,23 @@ import {
   Play,
   Sparkles,
 } from "lucide-react";
+import { cn } from "@/lib/utils";
 import type { GuideStep } from "./guideTypes";
 
 interface GuideExplanationPanelProps {
   step: GuideStep;
+  fallbackListPath?: string;
   activeProjectId?: string | null;
   onPracticeNavigate?: (targetPath: string) => void;
+  accent?: "haldi" | "mor";
 }
 
 export const GuideExplanationPanel: React.FC<GuideExplanationPanelProps> = ({
   step,
+  fallbackListPath = "/app/projects",
   activeProjectId,
   onPracticeNavigate,
+  accent = "haldi",
 }) => {
   const resolvedPracticePath = step.practiceAction
     ? step.practiceAction.targetPath.includes(":projectId")
@@ -30,7 +35,7 @@ export const GuideExplanationPanel: React.FC<GuideExplanationPanelProps> = ({
             ":projectId",
             encodeURIComponent(activeProjectId)
           )
-        : "/app/projects"
+        : fallbackListPath
       : step.practiceAction.targetPath
     : null;
 
@@ -42,17 +47,18 @@ export const GuideExplanationPanel: React.FC<GuideExplanationPanelProps> = ({
           <p className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase text-ink/70">
             <Info size={12} /> What This Screen Is
           </p>
-          <p className="mt-1 leading-relaxed text-ink/90">
-            {step.whatThisScreenIs}
-          </p>
+          <p className="mt-1 leading-relaxed text-ink/90">{step.whatThisScreenIs}</p>
         </div>
-        <div className="rounded-md border-[1.5px] border-ink bg-mor/25 p-3">
+        <div
+          className={cn(
+            "rounded-md border-[1.5px] border-ink p-3",
+            accent === "mor" ? "bg-mor/25" : "bg-haldi/25"
+          )}
+        >
           <p className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase text-ink/70">
             <Sparkles size={12} /> Why You Need It
           </p>
-          <p className="mt-1 leading-relaxed text-ink/90">
-            {step.whyYouNeedIt}
-          </p>
+          <p className="mt-1 leading-relaxed text-ink/90">{step.whyYouNeedIt}</p>
         </div>
       </div>
 
@@ -64,8 +70,7 @@ export const GuideExplanationPanel: React.FC<GuideExplanationPanelProps> = ({
         <ul className="mt-1.5 space-y-1.5">
           {step.keyControls.map((ctrl) => (
             <li key={ctrl.name} className="leading-snug text-ink/90">
-              <span className="font-bold text-ink">{ctrl.name}:</span>{" "}
-              {ctrl.purpose}
+              <span className="font-bold text-ink">{ctrl.name}:</span> {ctrl.purpose}
             </li>
           ))}
         </ul>
@@ -105,33 +110,26 @@ export const GuideExplanationPanel: React.FC<GuideExplanationPanelProps> = ({
           <p className="font-mono text-[10px] font-bold uppercase text-ink/70">
             What Happens After
           </p>
-          <p className="mt-1 leading-relaxed text-ink/90">
-            {step.whatHappensAfter}
-          </p>
+          <p className="mt-1 leading-relaxed text-ink/90">{step.whatHappensAfter}</p>
         </div>
         <div className="rounded-md border-[1.5px] border-ink bg-neem/15 p-3">
           <p className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase text-ink/70">
             <CheckCircle2 size={12} /> Expected Output
           </p>
-          <p className="mt-1 leading-relaxed text-ink/90">
-            {step.expectedResult}
-          </p>
+          <p className="mt-1 leading-relaxed text-ink/90">{step.expectedResult}</p>
         </div>
       </div>
 
       {/* Common Mistakes */}
       <div className="rounded-md border-[1.5px] border-ink bg-[#FFF4DC] p-3">
         <p className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase text-ink/75">
-          <AlertTriangle size={12} className="text-kesari" /> Common Mistakes &
-          Fixes
+          <AlertTriangle size={12} className="text-kesari" /> Common Mistakes & Fixes
         </p>
         <ul className="mt-1.5 space-y-1.5">
           {step.commonMistakes.map((item, i) => (
             <li key={i} className="leading-snug text-ink/90">
-              <span className="font-bold text-ink">Mistake:</span>{" "}
-              {item.mistake}{" "}
-              <span className="font-bold text-ink">Fix:</span>{" "}
-              {item.resolution}
+              <span className="font-bold text-ink">Mistake:</span> {item.mistake}{" "}
+              <span className="font-bold text-ink">Fix:</span> {item.resolution}
             </li>
           ))}
         </ul>
@@ -157,7 +155,10 @@ export const GuideExplanationPanel: React.FC<GuideExplanationPanelProps> = ({
             type="button"
             data-testid="guide-practice-open-btn"
             onClick={() => onPracticeNavigate(resolvedPracticePath)}
-            className="br-btn br-btn-mor shrink-0 px-3 py-1.5 text-[10px]"
+            className={cn(
+              "br-btn shrink-0 px-3 py-1.5 text-[10px]",
+              accent === "mor" ? "br-btn-mor" : "br-btn-haldi"
+            )}
           >
             <Play size={11} />
             <span>{step.practiceAction.label}</span>

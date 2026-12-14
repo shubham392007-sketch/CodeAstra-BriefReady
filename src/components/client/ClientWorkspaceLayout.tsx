@@ -1,17 +1,17 @@
 import React from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
-import { GuideProvider } from "@/components/guide/GuideContext";
-import { ClientGuideWindow } from "@/components/guide/FreelancerGuidePiP";
+import { ClientGuideProvider } from "@/components/guide/client-guide/ClientGuideContext";
+import { ClientGuideWindow } from "@/components/guide/client-guide/ClientGuideWindow";
 
 export const ClientWorkspaceLayout: React.FC = () => {
-  const { user: authUser, session, lastSignInNonce } = useAuth();
+  const { user: authUser, profile, session, lastSignInNonce } = useAuth();
   const { pathname } = useLocation();
   const navigate = useNavigate();
 
   return (
-    <GuideProvider
-      role="client"
+    <ClientGuideProvider
+      authoritativeRole={profile?.role ?? null}
       userId={authUser?.id ?? null}
       sessionToken={session?.access_token ?? null}
       lastSignInNonce={lastSignInNonce}
@@ -19,6 +19,6 @@ export const ClientWorkspaceLayout: React.FC = () => {
     >
       <Outlet />
       <ClientGuideWindow onNavigateGuarded={(target) => navigate(target)} />
-    </GuideProvider>
+    </ClientGuideProvider>
   );
 };

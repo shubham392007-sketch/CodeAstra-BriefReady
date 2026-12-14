@@ -34,9 +34,9 @@ import {
   X,
 } from "lucide-react";
 import { Logo } from "@/components/brand/Logo";
-import { FreelancerGuidePiP } from "@/components/guide/FreelancerGuidePiP";
-import { GuideProvider } from "@/components/guide/GuideContext";
-import { HelpTriggerButton } from "@/components/guide/HelpTriggerButton";
+import { FreelancerGuideWindow } from "@/components/guide/freelancer-guide/FreelancerGuideWindow";
+import { FreelancerGuideProvider } from "@/components/guide/freelancer-guide/FreelancerGuideContext";
+import { FreelancerHelpTrigger } from "@/components/guide/freelancer-guide/FreelancerHelpTrigger";
 import { useAuth } from "@/context/AuthContext";
 import { useProjects } from "@/context/ProjectContext";
 import { fetchSessionUser } from "@/lib/api";
@@ -298,7 +298,7 @@ export const AppLayout: React.FC = () => {
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
   }, [pathname]);
-  const { user: supabaseUser, session, lastSignInNonce, signOut } = useAuth();
+  const { user: supabaseUser, profile, session, lastSignInNonce, signOut } = useAuth();
   const {
     projects,
     activeProject,
@@ -584,8 +584,8 @@ export const AppLayout: React.FC = () => {
 
   return (
     <AppLayoutContext.Provider value={layoutCtx}>
-      <GuideProvider
-        role="freelancer"
+      <FreelancerGuideProvider
+        authoritativeRole={profile?.role ?? sessionUser?.role ?? null}
         userId={supabaseUser?.id ?? sessionUser?.id ?? null}
         sessionToken={session?.access_token ?? null}
         lastSignInNonce={lastSignInNonce}
@@ -704,7 +704,7 @@ export const AppLayout: React.FC = () => {
                 </span>
               )}
 
-              <HelpTriggerButton />
+              <FreelancerHelpTrigger />
 
               {/* Dimensionally stable profile chip */}
               <div className="relative">
@@ -888,14 +888,14 @@ export const AppLayout: React.FC = () => {
       )}
 
       {/* Interactive Picture-in-Picture Freelancer Guide */}
-      <FreelancerGuidePiP
+      <FreelancerGuideWindow
         activeProjectId={effectiveProjectId}
         onNavigateGuarded={(targetPath) =>
           guardNavigation(() => navigate(targetPath))
         }
       />
 
-      </GuideProvider>
+      </FreelancerGuideProvider>
     </AppLayoutContext.Provider>
   );
 };

@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { ClientSidebar } from "@/components/client/ClientSidebar";
 import { NotificationBell } from "@/components/messaging/NotificationBell";
-import { HelpTriggerButton } from "@/components/guide/HelpTriggerButton";
+import { ClientHelpTrigger } from "@/components/guide/client-guide/ClientHelpTrigger";
 import type { ClientSectionId } from "@/components/client/clientNavigationConfig";
 import { useAuth } from "@/context/AuthContext";
 import { POST_AUTH_NEXT_STORAGE_KEY } from "@/lib/routeGuardHelpers";
@@ -153,7 +153,7 @@ export const ClientShell: React.FC<ClientShellProps> = ({
             </span>
 
             <NotificationBell />
-            <HelpTriggerButton />
+            <ClientHelpTrigger />
 
             <div className="relative">
               <button

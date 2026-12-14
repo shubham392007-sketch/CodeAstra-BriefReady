@@ -8,44 +8,56 @@ import React, {
   useState,
 } from "react";
 import {
-  FREELANCER_GUIDE_SECTIONS,
-  FREELANCER_GUIDE_STEPS,
-  findBestGuideStepForPath,
-} from "./freelancerGuideData";
-import {
   CLIENT_GUIDE_SECTIONS,
   CLIENT_GUIDE_STEPS,
+  CLIENT_WELCOME_MESSAGE,
   findBestClientGuideStepForPath,
 } from "./clientGuideData";
 import {
   createDefaultGuideProgress,
+  fetchRoleGuideProgress,
   loadAuthAttentionAck,
   loadGuideProgress,
   saveAuthAttentionAck,
   saveGuideProgress,
-} from "./guideStorage";
-import type { GuideRole, GuideSection, GuideSectionId, GuideStep } from "./guideTypes";
+  syncRoleGuideProgress,
+} from "../shared/guideStorage";
+import type {
+  GuideLearningLevel,
+  GuideSection,
+  GuideSectionId,
+  GuideStep,
+  GuideViewMode,
+} from "../shared/guideTypes";
 
-export interface GuideContextValue {
-  role: GuideRole;
-  guideTitle: string;
-  onboardingTooltipText: string;
+export interface ClientGuideContextValue {
   sections: GuideSection[];
   steps: GuideStep[];
+  filteredStepIndices: number[];
   currentStep: GuideStep;
   activeStepIndex: number;
   activeAnnotationIndex: number;
   completedStepIds: string[];
   isCompleted: boolean;
+  viewMode: GuideViewMode;
+  activeLevel: GuideLearningLevel | "all";
   isOpen: boolean;
   isExpanded: boolean;
   isTocOpen: boolean;
   isPlaying: boolean;
   isHelpPulsing: boolean;
   showOnboardingTooltip: boolean;
+  welcomeMessage: string;
   triggerRef: React.RefObject<HTMLButtonElement | null>;
-  openGuide: (opts?: { stepIndex?: number; matchCurrentPage?: boolean }) => void;
+  openGuide: (opts?: {
+    stepIndex?: number;
+    matchCurrentPage?: boolean;
+    startTour?: boolean;
+  }) => void;
   closeGuide: () => void;
+  setViewMode: (mode: GuideViewMode) => void;
+  setActiveLevel: (level: GuideLearningLevel | "all") => void;
+  startLevel: (level: GuideLearningLevel | "all") => void;
   setExpanded: (expanded: boolean) => void;
   setTocOpen: (open: boolean) => void;
   goToStep: (index: number) => void;
@@ -61,10 +73,10 @@ export interface GuideContextValue {
   jumpToCurrentScreen: () => void;
 }
 
-const GuideContext = createContext<GuideContextValue | null>(null);
+const ClientGuideContext = createContext<ClientGuideContextValue | null>(null);
 
-interface GuideProviderProps {
-  role: GuideRole;
+interface ClientGuideProviderProps {
+  authoritativeRole: string | null | undefined;
   userId?: string | null;
   sessionToken?: string | null;
   lastSignInNonce?: number;
@@ -72,60 +84,89 @@ interface GuideProviderProps {
   children: React.ReactNode;
 }
 
-export const GuideProvider: React.FC<GuideProviderProps> = ({
-  role,
+export const ClientGuideProvider: React.FC<ClientGuideProviderProps> = ({
+  authoritativeRole,
   userId,
   sessionToken,
   lastSignInNonce = 0,
   currentPath,
   children,
 }) => {
-  const steps =
-    role === "client" ? CLIENT_GUIDE_STEPS : FREELANCER_GUIDE_STEPS;
-  const sections =
-    role === "client" ? CLIENT_GUIDE_SECTIONS : FREELANCER_GUIDE_SECTIONS;
-  const matchBestStep =
-    role === "client" ? findBestClientGuideStepForPath : findBestGuideStepForPath;
-  const guideTitle = role === "client" ? "Client Guide" : "Freelancer Guide";
-  const onboardingTooltipText =
-    role === "client"
-      ? "New to BriefReady? Open your interactive guide to learn how to discover freelancers, publish opportunities and manage collaborations."
-      : "New to BriefReady? Open your interactive guide to learn every feature.";
+  const isAuthorizedClient = authoritativeRole === "client";
+  const steps = CLIENT_GUIDE_STEPS;
+  const sections = CLIENT_GUIDE_SECTIONS;
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const [isOpen, setIsOpen] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
   const [isTocOpen, setIsTocOpen] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [viewMode, setViewMode] = useState<GuideViewMode>("tour");
+  const [activeLevel, setActiveLevelState] = useState<GuideLearningLevel | "all">("all");
   const [activeAnnotationIndex, setActiveAnnotationIndex] = useState(0);
   const [isHelpPulsing, setIsHelpPulsing] = useState(false);
   const [showOnboardingTooltip, setShowOnboardingTooltip] = useState(false);
 
   const [progress, setProgress] = useState(() =>
-    loadGuideProgress(role, userId, steps.length)
+    loadGuideProgress("client", userId, steps.length)
   );
 
-  // Reload per-user / per-role progress cleanly when identity changes
+  // Immediately clear/close if authoritative role is not client
   useEffect(() => {
-    setProgress(loadGuideProgress(role, userId, steps.length));
+    if (!isAuthorizedClient) {
+      setIsOpen(false);
+      setIsPlaying(false);
+      setIsHelpPulsing(false);
+      setShowOnboardingTooltip(false);
+      return;
+    }
+    const local = loadGuideProgress("client", userId, steps.length);
+    setProgress(local);
     setActiveAnnotationIndex(0);
     setIsPlaying(false);
-  }, [role, userId, steps.length]);
+
+    if (userId && sessionToken) {
+      void fetchRoleGuideProgress("client", sessionToken, userId, steps.length).then(
+        (remote) => {
+          if (!remote) return;
+          setProgress((prev) => {
+            const mergedCompleted = Array.from(
+              new Set([...prev.completedStepIds, ...remote.completedStepIds])
+            );
+            const next =
+              new Date(remote.updatedAt).getTime() >=
+              new Date(prev.updatedAt).getTime()
+                ? {
+                    ...remote,
+                    completedStepIds: mergedCompleted,
+                    isCompleted: prev.isCompleted || remote.isCompleted,
+                  }
+                : {
+                    ...prev,
+                    completedStepIds: mergedCompleted,
+                    isCompleted: prev.isCompleted || remote.isCompleted,
+                  };
+            saveGuideProgress(next);
+            return next;
+          });
+        }
+      );
+    }
+  }, [isAuthorizedClient, userId, sessionToken, steps.length]);
 
   const ackSessionAttention = useCallback(() => {
     setIsHelpPulsing(false);
     setShowOnboardingTooltip(false);
-    if (!userId || !sessionToken) return;
-    saveAuthAttentionAck(role, userId, {
+    if (!isAuthorizedClient || !userId || !sessionToken) return;
+    saveAuthAttentionAck("client", userId, {
       sessionKey: sessionToken.slice(0, 24),
       signInNonce: lastSignInNonce,
       dismissed: true,
     });
-  }, [role, userId, sessionToken, lastSignInNonce]);
+  }, [isAuthorizedClient, userId, sessionToken, lastSignInNonce]);
 
-  // Trigger ? pulse & tooltip only after confirmed authentication, deduped per session/login
   useEffect(() => {
-    if (!userId || !sessionToken || lastSignInNonce <= 0) {
+    if (!isAuthorizedClient || !userId || !sessionToken || lastSignInNonce <= 0) {
       setIsHelpPulsing(false);
       setShowOnboardingTooltip(false);
       return;
@@ -136,7 +177,7 @@ export const GuideProvider: React.FC<GuideProviderProps> = ({
       return;
     }
     const sessionKey = sessionToken.slice(0, 24);
-    const ack = loadAuthAttentionAck(role, userId);
+    const ack = loadAuthAttentionAck("client", userId);
     const alreadyAcked =
       ack &&
       ack.sessionKey === sessionKey &&
@@ -147,17 +188,20 @@ export const GuideProvider: React.FC<GuideProviderProps> = ({
       setIsHelpPulsing(true);
       setShowOnboardingTooltip(true);
     }
-  }, [role, userId, sessionToken, lastSignInNonce, isOpen]);
+  }, [isAuthorizedClient, userId, sessionToken, lastSignInNonce, isOpen]);
 
   const updateProgress = useCallback(
     (updater: (prev: typeof progress) => typeof progress) => {
       setProgress((prev) => {
         const next = updater(prev);
         saveGuideProgress(next);
+        if (isAuthorizedClient) {
+          void syncRoleGuideProgress("client", sessionToken, next);
+        }
         return next;
       });
     },
-    []
+    [isAuthorizedClient, sessionToken]
   );
 
   const markStepSeen = useCallback(
@@ -177,17 +221,52 @@ export const GuideProvider: React.FC<GuideProviderProps> = ({
     [steps, updateProgress]
   );
 
+  const filteredStepIndices = useMemo(() => {
+    if (activeLevel === "all") return steps.map((_, idx) => idx);
+    return steps
+      .map((s, idx) => (s.level === activeLevel ? idx : -1))
+      .filter((idx) => idx >= 0);
+  }, [activeLevel, steps]);
+
   const goToStep = useCallback(
     (index: number) => {
       const clamped = Math.max(0, Math.min(steps.length - 1, index));
+      setViewMode("tour");
       setActiveAnnotationIndex(0);
       markStepSeen(clamped);
     },
     [steps.length, markStepSeen]
   );
 
+  const setActiveLevel = useCallback(
+    (level: GuideLearningLevel | "all") => {
+      setIsPlaying(false);
+      setActiveLevelState(level);
+      if (level !== "all") {
+        const firstIdx = steps.findIndex((s) => s.level === level);
+        if (firstIdx >= 0 && steps[progress.currentStepIndex]?.level !== level) {
+          goToStep(firstIdx);
+        }
+      }
+    },
+    [goToStep, progress.currentStepIndex, steps]
+  );
+
+  const startLevel = useCallback(
+    (level: GuideLearningLevel | "all") => {
+      setIsPlaying(false);
+      setActiveLevelState(level);
+      setViewMode("tour");
+      const firstIdx =
+        level === "all" ? 0 : Math.max(0, steps.findIndex((s) => s.level === level));
+      goToStep(firstIdx);
+    },
+    [goToStep, steps]
+  );
+
   const openGuide = useCallback(
-    (opts?: { stepIndex?: number; matchCurrentPage?: boolean }) => {
+    (opts?: { stepIndex?: number; matchCurrentPage?: boolean; startTour?: boolean }) => {
+      if (!isAuthorizedClient) return;
       ackSessionAttention();
       setIsOpen(true);
       setActiveAnnotationIndex(0);
@@ -196,10 +275,15 @@ export const GuideProvider: React.FC<GuideProviderProps> = ({
         return;
       }
       if (opts?.matchCurrentPage) {
-        const matched = matchBestStep(currentPath);
+        const matched = findBestClientGuideStepForPath(currentPath);
         goToStep(matched);
         return;
       }
+      if (!opts?.startTour && progress.completedStepIds.length === 0 && progress.currentStepIndex === 0) {
+        setViewMode("welcome");
+        return;
+      }
+      setViewMode(progress.isCompleted && !opts?.startTour ? "complete" : "tour");
       const step = steps[progress.currentStepIndex];
       if (step && !progress.completedStepIds.includes(step.id)) {
         markStepSeen(progress.currentStepIndex);
@@ -209,10 +293,11 @@ export const GuideProvider: React.FC<GuideProviderProps> = ({
       ackSessionAttention,
       currentPath,
       goToStep,
+      isAuthorizedClient,
       markStepSeen,
-      matchBestStep,
       progress.completedStepIds,
       progress.currentStepIndex,
+      progress.isCompleted,
       steps,
     ]
   );
@@ -227,21 +312,32 @@ export const GuideProvider: React.FC<GuideProviderProps> = ({
 
   const nextStep = useCallback(() => {
     setIsPlaying(false);
-    if (progress.currentStepIndex < steps.length - 1) {
+    const pos = filteredStepIndices.indexOf(progress.currentStepIndex);
+    if (pos >= 0 && pos < filteredStepIndices.length - 1) {
+      goToStep(filteredStepIndices[pos + 1]);
+      return;
+    }
+    if (pos < 0 && progress.currentStepIndex < steps.length - 1) {
       goToStep(progress.currentStepIndex + 1);
     }
-  }, [goToStep, progress.currentStepIndex, steps.length]);
+  }, [filteredStepIndices, goToStep, progress.currentStepIndex, steps.length]);
 
   const prevStep = useCallback(() => {
     setIsPlaying(false);
-    if (progress.currentStepIndex > 0) {
+    const pos = filteredStepIndices.indexOf(progress.currentStepIndex);
+    if (pos > 0) {
+      goToStep(filteredStepIndices[pos - 1]);
+      return;
+    }
+    if (pos < 0 && progress.currentStepIndex > 0) {
       goToStep(progress.currentStepIndex - 1);
     }
-  }, [goToStep, progress.currentStepIndex]);
+  }, [filteredStepIndices, goToStep, progress.currentStepIndex]);
 
   const goToSection = useCallback(
     (sectionId: GuideSectionId) => {
       setIsPlaying(false);
+      setActiveLevelState("all");
       const idx = steps.findIndex((s) => s.sectionId === sectionId);
       if (idx >= 0) {
         goToStep(idx);
@@ -261,46 +357,52 @@ export const GuideProvider: React.FC<GuideProviderProps> = ({
   );
 
   const togglePlay = useCallback(() => {
+    setViewMode("tour");
     setIsPlaying((prev) => !prev);
   }, []);
 
   const replayStep = useCallback(() => {
+    setViewMode("tour");
     setActiveAnnotationIndex(0);
     setIsPlaying(true);
   }, []);
 
   const restartGuide = useCallback(() => {
     setIsPlaying(false);
+    setActiveLevelState("all");
     setActiveAnnotationIndex(0);
-    const fresh = createDefaultGuideProgress(role, userId || "anonymous");
+    setViewMode("tour");
+    const fresh = createDefaultGuideProgress("client", userId || "anonymous");
     fresh.completedStepIds = steps[0] ? [steps[0].id] : [];
     setProgress(fresh);
     saveGuideProgress(fresh);
-  }, [role, steps, userId]);
+    if (isAuthorizedClient) {
+      void syncRoleGuideProgress("client", sessionToken, fresh);
+    }
+  }, [isAuthorizedClient, sessionToken, steps, userId]);
 
   const toggleCompleted = useCallback(() => {
     setIsPlaying(false);
     updateProgress((prev) => {
       const nextCompleted = !prev.isCompleted;
+      setViewMode(nextCompleted ? "complete" : "tour");
       return {
         ...prev,
         isCompleted: nextCompleted,
-        completedStepIds: nextCompleted
-          ? steps.map((s) => s.id)
-          : prev.completedStepIds,
+        completedStepIds: nextCompleted ? steps.map((s) => s.id) : prev.completedStepIds,
       };
     });
   }, [steps, updateProgress]);
 
   const jumpToCurrentScreen = useCallback(() => {
     setIsPlaying(false);
-    const matched = matchBestStep(currentPath);
+    setActiveLevelState("all");
+    const matched = findBestClientGuideStepForPath(currentPath);
     goToStep(matched);
-  }, [currentPath, goToStep, matchBestStep]);
+  }, [currentPath, goToStep]);
 
-  // Automatic walkthrough progression
   useEffect(() => {
-    if (!isOpen || !isPlaying) return;
+    if (!isOpen || !isPlaying || viewMode !== "tour") return;
     const step = steps[progress.currentStepIndex];
     if (!step) {
       setIsPlaying(false);
@@ -309,48 +411,57 @@ export const GuideProvider: React.FC<GuideProviderProps> = ({
     const timer = window.setTimeout(() => {
       if (activeAnnotationIndex < step.annotations.length - 1) {
         setActiveAnnotationIndex((i) => i + 1);
-      } else if (progress.currentStepIndex < steps.length - 1) {
-        goToStep(progress.currentStepIndex + 1);
       } else {
-        setIsPlaying(false);
-        updateProgress((prev) => ({ ...prev, isCompleted: true }));
+        const pos = filteredStepIndices.indexOf(progress.currentStepIndex);
+        if (pos >= 0 && pos < filteredStepIndices.length - 1) {
+          goToStep(filteredStepIndices[pos + 1]);
+        } else {
+          setIsPlaying(false);
+          setViewMode("complete");
+          updateProgress((prev) => ({ ...prev, isCompleted: true }));
+        }
       }
     }, 3200);
-
     return () => window.clearTimeout(timer);
   }, [
     activeAnnotationIndex,
+    filteredStepIndices,
     goToStep,
     isOpen,
     isPlaying,
     progress.currentStepIndex,
     steps,
     updateProgress,
+    viewMode,
   ]);
 
   const currentStep = steps[progress.currentStepIndex] ?? steps[0];
 
-  const value = useMemo<GuideContextValue>(
+  const value = useMemo<ClientGuideContextValue>(
     () => ({
-      role,
-      guideTitle,
-      onboardingTooltipText,
       sections,
       steps,
+      filteredStepIndices,
       currentStep,
       activeStepIndex: progress.currentStepIndex,
       activeAnnotationIndex,
       completedStepIds: progress.completedStepIds,
       isCompleted: progress.isCompleted,
+      viewMode,
+      activeLevel,
       isOpen,
       isExpanded,
       isTocOpen,
       isPlaying,
       isHelpPulsing,
       showOnboardingTooltip,
+      welcomeMessage: CLIENT_WELCOME_MESSAGE,
       triggerRef,
       openGuide,
       closeGuide,
+      setViewMode,
+      setActiveLevel,
+      startLevel,
       setExpanded: setIsExpanded,
       setTocOpen: setIsTocOpen,
       goToStep,
@@ -368,8 +479,10 @@ export const GuideProvider: React.FC<GuideProviderProps> = ({
     [
       ackSessionAttention,
       activeAnnotationIndex,
+      activeLevel,
       closeGuide,
       currentStep,
+      filteredStepIndices,
       goToSection,
       goToStep,
       isExpanded,
@@ -384,29 +497,31 @@ export const GuideProvider: React.FC<GuideProviderProps> = ({
       progress.completedStepIds,
       progress.currentStepIndex,
       progress.isCompleted,
-      guideTitle,
-      onboardingTooltipText,
       replayStep,
       restartGuide,
-      role,
       sections,
+      setActiveLevel,
       setAnnotationIndex,
       showOnboardingTooltip,
+      startLevel,
       steps,
       toggleCompleted,
       togglePlay,
+      viewMode,
     ]
   );
 
   return (
-    <GuideContext.Provider value={value}>{children}</GuideContext.Provider>
+    <ClientGuideContext.Provider value={value}>
+      {children}
+    </ClientGuideContext.Provider>
   );
 };
 
-export function useGuide(): GuideContextValue {
-  const ctx = useContext(GuideContext);
+export function useClientGuide(): ClientGuideContextValue {
+  const ctx = useContext(ClientGuideContext);
   if (!ctx) {
-    throw new Error("useGuide must be used within a GuideProvider.");
+    throw new Error("useClientGuide must be used within ClientGuideProvider.");
   }
   return ctx;
 }

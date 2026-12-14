@@ -1,4 +1,15 @@
-import type { GuideSection, GuideStep } from "./guideTypes";
+﻿import type { GuideSection, GuideStep } from "../shared/guideTypes";
+
+export const FREELANCER_WELCOME_MESSAGE =
+  "Welcome to BriefReady. Learn how to transform client conversations and documents into structured project requirements and professional briefs.";
+
+export const FREELANCER_WORKFLOW_STAGES = [
+  { id: "evidence", label: "1. Client Evidence", detail: "WhatsApp, emails, PDFs, notes & screenshots", targetStepIndex: 5 },
+  { id: "analysis", label: "2. AI Analysis", detail: "Online Sarvam or Offline central Ollama", targetStepIndex: 6 },
+  { id: "clarify", label: "3. Clarifications", detail: "Open questions -> client answers", targetStepIndex: 7 },
+  { id: "brief", label: "4. Brief Studio", detail: "13-section cited project brief", targetStepIndex: 8 },
+  { id: "deliver", label: "5. Docs & Export", detail: "Templates, PDF Editor & version history", targetStepIndex: 17 },
+];
 
 export const FREELANCER_GUIDE_SECTIONS: GuideSection[] = [
   {
@@ -98,15 +109,16 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
   {
     id: "step-01-dashboard",
     sectionId: "getting-started",
+    level: "quick-start",
     title: "Project Dashboard Overview",
     routeLabel: "/app/dashboard",
     routePrefixes: ["/app/dashboard"],
-    screenshotUrl: "/guide-screenshots/01-dashboard.jpg",
+    screenshotUrl: "/guide-screenshots/freelancer/01-dashboard.jpg",
     screenshotAlt: "BriefReady Project Dashboard showing summary KPI cards and project cards",
     whatThisScreenIs:
       "Your freelancer home base showing live KPI counts (owned projects, stored sources, Online Sarvam vs Offline Ollama projects), search/mode filters, and quick entry cards.",
     whyYouNeedIt:
-      "Gives an immediate readiness snapshot across every client project—showing confirmed, unclear, missing, and conflicting requirements before you open a workspace.",
+      "Gives an immediate readiness snapshot across every client projectâ€”showing confirmed, unclear, missing, and conflicting requirements before you open a workspace.",
     keyControls: [
       {
         name: "+ Create Project",
@@ -191,16 +203,17 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       label: "Go to Dashboard",
       description: "Open your Project Dashboard in the workspace.",
       targetPath: "/app/dashboard",
-      safeNote: "Navigation only — does not create or modify any project.",
+      safeNote: "Navigation only â€” does not create or modify any project.",
     },
   },
   {
     id: "step-02-create-project",
     sectionId: "project-creation",
+    level: "quick-start",
     title: "Create Project & Select AI Mode",
     routeLabel: "/app/dashboard (Create Project Modal)",
     routePrefixes: ["/app/dashboard", "/app/projects"],
-    screenshotUrl: "/guide-screenshots/02-create-project-modal.jpg",
+    screenshotUrl: "/guide-screenshots/freelancer/02-create-project-modal.jpg",
     screenshotAlt: "Create Project modal showing Online Sarvam and Offline Ollama selection cards",
     whatThisScreenIs:
       "The project creation dialog where you enter project metadata and bind the project to either Online (Sarvam AI) or Offline (central Local AI server) processing.",
@@ -241,7 +254,7 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       {
         mistake: "Expecting Offline Mode to use your own laptop or asking for local API keys.",
         resolution:
-          "Offline Mode runs on BriefReady's central Windows AI server—no local API keys are needed; if that server is offline, jobs queue safely instead of switching to Sarvam.",
+          "Offline Mode runs on BriefReady's central Windows AI serverâ€”no local API keys are needed; if that server is offline, jobs queue safely instead of switching to Sarvam.",
       },
     ],
     nextRecommendedAction:
@@ -282,16 +295,17 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       label: "Open All Projects",
       description: "View or launch project creation from All Projects.",
       targetPath: "/app/projects",
-      safeNote: "Safe navigation only — opens the projects directory without submitting forms.",
+      safeNote: "Safe navigation only â€” opens the projects directory without submitting forms.",
     },
   },
   {
     id: "step-03-all-projects",
     sectionId: "getting-started",
+    level: "explore-features",
     title: "All Projects Directory",
     routeLabel: "/app/projects",
     routePrefixes: ["/app/projects"],
-    screenshotUrl: "/guide-screenshots/03-all-projects.jpg",
+    screenshotUrl: "/guide-screenshots/freelancer/03-all-projects.jpg",
     screenshotAlt: "All Projects directory with search, filters, sorting, and Grid/List switcher",
     whatThisScreenIs:
       "The complete directory of owned and shared projects with full-text search, provider filters, sorting, Grid/List layout toggle, and project deletion.",
@@ -379,16 +393,17 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       label: "Browse All Projects",
       description: "Go to your All Projects directory.",
       targetPath: "/app/projects",
-      safeNote: "Read-only navigation — no projects are created or deleted.",
+      safeNote: "Read-only navigation â€” no projects are created or deleted.",
     },
   },
   {
     id: "step-04-analysis-history",
     sectionId: "ai-analysis",
+    level: "advanced-usage",
     title: "Analysis History Audit Log",
     routeLabel: "/app/history",
     routePrefixes: ["/app/history"],
-    screenshotUrl: "/guide-screenshots/04-analysis-history.jpg",
+    screenshotUrl: "/guide-screenshots/freelancer/04-analysis-history.jpg",
     screenshotAlt: "Analysis History table showing version, AI provider, and requirement state counts",
     whatThisScreenIs:
       "A cross-project audit table listing every AI analysis run, version number, AI model/provider used (`sarvam-105b` or `qwen3:8b`), and breakdown counts.",
@@ -404,14 +419,14 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
         purpose: "Highlights how many unresolved items remain in each run.",
       },
       {
-        name: "Open Workspace →",
+        name: "Open Workspace â†’",
         purpose: "Navigates directly to `/app/workspace/:projectId` to inspect requirements.",
       },
     ],
     howToUseSteps: [
       "Review rows to verify whether a project ran via Online Sarvam or Offline Ollama.",
       "Spot engagements with high Missing or Conflicting counts that need clarification.",
-      "Click Open Workspace → on any row to inspect its extracted evidence and requirements.",
+      "Click Open Workspace â†’ on any row to inspect its extracted evidence and requirements.",
     ],
     prerequisites: ["At least one completed AI analysis run on a project."],
     whatHappensAfter:
@@ -426,12 +441,12 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       },
     ],
     nextRecommendedAction:
-      "Click Open Workspace → on a run or move to Project Overview.",
+      "Click Open Workspace â†’ on a run or move to Project Overview.",
     annotations: [
       {
         id: "open-ws",
         order: 1,
-        label: "Open Workspace →",
+        label: "Open Workspace â†’",
         detail: "Jump directly to the project's Requirement Workspace to inspect citations.",
         xPct: 90.6,
         yPct: 35.8,
@@ -443,16 +458,17 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       label: "View Analysis History",
       description: "Inspect past analysis runs across your projects.",
       targetPath: "/app/history",
-      safeNote: "Read-only table view — never triggers new AI jobs.",
+      safeNote: "Read-only table view â€” never triggers new AI jobs.",
     },
   },
   {
     id: "step-05-project-overview",
     sectionId: "project-creation",
+    level: "complete-workflow",
     title: "Project Overview & AI Mode Routing",
     routeLabel: "/app/projects/:id",
     routePrefixes: ["/app/projects/prj_"],
-    screenshotUrl: "/guide-screenshots/05-project-overview.jpg",
+    screenshotUrl: "/guide-screenshots/freelancer/05-project-overview.jpg",
     screenshotAlt: "Project Overview showing Online/Offline mode cards, Check Availability, and Project Sources",
     whatThisScreenIs:
       "The project control center where you inspect or switch between Online (Sarvam AI) and Offline (central Ollama) mode, check worker availability, and preview stored sources.",
@@ -478,9 +494,9 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
     ],
     howToUseSteps: [
       "Verify the active Processing Mode panel (Online Sarvam AI or Offline central Ollama).",
-      "Click Check Availability if switching modes—Offline jobs queue automatically when the central server is offline.",
+      "Click Check Availability if switching modesâ€”Offline jobs queue automatically when the central server is offline.",
       "Review Project Sources on the right to ensure uploaded files and pasted messages finished extraction (Completed).",
-      "Click Next: Requirement Workspace → to begin or inspect AI extraction.",
+      "Click Next: Requirement Workspace â†’ to begin or inspect AI extraction.",
     ],
     prerequisites: ["An existing project created in BriefReady."],
     whatHappensAfter:
@@ -494,7 +510,7 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
           "Online Mode intentionally uses keyword-only PostgreSQL evidence matching (`cloud_embedding_not_configured`); vector embeddings run under Offline Ollama mode.",
       },
     ],
-    nextRecommendedAction: "Click Next: Requirement Workspace → to add inputs or review requirements.",
+    nextRecommendedAction: "Click Next: Requirement Workspace â†’ to add inputs or review requirements.",
     annotations: [
       {
         id: "online-panel",
@@ -529,7 +545,7 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       {
         id: "next-workspace",
         order: 4,
-        label: "Next: Requirement Workspace →",
+        label: "Next: Requirement Workspace â†’",
         detail: "Proceed into the three-pane evidence and requirement workspace.",
         xPct: 65.5,
         yPct: 16.5,
@@ -541,21 +557,22 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       label: "Open Project Overview",
       description: "Inspect the currently active project's overview.",
       targetPath: "/app/projects/:projectId",
-      safeNote: "Read-only navigation — does not alter processing mode or sources.",
+      safeNote: "Read-only navigation â€” does not alter processing mode or sources.",
     },
   },
   {
     id: "step-06-evidence-ingestion",
     sectionId: "evidence-collection",
+    level: "quick-start",
     title: "Add Client Evidence (Messages & Files)",
     routeLabel: "/app/workspace/:id",
     routePrefixes: ["/app/workspace/"],
-    screenshotUrl: "/guide-screenshots/06-requirement-workspace-sources.jpg",
+    screenshotUrl: "/guide-screenshots/freelancer/06-requirement-workspace-sources.jpg",
     screenshotAlt: "Requirement Workspace showing Original Sources pane and Add Client Evidence controls",
     whatThisScreenIs:
       "The three-pane Requirement Workspace where you ingest client conversations and documents (Pane 1), browse extracted requirements (Pane 2), and inspect citations (Pane 3).",
     whyYouNeedIt:
-      "Every requirement and brief claim stays grounded in immutable original client sources—WhatsApp chats, emails, meeting notes, PDFs, DOCX, TXT, and images.",
+      "Every requirement and brief claim stays grounded in immutable original client sourcesâ€”WhatsApp chats, emails, meeting notes, PDFs, DOCX, TXT, and images.",
     keyControls: [
       {
         name: "+ Add Input / + Add",
@@ -591,7 +608,7 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       {
         mistake: "Uploading `.eml`, `.mbox`, `.zip`, or files over 25 MB.",
         resolution:
-          "Those future formats are rejected by validation—paste email text or export PDF/DOCX/TXT/PNG/JPG under 25 MB.",
+          "Those future formats are rejected by validationâ€”paste email text or export PDF/DOCX/TXT/PNG/JPG under 25 MB.",
       },
     ],
     nextRecommendedAction:
@@ -632,16 +649,17 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       label: "Open Requirement Workspace",
       description: "Inspect sources and requirements in the active project.",
       targetPath: "/app/workspace/:projectId",
-      safeNote: "Safe navigation — does not upload files or trigger AI analysis.",
+      safeNote: "Safe navigation â€” does not upload files or trigger AI analysis.",
     },
   },
   {
     id: "step-07-requirement-inspector",
     sectionId: "ai-analysis",
+    level: "quick-start",
     title: "Requirement Classification & Inspector",
     routeLabel: "/app/workspace/:id (Inspector)",
     routePrefixes: ["/app/workspace/"],
-    screenshotUrl: "/guide-screenshots/07-requirement-inspector.jpg",
+    screenshotUrl: "/guide-screenshots/freelancer/07-requirement-inspector.jpg",
     screenshotAlt: "Requirement Inspector panel displaying classification, priority, supporting evidence quotes, and Reviewed/Accept buttons",
     whatThisScreenIs:
       "The detail inspector (Pane 3) and filterable requirement queue (Pane 2) for auditing every atomic requirement against its exact source quotes.",
@@ -661,7 +679,7 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
         purpose: "Records your audit state (`reviewed`, `user_approved`) and maintains an audit history under Revisions.",
       },
       {
-        name: "Next: Clarifications →",
+        name: "Next: Clarifications â†’",
         purpose: "Opens Clarification Centre with all unresolved questions for this project.",
       },
     ],
@@ -683,7 +701,7 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
           "Leave conflicting statements flagged and collect the client's decision in Clarification Centre first.",
       },
     ],
-    nextRecommendedAction: "Click Next: Clarifications → to resolve open client questions.",
+    nextRecommendedAction: "Click Next: Clarifications â†’ to resolve open client questions.",
     annotations: [
       {
         id: "req-card",
@@ -720,21 +738,22 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       label: "Inspect Requirements",
       description: "Jump to your active project's Requirement Workspace.",
       targetPath: "/app/workspace/:projectId",
-      safeNote: "Safe navigation — does not modify or approve any requirement.",
+      safeNote: "Safe navigation â€” does not modify or approve any requirement.",
     },
   },
   {
     id: "step-08-clarification-centre",
     sectionId: "clarification-centre",
+    level: "quick-start",
     title: "Clarification Centre Workflow",
     routeLabel: "/app/clarifications/:id",
     routePrefixes: ["/app/clarifications/"],
-    screenshotUrl: "/guide-screenshots/08-clarification-centre.jpg",
+    screenshotUrl: "/guide-screenshots/freelancer/08-clarification-centre.jpg",
     screenshotAlt: "Clarification Centre showing summary counters, filters, question cards, and Record Response workflow",
     whatThisScreenIs:
       "Your client-question hub linking every missing, unclear, or conflicting requirement to an actionable clarification question.",
     whyYouNeedIt:
-      "Keeps unanswered client decisions explicitly OPEN until a real client reply resolves them—never letting an AI draft guess missing terms.",
+      "Keeps unanswered client decisions explicitly OPEN until a real client reply resolves themâ€”never letting an AI draft guess missing terms.",
     keyControls: [
       {
         name: "Copy All Questions",
@@ -773,7 +792,7 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
           "Use Ready to Send or Sent while waiting, and only transition to Response Received / Resolved after recording a real reply.",
       },
     ],
-    nextRecommendedAction: "Click Next: Brief Studio → to assemble and review your project brief.",
+    nextRecommendedAction: "Click Next: Brief Studio â†’ to assemble and review your project brief.",
     annotations: [
       {
         id: "copy-all",
@@ -808,7 +827,7 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       {
         id: "next-brief",
         order: 4,
-        label: "Next: Brief Studio →",
+        label: "Next: Brief Studio â†’",
         detail: "Proceed to the 13-section evidence-backed brief editor.",
         xPct: 91.1,
         yPct: 18.2,
@@ -820,16 +839,17 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       label: "Open Clarification Centre",
       description: "Review open clarifications for the active project.",
       targetPath: "/app/clarifications/:projectId",
-      safeNote: "Safe navigation — makes no edits to clarification statuses.",
+      safeNote: "Safe navigation â€” makes no edits to clarification statuses.",
     },
   },
   {
     id: "step-09-brief-studio",
     sectionId: "brief-studio",
+    level: "quick-start",
     title: "Brief Studio 13-Section Editor",
     routeLabel: "/app/brief/:id",
     routePrefixes: ["/app/brief/"],
-    screenshotUrl: "/guide-screenshots/09-brief-studio.jpg",
+    screenshotUrl: "/guide-screenshots/freelancer/09-brief-studio.jpg",
     screenshotAlt: "Brief Studio displaying section editors, Add Section, Save Brief, Generate Document, and Evidence Inspector",
     whatThisScreenIs:
       "Your structured 13-section project brief workspace backed by requirement IDs (`REQ-01`, etc.) and an explicit Evidence Inspector.",
@@ -918,21 +938,22 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       label: "Open Brief Studio",
       description: "Inspect your active project's 13-section Brief Studio.",
       targetPath: "/app/brief/:projectId",
-      safeNote: "Safe navigation — does not overwrite or regenerate sections.",
+      safeNote: "Safe navigation â€” does not overwrite or regenerate sections.",
     },
   },
   {
     id: "step-10-brief-preview",
     sectionId: "brief-studio",
+    level: "complete-workflow",
     title: "Brief Preview, Direct Exports & Chat Share",
     routeLabel: "/app/brief/:id (Preview & Export)",
     routePrefixes: ["/app/brief/"],
-    screenshotUrl: "/guide-screenshots/10-brief-preview.jpg",
+    screenshotUrl: "/guide-screenshots/freelancer/10-brief-preview.jpg",
     screenshotAlt: "Brief Studio preview controls with PDF, DOCX, MD, TXT downloads and Share Brief via Chat",
     whatThisScreenIs:
       "The read-only formatted Brief Preview and direct quick-export toolbar inside Brief Studio.",
     whyYouNeedIt:
-      "Lets you verify layout and download PDF, DOCX, Markdown, or TXT copies immediately—or send the brief straight to a client thread via Chat.",
+      "Lets you verify layout and download PDF, DOCX, Markdown, or TXT copies immediatelyâ€”or send the brief straight to a client thread via Chat.",
     keyControls: [
       {
         name: "Preview Toggle",
@@ -947,7 +968,7 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
         purpose: "Sends a linked brief summary directly into an active client conversation.",
       },
       {
-        name: "Next: Export Centre →",
+        name: "Next: Export Centre â†’",
         purpose: "Opens full project-wide Export Centre for multi-document and ZIP bundles.",
       },
     ],
@@ -993,7 +1014,7 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       {
         id: "next-export",
         order: 3,
-        label: "Next: Export Centre →",
+        label: "Next: Export Centre â†’",
         detail: "Proceed to Export Centre for data exports and ZIP packages.",
         xPct: 90.44,
         yPct: 13.25,
@@ -1005,10 +1026,11 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
   {
     id: "step-11-document-studio",
     sectionId: "document-studio",
+    level: "complete-workflow",
     title: "Document Studio Library",
     routeLabel: "/app/projects/:projectId/documents",
     routePrefixes: ["/app/documents", "/app/projects/"],
-    screenshotUrl: "/guide-screenshots/11-document-studio.jpg",
+    screenshotUrl: "/guide-screenshots/freelancer/11-document-studio.jpg",
     screenshotAlt: "Document Studio library showing All Projects vs Current Project filter and document cards",
     whatThisScreenIs:
       "Your deliverable document library managing both visual template documents (`VISUAL_LAYOUT`) and rich Tiptap/imported documents across all projects or the current project.",
@@ -1097,19 +1119,20 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       label: "Open Document Studio",
       description: "Browse your Document Studio library.",
       targetPath: "/app/projects/:projectId/documents",
-      safeNote: "Safe navigation — does not create or delete any document.",
+      safeNote: "Safe navigation â€” does not create or delete any document.",
     },
   },
   {
     id: "step-12-create-document-wizard",
     sectionId: "document-studio",
+    level: "complete-workflow",
     title: "Visual Document Creation Wizard",
     routeLabel: "/app/documents (Create Document Wizard)",
     routePrefixes: ["/app/documents"],
-    screenshotUrl: "/guide-screenshots/12-create-document-wizard.jpg",
+    screenshotUrl: "/guide-screenshots/freelancer/12-create-document-wizard.jpg",
     screenshotAlt: "4-step Visual Document Workflow modal showing Project, Information, Visual Design, and Live Preview steps",
     whatThisScreenIs:
-      "The 4-step Visual Document Workflow modal (`1. Project` → `2. Information` → `3. Visual Design` → `4. Live Preview`) that turns verified project data into formatted deliverables.",
+      "The 4-step Visual Document Workflow modal (`1. Project` â†’ `2. Information` â†’ `3. Visual Design` â†’ `4. Live Preview`) that turns verified project data into formatted deliverables.",
     whyYouNeedIt:
       "Differs from Brief Studio by binding your project's confirmed requirements, clarifications, and evidence into designer visual templates with live server-rendered PDF preview.",
     keyControls: [
@@ -1154,7 +1177,7 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
         id: "wiz-stepper",
         order: 1,
         label: "4-Step Workflow Progress",
-        detail: "Guides you from Project → Information → Visual Design → Live Preview.",
+        detail: "Guides you from Project â†’ Information â†’ Visual Design â†’ Live Preview.",
         xPct: 26.0,
         yPct: 15.03,
         wPct: 24.0,
@@ -1175,10 +1198,11 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
   {
     id: "step-13-template-featured",
     sectionId: "template-gallery",
+    level: "explore-features",
     title: "Template Gallery & Featured Design",
     routeLabel: "/app/templates",
     routePrefixes: ["/app/templates"],
-    screenshotUrl: "/guide-screenshots/13-template-gallery-featured.jpg",
+    screenshotUrl: "/guide-screenshots/freelancer/13-template-gallery-featured.jpg",
     screenshotAlt: "Template Gallery showing collection filter tabs, + Create Template button, and Featured Project Proposal Template",
     whatThisScreenIs:
       "BriefReady's template marketplace featuring curated professional collections, custom user templates, legacy designs, and saved presets.",
@@ -1208,7 +1232,7 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       "Click Preview to inspect full rendered PDF pages or Customize to save a brand preset.",
       "Click Select Design when ready to generate a document with that template.",
     ],
-    prerequisites: ["None — browse templates freely at any time."],
+    prerequisites: ["None â€” browse templates freely at any time."],
     whatHappensAfter:
       "Customize saves reusable styling presets (`My Presets`); Select Design opens Document creation pre-bound to that template.",
     expectedResult: "You pick a verified visual layout tailored to the client's industry.",
@@ -1266,21 +1290,22 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       label: "Open Template Gallery",
       description: "Browse all visual templates and presets.",
       targetPath: "/app/templates",
-      safeNote: "Read-only gallery browsing — does not create documents unless you confirm.",
+      safeNote: "Read-only gallery browsing â€” does not create documents unless you confirm.",
     },
   },
   {
     id: "step-14-template-collection",
     sectionId: "template-gallery",
+    level: "explore-features",
     title: "Browsing All Visual Designs",
     routeLabel: "/app/templates (All Visual Designs)",
     routePrefixes: ["/app/templates"],
-    screenshotUrl: "/guide-screenshots/14-template-gallery-collection.jpg",
+    screenshotUrl: "/guide-screenshots/freelancer/14-template-gallery-collection.jpg",
     screenshotAlt: "Grid of visual document templates including Project Proposal, White Paper, and Verdant Corporate Handbook",
     whatThisScreenIs:
       "The complete 39-template visual catalog showing live Cover + Interior preview cards, licensing notes, and quick Preview / Customize / Select actions.",
     whyYouNeedIt:
-      "Lets you match client tone—executive monographs, technical white papers, agency proposals, or clean operational handbooks.",
+      "Lets you match client toneâ€”executive monographs, technical white papers, agency proposals, or clean operational handbooks.",
     keyControls: [
       {
         name: "Multi-Page Card Thumbnails",
@@ -1342,10 +1367,11 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
   {
     id: "step-15-template-designer",
     sectionId: "template-gallery",
+    level: "advanced-usage",
     title: "Custom Template Designer",
     routeLabel: "/app/templates/new",
     routePrefixes: ["/app/templates/new", "/app/templates/"],
-    screenshotUrl: "/guide-screenshots/15-template-designer.jpg",
+    screenshotUrl: "/guide-screenshots/freelancer/15-template-designer.jpg",
     screenshotAlt: "Custom Template Designer page for creating and editing user-owned templates",
     whatThisScreenIs:
       "The dedicated template authoring route (`/app/templates/new` and `/app/templates/:templateId/edit`) for creating your own reusable document layouts.",
@@ -1393,16 +1419,17 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       label: "Open Template Designer",
       description: "Inspect the custom Template Designer route safely.",
       targetPath: "/app/templates/new",
-      safeNote: "Safe navigation — nothing is saved unless you explicitly click Save.",
+      safeNote: "Safe navigation â€” nothing is saved unless you explicitly click Save.",
     },
   },
   {
     id: "step-16-pdf-editor-library",
     sectionId: "advanced-pdf-editor",
+    level: "explore-features",
     title: "Advanced PDF Editor Library & Uploads",
     routeLabel: "/app/pdf-editor",
     routePrefixes: ["/app/pdf-editor"],
-    screenshotUrl: "/guide-screenshots/16-pdf-editor-library.jpg",
+    screenshotUrl: "/guide-screenshots/freelancer/16-pdf-editor-library.jpg",
     screenshotAlt: "Advanced PDF Editor landing page showing PDF dropzone, BriefReady Visual Documents, and Uploaded Source PDFs",
     whatThisScreenIs:
       "The Advanced PDF Editor entry hub showing three categories: a PDF upload dropzone, `BriefReady Visual Documents` (editable visual canvas docs), `Project PDF Documents` (versioned working PDFs), and read-only `Uploaded Source PDFs`.",
@@ -1466,16 +1493,17 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       label: "Open PDF Editor Library",
       description: "Browse visual and PDF documents ready for editing.",
       targetPath: "/app/pdf-editor/:projectId",
-      safeNote: "Safe navigation — does not upload or alter any document.",
+      safeNote: "Safe navigation â€” does not upload or alter any document.",
     },
   },
   {
     id: "step-17-advanced-pdf-editor",
     sectionId: "advanced-pdf-editor",
+    level: "advanced-usage",
     title: "Visual Canvas & PDF Editing Workspace",
     routeLabel: "/app/pdf-editor/:docId",
     routePrefixes: ["/app/pdf-editor/doc_"],
-    screenshotUrl: "/guide-screenshots/17-advanced-pdf-editor.jpg",
+    screenshotUrl: "/guide-screenshots/freelancer/17-advanced-pdf-editor.jpg",
     screenshotAlt: "Advanced PDF Editor showing Ribbon tabs, left tool rail, page thumbnails, canvas, zoom, save, and export",
     whatThisScreenIs:
       "The interactive document workspace (`/app/pdf-editor/:docId`) for both multi-page visual layouts (shown here) and native PDFs (via EmbedPDF with pages, annotations, and Python-backed object inspection where configured).",
@@ -1566,10 +1594,11 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
   {
     id: "step-18-export-centre",
     sectionId: "exports-versions",
+    level: "complete-workflow",
     title: "Export Centre (Documents, Data & ZIPs)",
     routeLabel: "/app/exports",
     routePrefixes: ["/app/exports"],
-    screenshotUrl: "/guide-screenshots/18-export-centre.jpg",
+    screenshotUrl: "/guide-screenshots/freelancer/18-export-centre.jpg",
     screenshotAlt: "Export Centre showing Document Export, Project Data Export, ZIP Bundle tabs, and PDF/DOCX/HTML/MD/PNG format cards",
     whatThisScreenIs:
       "The unified export hub offering three modes: **Document Export** (`PDF`, `DOCX`, `HTML`, `Markdown`, `PNG`), **Project Data Export** (structured datasets), and **ZIP Bundle**.",
@@ -1605,7 +1634,7 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       {
         mistake: "Exporting before clicking Save inside Document Studio or Advanced Editor.",
         resolution:
-          "Export Centre renders from the latest *saved* draft revision—save inside the editor first.",
+          "Export Centre renders from the latest *saved* draft revisionâ€”save inside the editor first.",
       },
     ],
     nextRecommendedAction: "Open Version History to inspect snapshots, compare changes, or restore.",
@@ -1655,16 +1684,17 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       label: "Open Export Centre",
       description: "Inspect export modes and formats safely.",
       targetPath: "/app/exports",
-      safeNote: "Safe navigation — no exports or downloads are triggered automatically.",
+      safeNote: "Safe navigation â€” no exports or downloads are triggered automatically.",
     },
   },
   {
     id: "step-19-version-history",
     sectionId: "exports-versions",
+    level: "advanced-usage",
     title: "Version History, Diff & Restoration",
     routeLabel: "/app/versions",
     routePrefixes: ["/app/versions", "/app/documents/"],
-    screenshotUrl: "/guide-screenshots/19-version-history.jpg",
+    screenshotUrl: "/guide-screenshots/freelancer/19-version-history.jpg",
     screenshotAlt: "Version History screen with document selector, v1 snapshot card, Restore, Historical Preview, Compare Versions, and Export V1",
     whatThisScreenIs:
       "An immutable snapshot timeline tracking every permanent document version (`v1`, `v2`...) with read-only preview, comparison diffing, safe restoration, and historical export.",
@@ -1698,7 +1728,7 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       {
         mistake: "Fearing that clicking Restore erases newer versions.",
         resolution:
-          "Existing versions remain immutable—restoration safely restores the older state forward.",
+          "Existing versions remain immutableâ€”restoration safely restores the older state forward.",
       },
     ],
     nextRecommendedAction: "Explore BriefReady Marketplace to find new client opportunities.",
@@ -1748,16 +1778,17 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       label: "Open Version History",
       description: "Inspect saved document snapshots safely.",
       targetPath: "/app/versions",
-      safeNote: "Safe navigation — does not restore or overwrite any version.",
+      safeNote: "Safe navigation â€” does not restore or overwrite any version.",
     },
   },
   {
     id: "step-20-marketplace",
     sectionId: "marketplace-collaboration",
+    level: "explore-features",
     title: "Marketplace Discovery & Applications",
     routeLabel: "/app/marketplace",
     routePrefixes: ["/app/marketplace"],
-    screenshotUrl: "/guide-screenshots/20-marketplace.jpg",
+    screenshotUrl: "/guide-screenshots/freelancer/20-marketplace.jpg",
     screenshotAlt: "The Marketplace showing Explore Projects, My Listings, My Applications, Search, Filters, and Live Opportunities",
     whatThisScreenIs:
       "The BriefReady Marketplace where freelancers discover open client listings, track submitted applications (`My Applications`), and optionally share/post listings (`My Listings` / `Post a Project`).",
@@ -1837,16 +1868,17 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       label: "Browse Marketplace",
       description: "Explore open opportunities in the Marketplace.",
       targetPath: "/app/marketplace",
-      safeNote: "Safe navigation — does not submit proposals or post listings.",
+      safeNote: "Safe navigation â€” does not submit proposals or post listings.",
     },
   },
   {
     id: "step-21-marketplace-detail",
     sectionId: "marketplace-collaboration",
+    level: "explore-features",
     title: "Listing Details, Proposals & Engagement Flow",
     routeLabel: "/app/marketplace/:id",
     routePrefixes: ["/app/marketplace/mkt_"],
-    screenshotUrl: "/guide-screenshots/21-marketplace-listing-detail.jpg",
+    screenshotUrl: "/guide-screenshots/freelancer/21-marketplace-listing-detail.jpg",
     screenshotAlt: "Marketplace listing detail showing full project requirements, budget, timeline, and Chat with Client button",
     whatThisScreenIs:
       "The full opportunity brief page showing client requirements, budget, timeline, location, attachments, proposal submission, and direct client chat.",
@@ -1870,7 +1902,7 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       "Read the entire Project Overview and Scope of Work on the left.",
       "Check budget, timeline, and location constraints on the right card.",
       "Submit a tailored proposal (duplicate applications to the same listing are rejected) or click Chat with Client.",
-      "Note what happens on acceptance: when the client accepts your application, BriefReady creates a **client engagement record (`client_projects` / `cprj_...`)** and links your conversation—if you want to analyze requirements in the Freelancer AI Workspace, create a separate `prj_...` project on your Dashboard.",
+      "Note what happens on acceptance: when the client accepts your application, BriefReady creates a **client engagement record (`client_projects` / `cprj_...`)** and links your conversationâ€”if you want to analyze requirements in the Freelancer AI Workspace, create a separate `prj_...` project on your Dashboard.",
     ],
     prerequisites: ["An open Marketplace listing."],
     whatHappensAfter:
@@ -1911,10 +1943,11 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
   {
     id: "step-22-messages",
     sectionId: "marketplace-collaboration",
+    level: "explore-features",
     title: "Real-Time Client & Brief Messaging",
     routeLabel: "/app/messages",
     routePrefixes: ["/app/messages", "/app/marketplace/chat/"],
-    screenshotUrl: "/guide-screenshots/22-messages.jpg",
+    screenshotUrl: "/guide-screenshots/freelancer/22-messages.jpg",
     screenshotAlt: "Messages workspace showing Connected status badge, search/All/Unread/Archived filters, and conversation panel",
     whatThisScreenIs:
       "The unified real-time messaging inbox connecting you with clients across Marketplace applications, brief shares, voice notes, and attachments.",
@@ -1947,7 +1980,7 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       {
         mistake: "Looking for pre-application cold DMs.",
         resolution:
-          "Private messaging opens through a submitted Marketplace application or client engagement—not cold DMs before applying.",
+          "Private messaging opens through a submitted Marketplace application or client engagementâ€”not cold DMs before applying.",
       },
     ],
     nextRecommendedAction: "Complete your public identity under My Freelancer Profile.",
@@ -1967,16 +2000,17 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       label: "Open Messages",
       description: "Inspect your active client conversations.",
       targetPath: "/app/messages",
-      safeNote: "Safe navigation — does not send any messages.",
+      safeNote: "Safe navigation â€” does not send any messages.",
     },
   },
   {
     id: "step-23-freelancer-profile",
     sectionId: "profile-workspace",
+    level: "advanced-usage",
     title: "My Freelancer Profile & Opt-In Sharing",
     routeLabel: "/app/profile",
     routePrefixes: ["/app/profile"],
-    screenshotUrl: "/guide-screenshots/23-freelancer-profile.jpg",
+    screenshotUrl: "/guide-screenshots/freelancer/23-freelancer-profile.jpg",
     screenshotAlt: "My Freelancer Profile editor on the left with live Profile Preview card on the right",
     whatThisScreenIs:
       "Your freelancer identity editor and live preview card controlling discoverability, headline, specialty, rate, skills, categories, languages, bio, portfolio URLs, and privacy toggles.",
@@ -2044,16 +2078,17 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       label: "Open Freelancer Profile",
       description: "Inspect or refine your freelancer profile.",
       targetPath: "/app/profile",
-      safeNote: "Safe navigation — changes are not saved until you click Save.",
+      safeNote: "Safe navigation â€” changes are not saved until you click Save.",
     },
   },
   {
     id: "step-24-collaboration-members",
     sectionId: "profile-workspace",
+    level: "advanced-usage",
     title: "Collaboration, Members & Permissions",
     routeLabel: "/app/team",
     routePrefixes: ["/app/team"],
-    screenshotUrl: "/guide-screenshots/24-collaboration-members.jpg",
+    screenshotUrl: "/guide-screenshots/freelancer/24-collaboration-members.jpg",
     screenshotAlt: "Collaboration and Members showing workspace header, KPI stats, Team Members table with role dropdowns, and Invitations section",
     whatThisScreenIs:
       "The multi-member workspace administration console for inviting teammates by email, assigning workspace roles (`Owner`, `Admin`, `Editor`, `Viewer`), and scoping per-project access.",
@@ -2117,16 +2152,17 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       label: "Open Collaboration",
       description: "Inspect workspace members and permissions safely.",
       targetPath: "/app/team",
-      safeNote: "Safe navigation — sends no invitations and changes no roles.",
+      safeNote: "Safe navigation â€” sends no invitations and changes no roles.",
     },
   },
   {
     id: "step-25-settings-security",
     sectionId: "settings-security",
+    level: "advanced-usage",
     title: "Settings, Preferences & Account Security",
     routeLabel: "/app/settings",
     routePrefixes: ["/app/settings"],
-    screenshotUrl: "/guide-screenshots/25-settings-preferences.jpg",
+    screenshotUrl: "/guide-screenshots/freelancer/25-settings-preferences.jpg",
     screenshotAlt: "Settings and Preferences showing Profile, Appearance, AI Preferences, Privacy, Notifications tabs and Password & Security card",
     whatThisScreenIs:
       "The account preferences and security hub organized across five tabs: **Profile**, **Appearance**, **AI Preferences**, **Privacy**, and **Notifications**, plus **Password & Security** and account deletion.",
@@ -2165,7 +2201,7 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       {
         mistake: "Searching AI Preferences to switch a project between Sarvam and Ollama.",
         resolution:
-          "AI mode is configured independently **per project** inside Project Overview or Requirement Workspace → Provider Config.",
+          "AI mode is configured independently **per project** inside Project Overview or Requirement Workspace â†’ Provider Config.",
       },
     ],
     nextRecommendedAction:
@@ -2196,7 +2232,7 @@ export const FREELANCER_GUIDE_STEPS: GuideStep[] = [
       label: "Open Settings",
       description: "Inspect your workspace settings and preferences.",
       targetPath: "/app/settings",
-      safeNote: "Safe navigation — does not update profile or password fields.",
+      safeNote: "Safe navigation â€” does not update profile or password fields.",
     },
   },
 ];
@@ -2228,3 +2264,4 @@ export function findBestGuideStepForPath(pathname: string): number {
   if (clean.startsWith("/app/settings")) return 24;
   return 0;
 }
+
