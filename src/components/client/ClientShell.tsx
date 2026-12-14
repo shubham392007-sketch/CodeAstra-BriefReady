@@ -4,15 +4,13 @@ import {
   Building2,
   ChevronRight,
   Ellipsis,
-  HelpCircle,
   LogOut,
   Menu,
   Settings,
-  ShieldCheck,
-  X,
 } from "lucide-react";
 import { ClientSidebar } from "@/components/client/ClientSidebar";
 import { NotificationBell } from "@/components/messaging/NotificationBell";
+import { HelpTriggerButton } from "@/components/guide/HelpTriggerButton";
 import type { ClientSectionId } from "@/components/client/clientNavigationConfig";
 import { useAuth } from "@/context/AuthContext";
 import { POST_AUTH_NEXT_STORAGE_KEY } from "@/lib/routeGuardHelpers";
@@ -38,7 +36,6 @@ export const ClientShell: React.FC<ClientShellProps> = ({
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
-  const [helpOpen, setHelpOpen] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const { user: authUser, profile, signOut } = useAuth();
   const { pathname } = useLocation();
@@ -156,14 +153,7 @@ export const ClientShell: React.FC<ClientShellProps> = ({
             </span>
 
             <NotificationBell />
-            <button
-              type="button"
-              onClick={() => setHelpOpen(true)}
-              aria-label="About BriefReady Client Workspace"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-full border-[1.5px] border-ink bg-cream text-ink hover:bg-mor transition-colors"
-            >
-              <HelpCircle size={17} />
-            </button>
+            <HelpTriggerButton />
 
             <div className="relative">
               <button
@@ -274,56 +264,6 @@ export const ClientShell: React.FC<ClientShellProps> = ({
           {children}
         </main>
       </div>
-
-      {helpOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="client-help-modal-title"
-        >
-          <div className="relative w-full max-w-lg rounded-lg border-2 border-ink bg-cream p-6 shadow-card">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <span className="inline-flex items-center gap-1.5 rounded-[6px] border-[1.5px] border-ink bg-mor px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-ink">
-                  <ShieldCheck size={12} /> CLIENT WORKSPACE
-                </span>
-                <h2
-                  id="client-help-modal-title"
-                  className="mt-2 font-display text-2xl uppercase text-ink"
-                >
-                  HIRING ON BRIEFREADY
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setHelpOpen(false)}
-                aria-label="Close help modal"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-md border-[1.5px] border-ink bg-cream-2 hover:bg-haldi"
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <div className="mt-4 space-y-3 font-ui text-sm text-ink/85">
-              <p className="rounded-md border-[1.5px] border-ink bg-cream-2 p-3 font-semibold text-ink">
-                Publish clear project requirements, browse opt-in freelancers, review proposals, and manage accepted projects in one place.
-              </p>
-              <p className="text-xs text-ink/80">
-                Only freelancers who opt in to sharing their profile appear in the Freelancer Marketplace, and private conversations are strictly scoped to applications on your opportunities.
-              </p>
-            </div>
-            <div className="mt-5 flex justify-end">
-              <button
-                type="button"
-                onClick={() => setHelpOpen(false)}
-                className="br-btn br-btn-haldi px-5 py-2.5"
-              >
-                Got It
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

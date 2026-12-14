@@ -32,6 +32,8 @@ export const FreelancerGuidePiP: React.FC<FreelancerGuidePiPProps> = ({
   const reducedMotion = useReducedMotion();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const {
+    role,
+    guideTitle,
     sections,
     steps,
     currentStep,
@@ -113,7 +115,7 @@ export const FreelancerGuidePiP: React.FC<FreelancerGuidePiPProps> = ({
           aria-modal="false"
           aria-labelledby="freelancer-guide-title"
           aria-describedby="freelancer-guide-subtitle"
-          data-testid="freelancer-guide-pip"
+          data-testid={role === "client" ? "client-guide-pip" : "freelancer-guide-pip"}
           initial={
             reducedMotion
               ? { opacity: 1 }
@@ -136,9 +138,14 @@ export const FreelancerGuidePiP: React.FC<FreelancerGuidePiPProps> = ({
           {/* PiP Title Bar */}
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b-2 border-ink bg-cream-2 px-3.5 py-2.5">
             <div className="flex min-w-0 items-center gap-2">
-              <span className="inline-flex items-center gap-1 rounded-[6px] border-[1.5px] border-ink bg-haldi px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-ink">
+              <span
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-[6px] border-[1.5px] border-ink px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-ink",
+                  role === "client" ? "bg-mor" : "bg-haldi"
+                )}
+              >
                 <BookOpen size={11} />
-                <span>Freelancer Guide</span>
+                <span>{guideTitle}</span>
               </span>
               <span
                 data-testid="guide-step-counter"
@@ -195,7 +202,7 @@ export const FreelancerGuidePiP: React.FC<FreelancerGuidePiPProps> = ({
                 type="button"
                 data-testid="guide-close-btn"
                 onClick={closeGuide}
-                aria-label="Close Freelancer Guide"
+                aria-label={`Close ${guideTitle}`}
                 title="Close (Esc)"
                 className="inline-flex h-7 w-7 items-center justify-center rounded border border-ink bg-white text-ink hover:bg-haldi"
               >
@@ -408,3 +415,5 @@ export const FreelancerGuidePiP: React.FC<FreelancerGuidePiPProps> = ({
     </AnimatePresence>
   );
 };
+
+export const ClientGuideWindow = FreelancerGuidePiP;

@@ -13,6 +13,11 @@ import {
   findBestGuideStepForPath,
 } from "./freelancerGuideData";
 import {
+  CLIENT_GUIDE_SECTIONS,
+  CLIENT_GUIDE_STEPS,
+  findBestClientGuideStepForPath,
+} from "./clientGuideData";
+import {
   createDefaultGuideProgress,
   loadAuthAttentionAck,
   loadGuideProgress,
@@ -23,6 +28,8 @@ import type { GuideRole, GuideSection, GuideSectionId, GuideStep } from "./guide
 
 export interface GuideContextValue {
   role: GuideRole;
+  guideTitle: string;
+  onboardingTooltipText: string;
   sections: GuideSection[];
   steps: GuideStep[];
   currentStep: GuideStep;
@@ -73,8 +80,17 @@ export const GuideProvider: React.FC<GuideProviderProps> = ({
   currentPath,
   children,
 }) => {
-  const steps = FREELANCER_GUIDE_STEPS;
-  const sections = FREELANCER_GUIDE_SECTIONS;
+  const steps =
+    role === "client" ? CLIENT_GUIDE_STEPS : FREELANCER_GUIDE_STEPS;
+  const sections =
+    role === "client" ? CLIENT_GUIDE_SECTIONS : FREELANCER_GUIDE_SECTIONS;
+  const matchBestStep =
+    role === "client" ? findBestClientGuideStepForPath : findBestGuideStepForPath;
+  const guideTitle = role === "client" ? "Client Guide" : "Freelancer Guide";
+  const onboardingTooltipText =
+    role === "client"
+      ? "New to BriefReady? Open your interactive guide to learn how to discover freelancers, publish opportunities and manage collaborations."
+      : "New to BriefReady? Open your interactive guide to learn every feature.";
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const [isOpen, setIsOpen] = useState(false);
@@ -180,7 +196,7 @@ export const GuideProvider: React.FC<GuideProviderProps> = ({
         return;
       }
       if (opts?.matchCurrentPage) {
-        const matched = findBestGuideStepForPath(currentPath);
+        const matched = matchBestStep(currentPath);
         goToStep(matched);
         return;
       }
@@ -194,6 +210,7 @@ export const GuideProvider: React.FC<GuideProviderProps> = ({
       currentPath,
       goToStep,
       markStepSeen,
+      matchBestStep,
       progress.completedStepIds,
       progress.currentStepIndex,
       steps,
@@ -277,9 +294,9 @@ export const GuideProvider: React.FC<GuideProviderProps> = ({
 
   const jumpToCurrentScreen = useCallback(() => {
     setIsPlaying(false);
-    const matched = findBestGuideStepForPath(currentPath);
+    const matched = matchBestStep(currentPath);
     goToStep(matched);
-  }, [currentPath, goToStep]);
+  }, [currentPath, goToStep, matchBestStep]);
 
   // Automatic walkthrough progression
   useEffect(() => {
@@ -316,6 +333,8 @@ export const GuideProvider: React.FC<GuideProviderProps> = ({
   const value = useMemo<GuideContextValue>(
     () => ({
       role,
+      guideTitle,
+      onboardingTooltipText,
       sections,
       steps,
       currentStep,
@@ -365,6 +384,8 @@ export const GuideProvider: React.FC<GuideProviderProps> = ({
       progress.completedStepIds,
       progress.currentStepIndex,
       progress.isCompleted,
+      guideTitle,
+      onboardingTooltipText,
       replayStep,
       restartGuide,
       role,

@@ -212,6 +212,11 @@ const MessagesPage = lazy(() =>
 );
 
 // Client Workspace Screens
+const ClientWorkspaceLayout = lazy(() =>
+  import("@/components/client/ClientWorkspaceLayout").then((m) => ({
+    default: m.ClientWorkspaceLayout,
+  }))
+);
 const ClientDashboardPage = lazy(() =>
   import("@/pages/client/ClientDashboardPage").then((m) => ({ default: m.ClientDashboardPage }))
 );
@@ -353,24 +358,33 @@ export const App: React.FC = () => {
               <Route path="marketplace/:id" element={<MarketplaceListingPage />} />
             </Route>
 
-            {/* Client Workspace (Role-Protected) */}
-            <Route path="/client" element={<RequireAuth allowedRoles={["client"]}><Navigate to="/client/dashboard" replace /></RequireAuth>} />
-            <Route path="/client/dashboard" element={<RequireAuth allowedRoles={["client"]}><ClientDashboardPage /></RequireAuth>} />
-            <Route path="/client/marketplace" element={<RequireAuth allowedRoles={["client"]}><ClientFreelancerMarketplacePage /></RequireAuth>} />
-            <Route path="/client/freelancers/:id" element={<RequireAuth allowedRoles={["client"]}><ClientFreelancerProfilePage /></RequireAuth>} />
-            <Route path="/client/opportunities" element={<RequireAuth allowedRoles={["client"]}><ClientOpportunitiesPage /></RequireAuth>} />
-            <Route path="/client/opportunities/new" element={<RequireAuth allowedRoles={["client"]}><ClientCreateOpportunityPage /></RequireAuth>} />
-            <Route path="/client/opportunities/:id/edit" element={<RequireAuth allowedRoles={["client"]}><ClientCreateOpportunityPage /></RequireAuth>} />
-            <Route path="/client/opportunities/:id" element={<RequireAuth allowedRoles={["client"]}><ClientOpportunityDetailPage /></RequireAuth>} />
-            <Route path="/client/applications" element={<RequireAuth allowedRoles={["client"]}><ClientApplicationsPage /></RequireAuth>} />
-            <Route path="/client/applications/:id" element={<RequireAuth allowedRoles={["client"]}><ClientApplicationDetailPage /></RequireAuth>} />
-            <Route path="/client/shortlisted" element={<RequireAuth allowedRoles={["client"]}><ClientShortlistedPage /></RequireAuth>} />
-            <Route path="/client/conversations" element={<RequireAuth allowedRoles={["client"]}><ClientConversationsPage /></RequireAuth>} />
-            <Route path="/client/conversations/:id" element={<RequireAuth allowedRoles={["client"]}><ClientConversationsPage /></RequireAuth>} />
-            <Route path="/client/projects" element={<RequireAuth allowedRoles={["client"]}><ClientProjectsPage /></RequireAuth>} />
-            <Route path="/client/projects/:id" element={<RequireAuth allowedRoles={["client"]}><ClientProjectDetailPage /></RequireAuth>} />
-            <Route path="/client/profile" element={<RequireAuth allowedRoles={["client"]}><ClientProfilePage /></RequireAuth>} />
-            <Route path="/client/settings" element={<RequireAuth allowedRoles={["client"]}><ClientSettingsPage /></RequireAuth>} />
+            {/* Client Workspace (Role-Protected with persistent Client Guide overlay) */}
+            <Route
+              path="/client"
+              element={
+                <RequireAuth allowedRoles={["client"]}>
+                  <ClientWorkspaceLayout />
+                </RequireAuth>
+              }
+            >
+              <Route index element={<Navigate to="/client/dashboard" replace />} />
+              <Route path="dashboard" element={<ClientDashboardPage />} />
+              <Route path="marketplace" element={<ClientFreelancerMarketplacePage />} />
+              <Route path="freelancers/:id" element={<ClientFreelancerProfilePage />} />
+              <Route path="opportunities" element={<ClientOpportunitiesPage />} />
+              <Route path="opportunities/new" element={<ClientCreateOpportunityPage />} />
+              <Route path="opportunities/:id/edit" element={<ClientCreateOpportunityPage />} />
+              <Route path="opportunities/:id" element={<ClientOpportunityDetailPage />} />
+              <Route path="applications" element={<ClientApplicationsPage />} />
+              <Route path="applications/:id" element={<ClientApplicationDetailPage />} />
+              <Route path="shortlisted" element={<ClientShortlistedPage />} />
+              <Route path="conversations" element={<ClientConversationsPage />} />
+              <Route path="conversations/:id" element={<ClientConversationsPage />} />
+              <Route path="projects" element={<ClientProjectsPage />} />
+              <Route path="projects/:id" element={<ClientProjectDetailPage />} />
+              <Route path="profile" element={<ClientProfilePage />} />
+              <Route path="settings" element={<ClientSettingsPage />} />
+            </Route>
 
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

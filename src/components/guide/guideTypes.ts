@@ -13,7 +13,20 @@ export type GuideSectionId =
   | "exports-versions"
   | "marketplace-collaboration"
   | "profile-workspace"
-  | "settings-security";
+  | "settings-security"
+  | "client-welcome"
+  | "client-dashboard"
+  | "client-discover"
+  | "client-profiles-shortlist"
+  | "client-create-opportunity"
+  | "client-manage-opportunities"
+  | "client-applications"
+  | "client-shortlist-hire"
+  | "client-conversations"
+  | "client-projects"
+  | "client-profile"
+  | "client-settings"
+  | "client-complete-workflow";
 
 export interface GuideSection {
   id: GuideSectionId;

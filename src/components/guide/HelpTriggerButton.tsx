@@ -5,6 +5,9 @@ import { useGuide } from "./GuideContext";
 
 export const HelpTriggerButton: React.FC = () => {
   const {
+    role,
+    guideTitle,
+    onboardingTooltipText,
     isOpen,
     isHelpPulsing,
     showOnboardingTooltip,
@@ -23,12 +26,13 @@ export const HelpTriggerButton: React.FC = () => {
           if (isOpen) return;
           openGuide();
         }}
-        aria-label="Open interactive Freelancer Guide"
+        aria-label={`Open interactive ${guideTitle}`}
         aria-expanded={isOpen}
         aria-haspopup="dialog"
-        title="Interactive Freelancer Guide"
+        title={`Interactive ${guideTitle}`}
         className={cn(
-          "inline-flex h-9 w-9 items-center justify-center rounded-full border-[1.5px] border-ink bg-cream text-ink hover:bg-haldi transition-colors",
+          "inline-flex h-9 w-9 items-center justify-center rounded-full border-[1.5px] border-ink bg-cream text-ink transition-colors",
+          role === "client" ? "hover:bg-mor" : "hover:bg-haldi",
           isHelpPulsing && !isOpen && "br-help-pulse"
         )}
       >
@@ -42,8 +46,13 @@ export const HelpTriggerButton: React.FC = () => {
           className="absolute right-0 top-12 z-40 w-72 rounded-lg border-2 border-ink bg-cream p-3 shadow-card"
         >
           <div className="flex items-start justify-between gap-2">
-            <span className="inline-flex items-center gap-1 rounded border border-ink bg-haldi px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase text-ink">
-              <Sparkles size={10} /> Interactive Guide
+            <span
+              className={cn(
+                "inline-flex items-center gap-1 rounded border border-ink px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase text-ink",
+                role === "client" ? "bg-mor" : "bg-haldi"
+              )}
+            >
+              <Sparkles size={10} /> Interactive {guideTitle}
             </span>
             <button
               type="button"
@@ -55,8 +64,7 @@ export const HelpTriggerButton: React.FC = () => {
             </button>
           </div>
           <p className="mt-2 font-ui text-xs font-semibold leading-snug text-ink">
-            New to BriefReady? Open your interactive guide to learn every
-            feature.
+            {onboardingTooltipText}
           </p>
           <div className="mt-2.5 flex items-center justify-end gap-2">
             <button
@@ -69,7 +77,10 @@ export const HelpTriggerButton: React.FC = () => {
             <button
               type="button"
               onClick={() => openGuide()}
-              className="br-btn br-btn-haldi px-3 py-1 text-[10px]"
+              className={cn(
+                "br-btn px-3 py-1 text-[10px]",
+                role === "client" ? "br-btn-mor" : "br-btn-haldi"
+              )}
             >
               Open Guide
             </button>
